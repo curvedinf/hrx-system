@@ -685,12 +685,12 @@ bool amdf_gpu_kfd_topology_supports_hdp_remap(
   // that absence as ENOMEM, indistinguishable from an allocation failure.
   switch (major) {
     case 9:
-      // Aldebaran can lack IP discovery firmware. KFD names GC9.4.2
-      // gfx90a and GC9.4.3/4 gfx940, gfx941 or gfx942.
+      // Aldebaran can lack IP discovery firmware. KFD names GC9.4.1
+      // gfx908, GC9.4.2 gfx90a, and GC9.4.3/4 gfx940, gfx941 or gfx942.
       if (!gc.exact) {
         return amdf_gpu_kfd_topology_supports_gfx9_compute(topology);
       }
-      return (minor == 4 && gc.revision >= 2 && gc.revision <= 4) ||
+      return (minor == 4 && gc.revision >= 1 && gc.revision <= 4) ||
              (minor == 5 && gc.revision == 0);
     case 11:
       return minor == 0 || minor == 5 || minor == 7;

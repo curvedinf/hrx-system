@@ -6,6 +6,7 @@
 
 #include "libamdf/src/gpu/umd/kfd/target/compute_storage.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "build_tools/amdgpu/processor_test_data.h"
@@ -133,6 +134,46 @@ TEST(KfdComputeStorageTest, CdnaUsesNodeShaderEngineBoundForPerXccDebugArea) {
   EXPECT_EQ(plan.context_count, 2u);
   EXPECT_EQ(plan.debug_byte_offset, 38027264u);
   EXPECT_EQ(plan.end_of_pipe_storage.byte_length, 0u);
+}
+
+TEST(KfdComputeStorageTest, Gfx908UsesQualifiedGfx9StorageAndEop) {
+  auto topology = MakeTopology(9, 0, 8);
+  topology.properties.compute.compute_unit_count = 120;
+  topology.properties.topology.shader_engine_count_per_xcc = 8;
+  topology.context_save_restore_byte_length = 73273344;
+  topology.control_stack_byte_length = 36864;
+  for (uint32_t xcc_count : {1u, 2u}) {
+    SCOPED_TRACE(xcc_count);
+    topology.properties.topology.xcc_count = xcc_count;
+    amdf_gpu_kfd_compute_storage_plan_t plan;
+    ASSERT_TRUE(amdf_gpu_kfd_compute_storage_plan(
+        &topology, AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, 4096, &plan));
+    EXPECT_EQ(plan.context_save_restore_byte_length, 73273344u);
+    EXPECT_EQ(plan.control_stack_byte_length, 36864u);
+    EXPECT_EQ(plan.context_count, xcc_count);
+    const uint32_t saved_waves =
+        std::min(120u / xcc_count * 40u, 8u * xcc_count * 512u);
+    const uint32_t debug_byte_length =
+        ((saved_waves * 32u + 63u) & ~UINT32_C(63)) * xcc_count;
+    EXPECT_EQ(plan.debug_byte_length, debug_byte_length);
+    EXPECT_EQ(plan.context_storage.byte_length,
+              ((UINT64_C(73273344) * xcc_count + debug_byte_length + 4095) &
+               ~UINT64_C(4095)));
+    EXPECT_EQ(plan.end_of_pipe_storage.byte_length, 4096u);
+  }
+}
+
+TEST(KfdComputeStorageTest, Gfx908FallbackMatchesMihundredKfdSizes) {
+  auto topology = MakeTopology(9, 0, 8);
+  topology.properties.compute.compute_unit_count = 120;
+  topology.properties.topology.shader_engine_count_per_xcc = 8;
+  topology.context_save_restore_byte_length = 0;
+  topology.control_stack_byte_length = 0;
+  amdf_gpu_kfd_compute_storage_plan_t plan;
+  ASSERT_TRUE(amdf_gpu_kfd_compute_storage_plan(
+      &topology, AMDF_QUEUE_COMMAND_TYPE_GPU_AQL, 4096, &plan));
+  EXPECT_EQ(plan.control_stack_byte_length, 36864u);
+  EXPECT_EQ(plan.context_save_restore_byte_length, 73273344u);
 }
 
 TEST(KfdComputeStorageTest, Cdna4FallbackSavesExpandedLdsAndAllocatesEop) {

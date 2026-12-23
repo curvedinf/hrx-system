@@ -82,6 +82,7 @@ TEST(KfdTargetUserQueueTest,
     // Qualified cooperative scheduling for this target and native writer.
     bool cooperative;
   } cases[] = {
+      {{9, 0, 8}, {9, 4, 1, true}, false},
       {{9, 0, 10}, {9, 4, 2, true}, false},
       {{9, 4, 0}, {9, 4, 3, true}, false},
       {{9, 4, 1}, {9, 4, 3, true}, false},
@@ -198,7 +199,8 @@ static void ExpectAqlAtomics(const amdf_gpu_queue_family_properties_t& family) {
 
 TEST(KfdTargetUserQueueTest, Gfx9UsesAqlWithoutPm4) {
   for (GfxIp gfx_ip :
-       {GfxIp{9, 0, 10}, {9, 4, 0}, {9, 4, 1}, {9, 4, 2}, {9, 5, 0}}) {
+       {GfxIp{9, 0, 8}, {9, 0, 10}, {9, 4, 0}, {9, 4, 1}, {9, 4, 2},
+        {9, 5, 0}}) {
     SCOPED_TRACE(gfx_ip.minor);
     SCOPED_TRACE(gfx_ip.stepping);
     auto topology = MakeTopology();
@@ -229,6 +231,49 @@ TEST(KfdTargetUserQueueTest, Gfx9UsesAqlWithoutPm4) {
     EXPECT_EQ(plans.values[1].family.command_type,
               AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
   }
+}
+
+TEST(KfdTargetUserQueueTest, MihundredExposesOnlyQualifiedAql) {
+  auto topology = MakeTopology();
+  topology.properties.gfx_ip = {9, 0, 8};
+  topology.gc_ip = {9, 4, 1, true};
+  topology.properties.compute.wavefront_size = 64;
+  topology.properties.compute.compute_unit_count = 120;
+  topology.properties.compute.maximum_wave_count_per_compute_unit = 40;
+  topology.properties.compute.maximum_scratch_wave_count_per_compute_unit = 32;
+  topology.properties.topology.xcc_count = 1;
+  topology.properties.topology.shader_engine_count_per_xcc = 8;
+  topology.vram.total_byte_length = UINT64_C(32) << 30;
+  topology.vram.visible_byte_length = topology.vram.total_byte_length;
+  topology.sdma.ip = {4, 2, 2, true};
+  topology.context_save_restore_byte_length = 73273344;
+  topology.control_stack_byte_length = 36864;
+  topology.aql_scalar_register_features =
+      AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_16;
+  topology.properties.execution_resources =
+      amdf_gpu_kfd_topology_execution_resources(&topology);
+
+  amdf_gpu_kfd_user_queue_plans_t plans;
+  amdf_gpu_kfd_target_user_queue_plans_initialize(&topology, 4096, 64, &plans);
+  ASSERT_EQ(plans.count, 1u);
+  const auto& plan = plans.values[0];
+  EXPECT_EQ(plan.family.command_type, AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
+  EXPECT_EQ(plan.family.format_features,
+            AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
+                AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE |
+                AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_16 |
+                AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE);
+  EXPECT_EQ(plan.family.user_queue_capabilities,
+            AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER |
+                AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER |
+                AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION |
+                AMDF_USER_QUEUE_CAPABILITY_EXECUTION_RESOURCE_SELECTION);
+  EXPECT_EQ(plan.compute.context_save_restore_byte_length, 73273344u);
+  EXPECT_EQ(plan.compute.control_stack_byte_length, 36864u);
+  EXPECT_EQ(plan.compute.end_of_pipe_storage.byte_length, 4096u);
+  EXPECT_EQ(plan.aql.xcc_count, 1u);
+  EXPECT_EQ(plan.aql.maximum_compute_unit_id, 119u);
+  EXPECT_EQ(plan.aql.maximum_wave_id, 39u);
 }
 
 TEST(KfdTargetUserQueueTest, AqlPreservesQualifiedScalarReservations) {

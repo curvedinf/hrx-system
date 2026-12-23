@@ -188,6 +188,7 @@ TEST(KfdExecutionResourceTest, QualifiedNativeMappingGeometry) {
     uint32_t units_per_resource;
   };
   const Case cases[] = {
+      {{9, 0, 8}, {9, 4, 1, true}, 120, 1, 1},
       {{9, 0, 10}, {9, 4, 2, true}, 104, 1, 1},
       {{9, 4, 0}, {9, 4, 3, true}, 304, 8, 1},
       {{9, 4, 1}, {9, 4, 3, true}, 76, 2, 1},
@@ -715,6 +716,7 @@ TEST_F(KfdTopologyTest, NativeGcAliasesRetainHdpAndShaderDoorbellPolicy) {
       {90402, {9, 4, 3}, true},    {90402, {9, 4, 4}, true},
       {90500, {9, 5, 0}, true},    {90010, {9, 4, 2}, false},
       {110501, {11, 5, 1}, false},
+      {90008, {9, 4, 1}, false},
   };
   for (const auto& test : cases) {
     SCOPED_TRACE(test.target);
@@ -1024,6 +1026,90 @@ TEST_F(KfdTopologyTest, DiscoversNewPciAndGfxIdentitiesWithoutMemoryTables) {
     EXPECT_EQ(profile->info.compute.compute_unit_count, 304u);
     amdf_free(amdf_allocator_system(), profile);
   }
+}
+
+TEST_F(KfdTopologyTest, Gfx908AdmitsAqlHdpRemapAndExactStorage) {
+  const auto gc =
+      directory_ / "dev/char/226:160/device/ip_discovery/die/0/11/0";
+  std::filesystem::create_directories(gc);
+  endpoint_.info.pci.device_id = 0x738c;
+  WriteAttribute(gc / "major", "9\n");
+  WriteAttribute(gc / "minor", "4\n");
+  WriteAttribute(gc / "revision", "1\n");
+  WriteAttribute(
+      directory_ / "dev/char/226:160/device/ip_discovery/die/0/42/0/major",
+      "4\n");
+  WriteAttribute(
+      directory_ / "dev/char/226:160/device/ip_discovery/die/0/42/0/minor",
+      "2\n");
+  WriteAttribute(
+      directory_ / "dev/char/226:160/device/ip_discovery/die/0/42/0/revision",
+      "2\n");
+  const auto parameters = directory_ / "module/amdgpu/parameters";
+  std::filesystem::create_directories(parameters);
+  WriteAttribute(parameters / "cwsr_enable", "1\n");
+  // Replace the default synthetic topology with MI100's native coordinates.
+  WriteAttribute(
+      directory_ / "class/kfd/kfd/topology/nodes/6/properties",
+      "drm_render_minor 160\nvendor_id 4098\ndevice_id " +
+          std::to_string(endpoint_.info.pci.device_id) +
+          "\ngfx_target_version 90008\ncapability 2893521536\n"
+          "simd_count 480\nsimd_per_cu 4\nmax_waves_per_simd 10\n"
+          "max_slots_scratch_cu 32\nwave_front_size 64\nlds_size_in_kb 64\n"
+          "array_count 8\nsimd_arrays_per_engine 1\nnum_xcc 1\n"
+          "num_cp_queues 24\np2p_links_count 0\n"
+          "cwsr_size 73273344\nctl_stack_size 36864\n"
+          "num_sdma_engines 2\nnum_sdma_xgmi_engines 6\n"
+          "num_sdma_queues_per_engine 8\nnum_gws 64\n");
+
+  amdf_gpu_kfd_topology_t topology = {};
+  ASSERT_EQ(amdf_gpu_kfd_topology_initialize(
+                &endpoint_, amdf_allocator_system(), &topology),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(topology.properties.gfx_ip.major, 9u);
+  EXPECT_EQ(topology.properties.gfx_ip.minor, 0u);
+  EXPECT_EQ(topology.properties.gfx_ip.stepping, 8u);
+  EXPECT_TRUE(topology.gc_ip.exact);
+  EXPECT_EQ(topology.gc_ip.major, 9u);
+  EXPECT_EQ(topology.gc_ip.minor, 4u);
+  EXPECT_EQ(topology.gc_ip.revision, 1u);
+  EXPECT_EQ(topology.properties.compute.compute_unit_count, 120u);
+  EXPECT_EQ(topology.properties.compute.maximum_wave_count_per_compute_unit,
+            40u);
+  EXPECT_EQ(topology.aql_scalar_register_features,
+            AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_16);
+  EXPECT_TRUE(amdf_gpu_kfd_topology_supports_gfx9_compute(&topology));
+  const auto geometry =
+      amdf_gpu_kfd_topology_execution_resources(&topology);
+  EXPECT_EQ(geometry.compute_units_per_resource, 1u);
+  EXPECT_EQ(geometry.group_count, 1u);
+  EXPECT_EQ(geometry.minimum_selected_resources_per_group, 1u);
+  EXPECT_TRUE(amdf_gpu_kfd_topology_supports_hdp_remap(&topology, 4096));
+  EXPECT_FALSE(topology.sdma.device_producer_restricted);
+
+  amdf_gpu_endpoint_profile_t* profile = nullptr;
+  ASSERT_EQ(amdf_gpu_umd_create_endpoint_profile(
+                &endpoint_, amdf_allocator_system(), &profile),
+            AMDF_STATUS_OK);
+  ASSERT_EQ(profile->queue_family_count, 1u);
+  EXPECT_EQ(profile->queue_families[0].command_type,
+            AMDF_QUEUE_COMMAND_TYPE_GPU_AQL);
+  EXPECT_EQ(profile->queue_families[0].format_features,
+            AMDF_GPU_AQL_FORMAT_FEATURE_DISPATCH_TIMESTAMPS |
+                AMDF_GPU_AQL_FORMAT_FEATURE_SCRATCH_SERVICE |
+                AMDF_GPU_AQL_FORMAT_FEATURE_SGPR_TRAP_RESERVE_16 |
+                AMDF_GPU_AQL_FORMAT_FEATURE_FRESH_KERNARG_ACQUIRE);
+  EXPECT_EQ((profile->queue_families[0].user_queue_capabilities &
+             AMDF_USER_QUEUE_CAPABILITY_DEVICE_PRODUCER) != 0,
+            true);
+  EXPECT_EQ((profile->queue_families[0].user_queue_capabilities &
+             AMDF_USER_QUEUE_CAPABILITY_HOST_NON_TEMPORAL_PUBLICATION) != 0,
+            true);
+  EXPECT_EQ((profile->queue_families[0].user_queue_capabilities &
+             AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH) != 0,
+            false);
+  amdf_free(amdf_allocator_system(), profile);
+  amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
 }
 
 TEST_F(KfdTopologyTest, VirtualFunctionsCannotRemapHdp) {

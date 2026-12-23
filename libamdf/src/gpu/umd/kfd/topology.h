@@ -118,8 +118,8 @@ static inline bool amdf_gpu_kfd_topology_supports_gfx9_compute(
   const uint32_t minor = properties->gfx_ip.minor;
   const uint32_t stepping = properties->gfx_ip.stepping;
   return properties->gfx_ip.major == 9 &&
-         ((minor == 0 && stepping == 10) || (minor == 4 && stepping <= 2) ||
-          (minor == 5 && stepping == 0));
+         ((minor == 0 && (stepping == 8 || stepping == 10)) ||
+          (minor == 4 && stepping <= 2) || (minor == 5 && stepping == 0));
 }
 
 // Native logical mask geometry, or zero when the native mapping is not
