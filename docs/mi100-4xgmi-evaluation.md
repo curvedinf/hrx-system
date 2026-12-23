@@ -34,7 +34,7 @@ pre-bring-up baseline.
 - `9d32bb4fe2` `[Runtime] Add GFX908 queue ISA and builtin AQL image`: GFX908
   queue ISA mapping, embedded AQL builtin image, and builtin/queue test
   updates.
-- Companion model-path fork: <https://github.com/curvedinf/loom-port> branch
+- Companion model-path fork: <https://github.com/curvedinf/loom> branch
   `gfx908` (`a6863ef`, `7ff1026`, `25d8cc9`, `20e27c3`):
   `amdgpu:gfx908` portable profile (dense, recurrent, grouped experts, 64-lane
   target bindings and live target `90008` detection); wave64 routing fixes in
