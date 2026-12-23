@@ -355,9 +355,19 @@ def _materialize_operand_overlay(
             f"AMDGPU operand overlay references unmapped encoding field "
             f"'{operand_overlay.xml_field_name}'"
         ) from exc
-    if xml_operand_type in ("OPR_ACCVGPR", "OPR_SRC_ACCVGPR"):
+    if xml_operand_type in (
+        "OPR_ACCVGPR",
+        "OPR_SRC_ACCVGPR",
+        "OPR_SRC_ACCVGPR_OR_CONST",
+    ):
+        allows_constant = xml_operand_type == "OPR_SRC_ACCVGPR_OR_CONST"
         if any(
-            alternative.reg_class != "amdgpu.agpr" for alternative in operand.reg_alts
+            alternative.reg_class != "amdgpu.agpr"
+            and not (allows_constant and alternative.reg_class is None)
+            for alternative in operand.reg_alts
+        ) or not any(
+            alternative.reg_class == "amdgpu.agpr"
+            for alternative in operand.reg_alts
         ):
             raise AmdgpuDescriptorOverlayError(
                 f"fixed accumulator operand '{operand.field_name}' exposes another "

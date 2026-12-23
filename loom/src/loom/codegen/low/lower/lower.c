@@ -1045,8 +1045,16 @@ static iree_status_t loom_low_lower_emit_descriptor_matrix_vector_mma(
   const loom_value_id_t source_init = loom_vector_mma_init(source_op);
 
   const loom_value_id_t result = loom_vector_mma_result(source_op);
-  const loom_type_t result_low_type =
+  const loom_type_t preferred_result_type =
       loom_low_lower_value_binding_type(context, result);
+  loom_type_t result_low_type = preferred_result_type;
+  const loom_low_lower_descriptor_matrix_t* descriptor_matrix =
+      &context->policy->descriptor_matrix;
+  if (descriptor_matrix->result_type != NULL) {
+    IREE_RETURN_IF_ERROR(descriptor_matrix->result_type(
+        descriptor_matrix->user_data, context, source_op, descriptor,
+        preferred_result_type, &result_low_type));
+  }
 
   loom_value_id_t* operands = NULL;
   iree_host_size_t operand_count = 0;
@@ -1066,8 +1074,14 @@ static iree_status_t loom_low_lower_emit_descriptor_matrix_vector_mma(
       context, &plan->descriptor, operands, operand_count, plan->attrs,
       &result_low_type, 1, tied_results, tied_result_count, source_op->location,
       &low_op));
-  return loom_low_lower_bind_value(
-      context, result, loom_value_slice_get(loom_low_op_results(low_op), 0));
+  loom_value_id_t bound_result =
+      loom_value_slice_get(loom_low_op_results(low_op), 0);
+  if (descriptor_matrix->materialize_result != NULL) {
+    IREE_RETURN_IF_ERROR(descriptor_matrix->materialize_result(
+        descriptor_matrix->user_data, context, source_op, descriptor, result,
+        bound_result, preferred_result_type, &bound_result));
+  }
+  return loom_low_lower_bind_value(context, result, bound_result);
 }
 
 static iree_status_t loom_low_lower_emit_descriptor_matrix_plan(

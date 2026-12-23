@@ -119,6 +119,7 @@ from loom.target.arch.amdgpu.descriptors import (
     _amdgpu_trans_schedule_classes,
     _categorize_amdgpu_descriptors,
     _exec_value_read,
+    _gfx908_core_overlays,
     _gfx9_4_generic_core_overlays,
     _gfx11_core_overlays,
     _gfx12_5_generic_core_overlays,
@@ -1347,6 +1348,7 @@ def test_valu_schedule_class_separates_result_latency_from_issue_rate(
     descriptor_set: DescriptorSet,
 ) -> None:
     cdna_contracts = {
+        "amdgpu.cdna1.core",
         "amdgpu.cdna2.core",
         "amdgpu.cdna3.core",
         "amdgpu.cdna4.core",
@@ -2403,7 +2405,7 @@ def test_scalar_allocation_stops_before_special_registers(target) -> None:
     scalar = next(reg_class for reg_class in classes if reg_class.name == _REG_SGPR)
     # CDNA reserves 102:105 for FLAT_SCRATCH and XNACK_MASK. RDNA's
     # ordinary scalar range ends at VCC (106:107).
-    cdna = target in ("cdna2", "cdna3", "cdna4", "gfx9_4_generic")
+    cdna = target in ("cdna1", "cdna2", "cdna3", "cdna4", "gfx9_4_generic")
     assert scalar.allocatable_count == (102 if cdna else 106)
 
 
@@ -7464,3 +7466,51 @@ def test_gfx940_scratch_memory_forms_cover_spill_packets() -> None:
         "sc0",
         "sc1",
     )
+
+
+def test_gfx908_cdna1_descriptors_keep_fixed_agpr_and_legacy_cache_controls() -> None:
+    overlays = {row.descriptor_key: row for row in _gfx908_core_overlays()}
+
+    matrix_overlays = [
+        row for key, row in overlays.items() if key.startswith("amdgpu.v_mfma_")
+    ]
+    assert len(matrix_overlays) == 20
+    for descriptor in matrix_overlays:
+        result = next(
+            operand.descriptor_operand
+            for operand in descriptor.operands
+            if operand.descriptor_operand.role is OperandRole.RESULT
+        )
+        accumulator = next(
+            operand.descriptor_operand
+            for operand in descriptor.operands
+            if operand.descriptor_operand.field_name == "acc"
+        )
+        assert [alt.reg_class for alt in result.reg_alts] == [_REG_AGPR]
+        assert [alt.reg_class for alt in accumulator.reg_alts] == [
+            _REG_AGPR,
+            None,
+        ]
+        assert Constraint(ConstraintKind.TIED, 0, 3) in descriptor.constraints
+
+    assert "amdgpu.v_accvgpr_mov_b32" not in overlays
+    for key in (
+        "amdgpu.v_accvgpr_read_b32",
+        "amdgpu.v_accvgpr_write_b32",
+    ):
+        assert key in overlays
+
+    for key in ("amdgpu.buffer_wbinvl1", "amdgpu.buffer_wbinvl1_vol"):
+        assert key in overlays
+    for key in ("amdgpu.buffer_invl2", "amdgpu.buffer_wbl2"):
+        assert key not in overlays
+
+    for descriptor in overlays.values():
+        if descriptor.instruction_name.startswith(
+            ("FLAT_", "GLOBAL_", "SCRATCH_", "BUFFER_")
+        ):
+            for operand in descriptor.operands:
+                assert all(
+                    alternative.reg_class != _REG_AGPR
+                    for alternative in operand.descriptor_operand.reg_alts
+                ), descriptor.descriptor_key

@@ -171,7 +171,9 @@ def _rdna4_vbuffer_dword_width_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]
     return tuple(overlays)
 
 
-def _cdna_scalar_fma_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+def _cdna_scalar_fma_overlays(
+    *, isa_generation: int = 2
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
     return (
         _v_mad_f16_overlay(),
         _v_mac_f16_overlay(),
@@ -179,7 +181,7 @@ def _cdna_scalar_fma_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         _v_madmk_f16_overlay(),
         _v_fma_f16_overlay(),
         *_v_fma_overlays(64),
-        _v_fmac_f64_overlay(),
+        *((_v_fmac_f64_overlay(),) if isa_generation >= 2 else ()),
     )
 
 
@@ -231,7 +233,9 @@ def _cdna_core_overlays(
     atomic_cache_fields = tuple(
         name for name, _ in cache_fields if name != atomic_return_field
     )
-    packed8_source_semantics = {2: None, 3: "fnuz", 4: "ocp"}[isa_generation]
+    packed8_source_semantics = {1: None, 2: None, 3: "fnuz", 4: "ocp"}[
+        isa_generation
+    ]
     global_load_lds_variants = (
         _GLOBAL_LOAD_LDS_GFX950_VARIANTS
         if isa_generation >= 4
@@ -243,7 +247,7 @@ def _cdna_core_overlays(
         else _BUFFER_LOAD_LDS_CDNA3_VARIANTS
     )
     overlays = (
-        *_cdna_register_move_overlays(),
+        *_cdna_register_move_overlays(isa_generation=isa_generation),
         _s_add_u32_overlay(),
         _s_add_co_u32_overlay(),
         _s_add_co_u32_rhs_inline_overlay(),
@@ -340,7 +344,7 @@ def _cdna_core_overlays(
             else ()
         ),
         _v_fmac_f32_overlay(),
-        *_cdna_scalar_fma_overlays(),
+        *_cdna_scalar_fma_overlays(isa_generation=isa_generation),
         _v_pk_fmac_f16_overlay(),
         *_v_pk_operand_overlays(
             (
@@ -352,9 +356,15 @@ def _cdna_core_overlays(
                 *_v_pk_i16_binary_overlays(),
                 _v_pk_mad_i16_overlay(),
                 _v_pk_mad_u16_overlay(),
-                _v_pk_add_f32_overlay(),
-                _v_pk_mul_f32_overlay(),
-                _v_pk_fma_f32_overlay(),
+                *(
+                    (
+                        _v_pk_add_f32_overlay(),
+                        _v_pk_mul_f32_overlay(),
+                        _v_pk_fma_f32_overlay(),
+                    )
+                    if isa_generation >= 2
+                    else ()
+                ),
             )
         ),
         *_v_mad_mix_f32_overlays(op_sel_field="OP_SEL", op_sel_hi_field="OP_SEL_HI"),
@@ -770,7 +780,7 @@ def _cdna_core_overlays(
             saddr_off=_GLOBAL_GFX950_SADDR_OFF,
             cache_fields=cache_fields,
             variants=global_load_lds_variants,
-            lds_field="LDS" if isa_generation == 2 else None,
+            lds_field="LDS" if isa_generation <= 2 else None,
         ),
         *_global_load_lds_overlays(
             address_units=1,
@@ -778,10 +788,14 @@ def _cdna_core_overlays(
             descriptor_key_suffix="_saddr",
             cache_fields=cache_fields,
             variants=global_load_lds_variants,
-            lds_field="LDS" if isa_generation == 2 else None,
+            lds_field="LDS" if isa_generation <= 2 else None,
         ),
         *_global_atomic_overlays(
-            rows=_GLOBAL_ATOMIC_GFX940_ROWS,
+            rows=(
+                _GLOBAL_ATOMIC_CDNA1_ROWS
+                if isa_generation == 1
+                else _GLOBAL_ATOMIC_GFX940_ROWS
+            ),
             cmpswap_mnemonic_suffixes=("", "_x2"),
             encoding_name="ENC_FLAT_GLBL",
             address_field_name="ADDR",
@@ -811,9 +825,13 @@ def _cdna_core_overlays(
             cache_fields=cache_fields,
         ),
         *_flat_atomic_overlays(
-            rows=_FLAT_ATOMIC_GFX950_ROWS
-            if isa_generation >= 3
-            else _FLAT_ATOMIC_CDNA2_ROWS,
+            rows=(
+                _FLAT_ATOMIC_CDNA1_ROWS
+                if isa_generation == 1
+                else _FLAT_ATOMIC_GFX950_ROWS
+                if isa_generation >= 3
+                else _FLAT_ATOMIC_CDNA2_ROWS
+            ),
             cmpswap_instruction_name="FLAT_ATOMIC_CMPSWAP",
             cmpswap_mnemonic_suffix="x2",
             encoding_name="ENC_FLAT",
@@ -832,9 +850,13 @@ def _cdna_core_overlays(
         *_ds_memory_overlays(
             cmpxchg_expected_field="DATA0",
             cmpxchg_replacement_field="DATA1",
-            float_atomic_add_types=("f32", "f64", "pk2.f16", "pk2.bf16")
-            if isa_generation >= 3
-            else ("f32", "f64"),
+            float_atomic_add_types=(
+                ("f32", "f64", "pk2.f16", "pk2.bf16")
+                if isa_generation >= 3
+                else ("f32", "f64")
+                if isa_generation == 2
+                else ("f32",)
+            ),
             # SRAM ECC can make D16 loads overwrite the complementary half.
             # Paired loads require the preserving descriptors exposed on RDNA.
             include_u16_d16_loads=False,
@@ -862,7 +884,25 @@ def _cdna_core_overlays(
         ),
     )
 
+    if isa_generation == 1:
+        return overlays
     return _with_accumulator_memory_banks(overlays)
+
+
+@cache
+def _gfx908_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return _cdna_core_overlays(
+        isa_generation=1,
+        matrix_overlays=tuple(overlay for overlay, _ in _cdna1_matrix_rows()),
+    )
+
+
+def _gfx908_core_overlay_descriptors(
+    spec: AmdgpuIsaFactSource,
+) -> tuple[Descriptor, ...]:
+    return _with_execution_mask_state_reads(
+        materialize_amdgpu_descriptor_overlays(spec, _gfx908_core_overlays())
+    )
 
 
 @cache
@@ -2857,6 +2897,7 @@ def _gfx12_5_generic_core_overlay_descriptors(
 
 def _amdgpu_core_descriptor_set_bases() -> tuple[DescriptorSet, ...]:
     return (
+        _AMDGPU_CDNA1_CORE_DESCRIPTOR_SET_BASE,
         _AMDGPU_CDNA2_CORE_DESCRIPTOR_SET_BASE,
         _AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE,
         _AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE,
@@ -2881,6 +2922,7 @@ def _amdgpu_descriptor_ref_key_set() -> set[str]:
     for descriptor_set in _amdgpu_core_descriptor_set_bases():
         keys.update(descriptor.key for descriptor in descriptor_set.descriptors)
     for overlays in (
+        _gfx908_core_overlays(),
         _gfx90a_core_overlays(),
         _gfx940_core_overlays(),
         _gfx950_core_overlays(),
@@ -2900,7 +2942,10 @@ def _amdgpu_descriptor_ref_key_set() -> set[str]:
 
 
 __all__ = (
+    "_AMDGPU_CDNA1_CORE_DESCRIPTOR_SET_BASE",
     "_AMDGPU_CDNA2_CORE_DESCRIPTOR_SET_BASE",
+    "_gfx908_core_overlays",
+    "_gfx908_core_overlay_descriptors",
     "_gfx90a_core_overlays",
     "_gfx90a_core_overlay_descriptors",
     "_AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE",

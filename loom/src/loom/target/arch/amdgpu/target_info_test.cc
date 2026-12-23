@@ -216,7 +216,7 @@ TEST(AmdgpuTargetInfoTest, PreservesElfFlagsAndBytecodeTargetKinds) {
       {IREE_SV("gfx902"), 0x12Du, 0},
       {IREE_SV("gfx904"), 0x12Eu, 0},
       {IREE_SV("gfx906"), 0x52Fu, 0},
-      {IREE_SV("gfx908"), 0x530u, 0},
+      {IREE_SV("gfx908"), 0x530u, 27},
       {IREE_SV("gfx909"), 0x131u, 0},
       {IREE_SV("gfx90a"), 0x53Fu, 25},
       {IREE_SV("gfx90c"), 0x132u, 0},

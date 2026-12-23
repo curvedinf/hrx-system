@@ -271,6 +271,7 @@ TEST(AmdgpuEncodingTest, PacksPhysicalExchangeAcrossSelectedFamilies) {
     }
     SCOPED_TRACE(ordinal);
     const bool cdna =
+        ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA1 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA2 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA3 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA4 ||
@@ -324,6 +325,7 @@ TEST(AmdgpuEncodingTest, PacksDirectCallControlAcrossSelectedFamilies) {
     tested_table = true;
     SCOPED_TRACE(ordinal);
     const bool cdna =
+        ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA1 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA2 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA3 ||
         ordinal == LOOM_AMDGPU_DESCRIPTOR_SET_ORDINAL_CDNA4 ||

@@ -32,6 +32,9 @@ loom_amdgpu_matrix_instruction_t Instruction(
 
 TEST(AmdgpuMatrixWaitStatesTest, ProcessorFeaturesSelectWaitContract) {
   EXPECT_EQ(loom_amdgpu_matrix_wait_profile_from_feature_profile(
+                LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908),
+            kGfx90a);
+  EXPECT_EQ(loom_amdgpu_matrix_wait_profile_from_feature_profile(
                 LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX90A),
             kGfx90a);
   EXPECT_EQ(loom_amdgpu_matrix_wait_profile_from_feature_profile(

@@ -33,13 +33,15 @@ from .common import (
 )
 
 
-def _cdna_register_move_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+def _cdna_register_move_overlays(
+    *, isa_generation: int = 2
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
     # These opcodes fix the accumulator bank instead of exposing an ACC field.
     # READ/WRITE retain the ordinary VOP3P high-selector defaults even though
-    # they move complete 32-bit values.
+    # they move complete 32-bit values. CDNA1 has READ/WRITE only; the
+    # single-bank MOV form arrived with CDNA2.
     overlays = []
-    for mnemonic, instruction, encoding, destination, sources in (
-        ("v_accvgpr_mov_b32", "V_ACCVGPR_MOV_B32", "ENC_VOP1", _REG_AGPR, (_REG_AGPR,)),
+    moves = [
         ("v_accvgpr_read_b32", "V_ACCVGPR_READ", "ENC_VOP3P", _REG_VGPR, (_REG_AGPR,)),
         (
             "v_accvgpr_write_b32",
@@ -48,7 +50,19 @@ def _cdna_register_move_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             _REG_AGPR,
             (_REG_SGPR, _REG_VGPR),
         ),
-    ):
+    ]
+    if isa_generation >= 2:
+        moves.insert(
+            0,
+            (
+                "v_accvgpr_mov_b32",
+                "V_ACCVGPR_MOV_B32",
+                "ENC_VOP1",
+                _REG_AGPR,
+                (_REG_AGPR,),
+            ),
+        )
+    for mnemonic, instruction, encoding, destination, sources in moves:
         overlays.append(
             AmdgpuDescriptorOverlay(
                 descriptor_key=f"amdgpu.{mnemonic}",

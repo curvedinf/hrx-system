@@ -78,8 +78,9 @@ typedef struct loom_amdgpu_metadata_kernel_t {
   uint32_t private_segment_fixed_size;
   // SGPR high-water count including body, ABI and entry requirements.
   uint32_t sgpr_count;
-  // Total vector register allocation before hardware granulation. On CDNA this
-  // includes the aligned architectural VGPR bank followed by any AGPRs.
+  // Total vector register allocation before hardware granulation. On targets
+  // with a shared VGPR/AGPR allocation this includes the aligned architectural
+  // VGPR bank followed by any AGPRs.
   uint32_t vgpr_count;
   // AGPR high-water count, including structural move temporaries.
   uint32_t agpr_count;

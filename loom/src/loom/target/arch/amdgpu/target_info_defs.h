@@ -483,6 +483,8 @@ typedef enum loom_amdgpu_kernel_descriptor_abi_flag_bits_e {
   // Flat scratch is an absolute address initialized from launch SGPRs.
   LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT = UINT64_C(1)
                                                                   << 5,
+  // .agpr_count metadata reports the accumulator register bank high-water mark.
+  LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT = UINT64_C(1) << 6,
   // Kernel descriptor ABI flags known by the AMDGPU target package.
   LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_KNOWN_FLAGS =
       LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ARCHITECTED_FLAT_SCRATCH |
@@ -490,7 +492,8 @@ typedef enum loom_amdgpu_kernel_descriptor_abi_flag_bits_e {
       LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET |
       LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE |
       LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID |
-      LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT,
+      LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT |
+      LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT,
 } loom_amdgpu_kernel_descriptor_abi_flag_bits_t;
 
 // Bitset of loom_amdgpu_kernel_descriptor_abi_flag_bits_t values.
@@ -547,6 +550,8 @@ typedef enum loom_amdgpu_memory_ordering_model_e {
   LOOM_AMDGPU_MEMORY_ORDERING_MODEL_CDNA = 4,
   // CDNA2 write-through L1 and system-scope L2 writeback/invalidation.
   LOOM_AMDGPU_MEMORY_ORDERING_MODEL_CDNA2 = 5,
+  // CDNA1 write-through L1 without L2 cache-control instructions.
+  LOOM_AMDGPU_MEMORY_ORDERING_MODEL_CDNA1 = 6,
 } loom_amdgpu_memory_ordering_model_t;
 
 typedef struct loom_amdgpu_descriptor_set_sopp_opcodes_t {

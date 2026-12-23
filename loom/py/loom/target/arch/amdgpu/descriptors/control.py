@@ -633,34 +633,65 @@ def _cdna_cache_control_overlays(
                     semantic_tag=semantic_tag,
                 )
                 for mnemonic, semantic_tag in (
-                    ("buffer_invl2", "memory.cache.invalidate.buffer.l2"),
+                    ("buffer_wbinvl1", "memory.cache.invalidate.buffer.l1"),
                     (
                         "buffer_wbinvl1_vol",
                         "memory.cache.invalidate.buffer.l1.volatile",
                     ),
                 )
             )
-            if isa_generation == 2
+            if isa_generation == 1
             else (
-                _cache_control_overlay(
-                    descriptor_key="amdgpu.buffer_inv",
-                    instruction_name="BUFFER_INV",
-                    completion_counter=_COUNTER_VMEM_LOAD,
-                    mnemonic="buffer_inv",
-                    encoding_name="ENC_MUBUF",
-                    semantic_tag="memory.cache.invalidate.buffer",
-                    cache_fields=(("SC0", 1), ("SC1", 1)),
-                ),
+                (
+                    _cache_control_overlay(
+                        descriptor_key="amdgpu.buffer_invl2",
+                        instruction_name="BUFFER_INVL2",
+                        completion_counter=_COUNTER_VMEM_LOAD,
+                        mnemonic="buffer_invl2",
+                        encoding_name="ENC_MUBUF",
+                        semantic_tag="memory.cache.invalidate.buffer.l2",
+                    ),
+                    _cache_control_overlay(
+                        descriptor_key="amdgpu.buffer_wbinvl1_vol",
+                        instruction_name="BUFFER_WBINVL1_VOL",
+                        completion_counter=_COUNTER_VMEM_LOAD,
+                        mnemonic="buffer_wbinvl1_vol",
+                        encoding_name="ENC_MUBUF",
+                        semantic_tag="memory.cache.invalidate.buffer.l1.volatile",
+                    ),
+                )
+                if isa_generation == 2
+                else (
+                    _cache_control_overlay(
+                        descriptor_key="amdgpu.buffer_inv",
+                        instruction_name="BUFFER_INV",
+                        completion_counter=_COUNTER_VMEM_LOAD,
+                        mnemonic="buffer_inv",
+                        encoding_name="ENC_MUBUF",
+                        semantic_tag="memory.cache.invalidate.buffer",
+                        cache_fields=(("SC0", 1), ("SC1", 1)),
+                    ),
+                )
             )
         ),
-        _cache_control_overlay(
-            descriptor_key="amdgpu.buffer_wbl2",
-            instruction_name="BUFFER_WBL2",
-            completion_counter=_COUNTER_VMEM_STORE,
-            mnemonic="buffer_wbl2",
-            encoding_name="ENC_MUBUF",
-            semantic_tag="memory.cache.writeback.buffer.l2",
-            cache_fields=(("SC0", 1), ("SC1", 1)) if isa_generation >= 3 else (),
+        *(
+            (
+                _cache_control_overlay(
+                    descriptor_key="amdgpu.buffer_wbl2",
+                    instruction_name="BUFFER_WBL2",
+                    completion_counter=_COUNTER_VMEM_STORE,
+                    mnemonic="buffer_wbl2",
+                    encoding_name="ENC_MUBUF",
+                    semantic_tag="memory.cache.writeback.buffer.l2",
+                    cache_fields=(
+                        ("SC0", 1), ("SC1", 1)
+                    )
+                    if isa_generation >= 3
+                    else (),
+                ),
+            )
+            if isa_generation >= 2
+            else ()
         ),
         _cache_control_overlay(
             descriptor_key="amdgpu.s_dcache_inv",

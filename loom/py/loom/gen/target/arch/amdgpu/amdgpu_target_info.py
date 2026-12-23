@@ -104,6 +104,7 @@ from loom.target.arch.amdgpu.target_info import (  # noqa: E402
     AMDGPU_INSTRUCTION_CONSTRAINT_WMMA_FP8_BF8_K128_SPLIT,
     AMDGPU_INSTRUCTION_CONSTRAINT_WMMA_SCALE_ENCODING,
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET,
+    AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT,
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ARCHITECTED_FLAT_SCRATCH,
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE,
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_GFX10_SGPR_ENCODING,
@@ -466,6 +467,10 @@ _KERNEL_DESCRIPTOR_ABI_FLAG_EXPRS = (
     (
         AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT,
         "LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT",
+    ),
+    (
+        AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT,
+        "LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT",
     ),
 )
 
@@ -1029,7 +1034,7 @@ def _validate_descriptor_sets(descriptor_sets: Sequence[AmdgpuDescriptorSetInfo]
                 raise ValueError(f"AMDGPU ISA XML key is required for {info.key}")
             if not isa_info.isa_architecture_name:
                 raise ValueError(f"AMDGPU ISA XML architecture name is required for {info.key}")
-            if isa_info.isa_architecture_id <= 0:
+            if isa_info.isa_architecture_id < 0:
                 raise ValueError(f"AMDGPU ISA XML architecture id is required for {info.key}")
         if info.flags < 0 or info.flags > 0xFFFFFFFFFFFFFFFF:
             raise ValueError(f"AMDGPU descriptor-set info flags for {info.key} must fit u64")

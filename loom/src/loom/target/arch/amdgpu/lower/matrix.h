@@ -76,6 +76,20 @@ iree_status_t loom_amdgpu_descriptor_matrix_materialize_operand(
     loom_value_id_t source_value, loom_value_id_t low_value,
     loom_value_id_t* out_low_value);
 
+// Selects the physical result carrier accepted by the selected descriptor.
+iree_status_t loom_amdgpu_descriptor_matrix_result_type(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_type_t preferred_result_type, loom_type_t* out_result_type);
+
+// Adapts the descriptor result to the source binding carrier when the
+// physical bank differs.
+iree_status_t loom_amdgpu_descriptor_matrix_materialize_result(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_value_id_t source_result, loom_value_id_t low_result,
+    loom_type_t preferred_result_type, loom_value_id_t* out_bound_result);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

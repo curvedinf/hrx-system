@@ -538,6 +538,22 @@ def _cdna4_f8f6f4_matrix_asm_forms(
     )
 
 
+def _agpr_result(field_name: str = "dst", *, units: int = 1) -> Operand:
+    return Operand(field_name, OperandRole.RESULT, (RegClassAlt(_REG_AGPR),), unit_count=units)
+
+
+def _agpr_const_operand(field_name: str, *, units: int = 1) -> Operand:
+    return Operand(
+        field_name,
+        OperandRole.OPERAND,
+        (
+            RegClassAlt(_REG_AGPR),
+            RegClassAlt(None, flags=(RegClassAltFlag.IMMEDIATE,)),
+        ),
+        unit_count=units,
+    )
+
+
 def _v_mfma_overlay(
     *,
     instruction_name: str,
@@ -549,6 +565,7 @@ def _v_mfma_overlay(
     low_mnemonic_suffix: str = "",
     descriptor_key: str | None = None,
     matrix_physical_formats: tuple[str, str] | None = None,
+    fixed_accumulator_bank: bool = False,
 ) -> AmdgpuDescriptorOverlay:
     native_mnemonic = instruction_name.lower()
     mnemonic = f"{native_mnemonic}{low_mnemonic_suffix}"
@@ -558,6 +575,16 @@ def _v_mfma_overlay(
         if matrix_physical_formats is not None
         else ()
     )
+    result_operand = (
+        _agpr_result(units=accumulator_units)
+        if fixed_accumulator_bank
+        else _vgpr_agpr_result(units=accumulator_units)
+    )
+    accumulator_operand = (
+        _agpr_const_operand("acc", units=accumulator_units)
+        if fixed_accumulator_bank
+        else _vgpr_agpr_const_operand("acc", units=accumulator_units)
+    )
     return AmdgpuDescriptorOverlay(
         descriptor_key=descriptor_key,
         instruction_name=instruction_name,
@@ -566,7 +593,7 @@ def _v_mfma_overlay(
         semantic_tag=semantic_tag,
         schedule_class=_matrix_schedule_class(descriptor_key),
         operands=(
-            AmdgpuOperandOverlay("VDST", _vgpr_agpr_result(units=accumulator_units)),
+            AmdgpuOperandOverlay("VDST", result_operand),
             AmdgpuOperandOverlay(
                 "SRC0",
                 _vgpr_agpr_operand("lhs", units=lhs_units),
@@ -585,15 +612,17 @@ def _v_mfma_overlay(
                     else None
                 ),
             ),
-            AmdgpuOperandOverlay(
-                "SRC2", _vgpr_agpr_const_operand("acc", units=accumulator_units)
-            ),
+            AmdgpuOperandOverlay("SRC2", accumulator_operand),
         ),
         immediate_fields=(
             ("CBSZ", "BLGP") if matrix_physical_formats is not None else ()
         ),
         immediates=matrix_format_immediates,
-        constraints=_preferred_accumulator_constraints(3),
+        constraints=(
+            (Constraint(ConstraintKind.TIED, 0, 3),)
+            if fixed_accumulator_bank
+            else _preferred_accumulator_constraints(3)
+        ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
         asm_forms=(
             _cdna4_f8f6f4_matrix_asm_forms(native_mnemonic, has_scale_operands=False)
@@ -690,17 +719,17 @@ def _v_mfma_f32_16x16x4_f32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
-@cache
-def _cdna2_matrix_rows() -> tuple[
-    tuple[AmdgpuDescriptorOverlay, _AmdgpuMatrixTiming], ...
-]:
+def _cdna_matrix_rows(
+    feature_profile: str, *, fixed_accumulator_bank: bool
+) -> tuple[tuple[AmdgpuDescriptorOverlay, _AmdgpuMatrixTiming], ...]:
     # Shared semantic contracts retain their descriptor identity across XML
-    # generations. CDNA2's native assembly uses the earlier packed spellings.
+    # generations. CDNA1/CDNA2 native assembly uses the earlier packed
+    # spellings; CDNA1 requires a fixed AGPR result/accumulator bank.
     canonical_keys = {
         overlay.semantic_tag: overlay.descriptor_key
         for overlay in _cdna3_mfma_overlays()
     }
-    features = frozenset(AMDGPU_MATRIX_FEATURES_BY_PROFILE["mfma_gfx90a"])
+    features = frozenset(AMDGPU_MATRIX_FEATURES_BY_PROFILE[feature_profile])
     rows = []
     for contract in AMDGPU_MATRIX_CONTRACTS:
         if contract.family != "mfma" or not features.issuperset(contract.features):
@@ -718,6 +747,7 @@ def _cdna2_matrix_rows() -> tuple[
             accumulator_units=contract.accumulator.register_count,
             lhs_units=contract.lhs.register_count,
             rhs_units=contract.rhs.register_count,
+            fixed_accumulator_bank=fixed_accumulator_bank,
         )
         overlay = replace(
             overlay, schedule_class=_amdgpu_mfma_schedule_class_name(descriptor_key)
@@ -729,6 +759,20 @@ def _cdna2_matrix_rows() -> tuple[
         ]
         rows.append((overlay, _AmdgpuMatrixTiming(passes + 4, passes)))
     return tuple(rows)
+
+
+@cache
+def _cdna1_matrix_rows() -> tuple[
+    tuple[AmdgpuDescriptorOverlay, _AmdgpuMatrixTiming], ...
+]:
+    return _cdna_matrix_rows("mfma_gfx908", fixed_accumulator_bank=True)
+
+
+@cache
+def _cdna2_matrix_rows() -> tuple[
+    tuple[AmdgpuDescriptorOverlay, _AmdgpuMatrixTiming], ...
+]:
+    return _cdna_matrix_rows("mfma_gfx90a", fixed_accumulator_bank=False)
 
 
 def _cdna3_mfma_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
@@ -1838,6 +1882,7 @@ def _v_dot4_f32_packed8_overlay(
 
 
 __all__ = (
+    "_cdna1_matrix_rows",
     "_cdna2_matrix_rows",
     "_GFX12_WAVE64_MATRIX_OPERAND_SIZE_REASON",
     "_WMMA_GFX11_WAVE64_ACCUMULATOR_SIZE_REASON",

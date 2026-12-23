@@ -486,7 +486,7 @@ _GLOBAL_ATOMIC_GFX12_ROWS = (
     ),
 )
 
-_GLOBAL_ATOMIC_GFX940_ROWS = (
+_GLOBAL_ATOMIC_CDNA1_ROWS = (
     _atomic_row(
         "add_u32",
         "GLOBAL_ATOMIC_ADD",
@@ -560,6 +560,10 @@ _GLOBAL_ATOMIC_GFX940_ROWS = (
     ),
     _atomic_row("add_f32", "GLOBAL_ATOMIC_ADD_F32", "add.f32", "FMT_NUM_F32"),
     *_integer64_atomic_rows("GLOBAL", cdna_mnemonics=True),
+)
+
+_GLOBAL_ATOMIC_GFX940_ROWS = (
+    *_GLOBAL_ATOMIC_CDNA1_ROWS,
     *_float64_atomic_rows("GLOBAL"),
 )
 
@@ -777,9 +781,13 @@ _FLAT_ATOMIC_CDNA32_ROWS = (
     ),
 )
 
-_FLAT_ATOMIC_CDNA2_ROWS = (
+_FLAT_ATOMIC_CDNA1_ROWS = (
     *_FLAT_ATOMIC_CDNA32_ROWS,
     *_integer64_atomic_rows("FLAT", cdna_mnemonics=True),
+)
+
+_FLAT_ATOMIC_CDNA2_ROWS = (
+    *_FLAT_ATOMIC_CDNA1_ROWS,
     *_float64_atomic_rows("FLAT"),
 )
 
@@ -1479,10 +1487,12 @@ __all__ = (
     "_BUFFER_ATOMIC_GFX12_ROWS",
     "_FLAT_ATOMIC_GFX11_ROWS",
     "_FLAT_ATOMIC_GFX12_ROWS",
+    "_FLAT_ATOMIC_CDNA1_ROWS",
     "_FLAT_ATOMIC_CDNA2_ROWS",
     "_FLAT_ATOMIC_GFX950_ROWS",
     "_GLOBAL_ATOMIC_GFX11_ROWS",
     "_GLOBAL_ATOMIC_GFX12_ROWS",
+    "_GLOBAL_ATOMIC_CDNA1_ROWS",
     "_GLOBAL_ATOMIC_GFX940_ROWS",
     "_buffer_atomic_cmpswap_overlay",
     "_buffer_atomic_overlay",

@@ -553,6 +553,19 @@ typedef iree_status_t (
     loom_value_id_t source_value, loom_value_id_t low_value,
     loom_value_id_t* out_low_value);
 
+typedef iree_status_t (
+    *loom_low_lower_descriptor_matrix_result_type_fn_t)(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_type_t preferred_result_type, loom_type_t* out_result_type);
+
+typedef iree_status_t (
+    *loom_low_lower_descriptor_matrix_materialize_result_fn_t)(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_value_id_t source_result, loom_value_id_t low_result,
+    loom_type_t preferred_result_type, loom_value_id_t* out_bound_result);
+
 typedef struct loom_low_lower_descriptor_matrix_t {
   // Supplies target-specific options for shared source-to-matrix adapters.
   loom_low_lower_descriptor_matrix_options_fn_t options;
@@ -565,6 +578,12 @@ typedef struct loom_low_lower_descriptor_matrix_t {
   // Planning has already established legality. This runs before destructive
   // operand copies and group-level descriptor materialization.
   loom_low_lower_descriptor_matrix_materialize_operand_fn_t materialize_operand;
+  // Selects the physical result carrier accepted by the selected descriptor.
+  // NULL keeps the source binding type.
+  loom_low_lower_descriptor_matrix_result_type_fn_t result_type;
+  // Adapts the emitted descriptor result to the source binding carrier.
+  // NULL binds the descriptor result directly.
+  loom_low_lower_descriptor_matrix_materialize_result_fn_t materialize_result;
   // Caller-owned payload passed to descriptor-matrix callbacks.
   void* user_data;
 } loom_low_lower_descriptor_matrix_t;

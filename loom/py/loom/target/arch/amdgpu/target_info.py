@@ -247,6 +247,7 @@ AMDGPU_MEMORY_ORDERING_MODEL_GFX12 = "gfx12"
 AMDGPU_MEMORY_ORDERING_MODEL_GFX125 = "gfx125"
 AMDGPU_MEMORY_ORDERING_MODEL_CDNA = "cdna"
 AMDGPU_MEMORY_ORDERING_MODEL_CDNA2 = "cdna2"
+AMDGPU_MEMORY_ORDERING_MODEL_CDNA1 = "cdna1"
 AMDGPU_MEMORY_ORDERING_MODELS = (
     AMDGPU_MEMORY_ORDERING_MODEL_NONE,
     AMDGPU_MEMORY_ORDERING_MODEL_GFX11,
@@ -254,6 +255,7 @@ AMDGPU_MEMORY_ORDERING_MODELS = (
     AMDGPU_MEMORY_ORDERING_MODEL_GFX125,
     AMDGPU_MEMORY_ORDERING_MODEL_CDNA,
     AMDGPU_MEMORY_ORDERING_MODEL_CDNA2,
+    AMDGPU_MEMORY_ORDERING_MODEL_CDNA1,
 )
 
 AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ATTRS = ("scope", "th", "nt", "slc", "dlc")
@@ -377,6 +379,7 @@ AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET = 1 << 2
 AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE = 1 << 3
 AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID = 1 << 4
 AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT = 1 << 5
+AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT = 1 << 6
 AMDGPU_KERNEL_DESCRIPTOR_ABI_KNOWN_FLAGS = (
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ARCHITECTED_FLAT_SCRATCH
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_GFX10_SGPR_ENCODING
@@ -384,10 +387,12 @@ AMDGPU_KERNEL_DESCRIPTOR_ABI_KNOWN_FLAGS = (
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT
+    | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT
 )
 AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAGS_CDNA_GFX9 = (
     AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ARCHITECTED_FLAT_SCRATCH
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET
+    | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE
     | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID
 )
@@ -519,6 +524,13 @@ class AmdgpuDescriptorSetInfo:
         AmdgpuDescriptorSetVectorMemoryInfo()
     )
 
+
+AMDGPU_DESCRIPTOR_SET_ISA_CDNA1 = AmdgpuDescriptorSetIsaInfo(
+    isa_xml_key="cdna1",
+    isa_architecture_name="AMD CDNA 1",
+    isa_architecture_id=0,
+    sopp_opcodes=AMDGPU_SOPP_OPCODE_INFO_CDNA,
+)
 
 AMDGPU_DESCRIPTOR_SET_ISA_CDNA2 = AmdgpuDescriptorSetIsaInfo(
     isa_xml_key="cdna2",
@@ -827,11 +839,22 @@ AMDGPU_PROCESSOR_INSTRUCTION_INFO_HALF_WAVE_PERMUTE = AmdgpuProcessorInstruction
 AMDGPU_KERNEL_DESCRIPTOR_INFO_PACKED_WORKITEM_ID = AmdgpuProcessorKernelDescriptorInfo(
     flags=AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID,
 )
+AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA1 = AmdgpuProcessorKernelDescriptorInfo(
+    profile=AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9,
+    flags=(
+        AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT
+        | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT
+        | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE
+        | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID
+    ),
+    vgpr_granules=AmdgpuKernelDescriptorVgprGranules(wave32=4, wave64=4),
+)
 AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA2 = AmdgpuProcessorKernelDescriptorInfo(
     profile=AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9,
     flags=(
         AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_USER_FLAT_SCRATCH_INIT
         | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET
+        | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT
         | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_DX10_CLAMP_AND_IEEE_MODE
         | AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_PACKED_WORKITEM_ID
     ),
@@ -946,6 +969,22 @@ AMDGPU_OCCUPANCY_CDNA4 = AmdgpuProcessorOccupancyInfo(
                     AmdgpuOccupancyResourceMemberInfo("amdgpu.vgpr", 4),
                     AmdgpuOccupancyResourceMemberInfo("amdgpu.agpr"),
                 ),
+            ),
+        ),
+    ),
+)
+# CDNA1 (gfx908) has 256 VGPRs per SIMD in four-register granularity and a
+# separate AGPR bank; the KFD MI100 topology reports 40 waves per CU (10/SIMD)
+# and 64 KiB of LDS per CU.
+AMDGPU_OCCUPANCY_CDNA1 = AmdgpuProcessorOccupancyInfo(
+    wave64=AmdgpuOccupancyModelInfo(
+        max_waves_per_simd=10,
+        domain=AMDGPU_OCCUPANCY_DOMAIN_CDNA3,
+        register_classes=(
+            AMDGPU_OCCUPANCY_REGISTER_CLASS_SGPR_CDNA,
+            AmdgpuOccupancyRegisterClassInfo("amdgpu.vgpr", 256, 4),
+            AmdgpuOccupancyRegisterClassInfo(
+                "amdgpu.agpr", 256, 4, limits_occupancy=False
             ),
         ),
     ),
@@ -1407,6 +1446,20 @@ def gfx125x_processor_info(
 # for signaling NaNs, so that guarantee is absent.
 AMDGPU_DESCRIPTOR_SET_INFOS: tuple[AmdgpuDescriptorSetInfo, ...] = (
     AmdgpuDescriptorSetInfo(
+        generator_target="cdna1",
+        key="amdgpu.cdna1.core",
+        isa_infos=(AMDGPU_DESCRIPTOR_SET_ISA_CDNA1,),
+        flags=(
+            AMDGPU_DESCRIPTOR_SET_INFO_FLAG_DESCRIPTOR_PACKET_ENCODING
+            | AMDGPU_DESCRIPTOR_SET_INFO_FLAG_STORE_DATA_WAIT_STATES
+        ),
+        buffer_resource=AMDGPU_BUFFER_RESOURCE_INFO_BASE48_LEGACY,
+        vector_memory=AmdgpuDescriptorSetVectorMemoryInfo(
+            cache_policy_encoding=AMDGPU_VECTOR_MEMORY_CACHE_POLICY_ENCODING_CDNA2_GLC_SLC,
+            ordering_model=AMDGPU_MEMORY_ORDERING_MODEL_CDNA1,
+        ),
+    ),
+    AmdgpuDescriptorSetInfo(
         generator_target="cdna2",
         key="amdgpu.cdna2.core",
         isa_infos=(AMDGPU_DESCRIPTOR_SET_ISA_CDNA2,),
@@ -1653,11 +1706,6 @@ _RECOGNIZED_PROCESSORS = (
     gfx9_10_processor_info(
         "gfx906", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4
     ),
-    gfx9_10_processor_info(
-        "gfx908",
-        elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
-        matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908,
-    ),
     gfx9_10_processor_info("gfx909", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
     gfx9_10_processor_info("gfx90c", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
     gfx10_processor_info("gfx1010", elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_ANY_V4),
@@ -1735,6 +1783,21 @@ def _target(
 # Ordinals are serialized in bytecode. Group registrations by profile while
 # keeping each assigned number stable across insertions and reorderings.
 _TARGETS = (
+    _target(
+        27,
+        processor_info(
+            "gfx908",
+            flags=AMDGPU_PROCESSOR_INFO_FLAG_HSACO_EMISSION,
+            descriptor_set_key="amdgpu.cdna1.core",
+            elf_feature_flags=AMDGPU_ELF_FEATURE_XNACK_SRAMECC_ANY_V4,
+            matrix_feature_profile=AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908,
+            kernel_descriptor=AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA1,
+            max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
+            scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
+            occupancy=AMDGPU_OCCUPANCY_CDNA1,
+        ),
+        default=True,
+    ),
     _target(
         25,
         processor_info(

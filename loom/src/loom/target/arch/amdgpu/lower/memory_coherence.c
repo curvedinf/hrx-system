@@ -243,6 +243,36 @@ static const loom_amdgpu_memory_coherence_rule_t kMemoryCoherenceRules[] = {
                     .release_wait_count = 1,
                 },
         },
+    [LOOM_AMDGPU_MEMORY_ORDERING_MODEL_CDNA1] =
+        {
+            // CDNA1 L1 is write-through and its ISA has no L2 cache-control
+            // packets. Device and system observations therefore bypass L1
+            // with GLC and acquire an ordered vector L1 invalidation.
+            .load_attrs =
+                {
+                    [LOOM_CACHE_SCOPE_DEVICE] =
+                        LOOM_AMDGPU_MEMORY_COHERENCE_ATTR_GLC,
+                    [LOOM_CACHE_SCOPE_SYSTEM] =
+                        LOOM_AMDGPU_MEMORY_COHERENCE_ATTR_GLC,
+                },
+            .release_wait_masks = {LOOM_AMDGPU_WAIT_COUNTER_MASK_LDS |
+                                   LOOM_AMDGPU_WAIT_COUNTER_MASK_SMEM},
+            .release_wait_count = 1,
+            .local_wait_mask = LOOM_AMDGPU_WAIT_COUNTER_MASK_LDS |
+                               LOOM_AMDGPU_WAIT_COUNTER_MASK_SMEM,
+            .invalidates = {{.descriptor_ref =
+                                 LOOM_AMDGPU_DESCRIPTOR_REF_BUFFER_WBINVL1_VOL,
+                             .minimum_scope = LOOM_CACHE_SCOPE_DEVICE}},
+            .invalidate_count = 1,
+            // TgSplit is disabled, so all workgroup waves share the ordered L1.
+            .workgroup =
+                {
+                    .cache_scope = LOOM_CACHE_SCOPE_WORKGROUP,
+                    .release_wait_masks = {LOOM_AMDGPU_WAIT_COUNTER_MASK_LDS |
+                                           LOOM_AMDGPU_WAIT_COUNTER_MASK_SMEM},
+                    .release_wait_count = 1,
+                },
+        },
     [LOOM_AMDGPU_MEMORY_ORDERING_MODEL_CDNA2] =
         {
             // CDNA2 L1 is write-through. Loads observing other CUs bypass it;

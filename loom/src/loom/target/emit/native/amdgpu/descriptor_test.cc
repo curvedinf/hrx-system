@@ -332,7 +332,10 @@ TEST(AmdgpuDescriptorTest, EncodesAccumulatorPartitionIndependentlyOfTotal) {
        ++i) {
     const auto* processor = loom_amdgpu_target_info_processor_at(i);
     if (processor->properties.kernel_descriptor.profile !=
-        LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9) {
+            LOOM_AMDGPU_KERNEL_DESCRIPTOR_PROFILE_GFX9 ||
+        !loom_amdgpu_processor_properties_kernel_descriptor_has_flags(
+            &processor->properties,
+            LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET)) {
       continue;
     }
     SCOPED_TRACE(processor->name.data);

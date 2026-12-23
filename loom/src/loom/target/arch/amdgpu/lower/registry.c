@@ -2119,6 +2119,9 @@ static const loom_low_lower_policy_t kAmdgpuLowLowerPolicy = {
             .attrs = loom_amdgpu_descriptor_matrix_attrs,
             .materialize_operand =
                 loom_amdgpu_descriptor_matrix_materialize_operand,
+            .result_type = loom_amdgpu_descriptor_matrix_result_type,
+            .materialize_result =
+                loom_amdgpu_descriptor_matrix_materialize_result,
             .user_data = NULL,
         },
     .source_plan_observer = &loom_amdgpu_source_representation_observer,

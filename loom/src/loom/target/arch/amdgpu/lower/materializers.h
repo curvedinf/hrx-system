@@ -137,6 +137,12 @@ iree_status_t loom_amdgpu_lookup_or_materialize_vgpr_registers(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_value_id_t source_value, loom_value_id_t* out_low_value);
 
+// Reuses the bound AGPR value or lazily copies each bound VGPR/SGPR word into
+// an AGPR. Block-local vector copies are shared by later uses.
+iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_value_id_t source_value, loom_value_id_t* out_low_value);
+
 // Returns true when a source value has a scalar-register mapping or a
 // subgroup-uniform vector-register mapping that can be projected to SGPRs.
 iree_status_t loom_amdgpu_value_can_materialize_as_sgpr_registers(

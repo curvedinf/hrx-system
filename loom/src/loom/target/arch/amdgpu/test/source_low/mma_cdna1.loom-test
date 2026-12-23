@@ -1,0 +1,51 @@
+// RUN: emit source-low @f32_mfma target=amdgpu:gfx908 output=low
+
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @f32_mfma(%lhs_data: vector<1xf32>, %rhs_data: vector<1xf32>, %init_data: vector<4xf32>) -> (vector<4xf32>) {
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 4 : index
+  %lhs = vector.fragment<lhs> %lhs_data shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%k, %n] : vector<1xf32>
+  %init = vector.fragment<init> %init_data shape [%m, %n] : vector<4xf32>
+  %result = vector.mma %lhs, %rhs, %init : vector<1xf32>, vector<1xf32>, vector<4xf32>
+  func.return %result : vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @f32_mfma(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %init: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
+  %15 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  %16 = v_mfma_f32_16x16x4f32 %lhs, %rhs, %15
+  %result = copy %16 : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %result
+}
+
+// ====
+// RUN: emit amdgpu-assembly @copy_banks
+
+amdgpu.target<gfx908> @target
+
+low.func.def target<amdgpu.cdna1.core>(@target) @copy_banks(%value: reg<amdgpu.vgpr x4>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) asm {
+  %acc = copy %value : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  %lhs = slice %value[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %rhs = slice %value[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %result = v_mfma_f32_16x16x4f32 %lhs, %rhs, %acc
+  %back = copy %result : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  %lane = slice %back[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %address, %lane, %base
+  return
+}
+
+// ----
+  v_accvgpr_write_b32 acc0, v0
+  v_accvgpr_write_b32 acc1, v1
+  v_accvgpr_write_b32 acc2, v2
+  v_accvgpr_write_b32 acc3, v3
+  s_nop 1
+  v_mfma_f32_16x16x4f32 acc[0:3], v0, v1, acc[0:3]
+  s_nop 10
+  v_accvgpr_read_b32 v0, acc0
+  global_store_dword v4, v0, s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  s_endpgm

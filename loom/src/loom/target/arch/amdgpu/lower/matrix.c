@@ -604,10 +604,97 @@ iree_status_t loom_amdgpu_descriptor_matrix_materialize_operand(
     *out_low_value = low_value;
     return iree_ok_status();
   }
-  IREE_ASSERT(
+  if (loom_low_operand_reg_class_alt(descriptor_set, descriptor_operand,
+                                     LOOM_AMDGPU_REG_CLASS_ID_VGPR) != NULL) {
+    return loom_amdgpu_lookup_or_materialize_vgpr_registers(
+        context, source_op, source_value, out_low_value);
+  }
+  const uint16_t agpr_class_id =
+      loom_amdgpu_agpr_reg_class_id(descriptor_set);
+  if (agpr_class_id != UINT8_MAX &&
       loom_low_operand_reg_class_alt(descriptor_set, descriptor_operand,
-                                     LOOM_AMDGPU_REG_CLASS_ID_VGPR) != NULL,
-      "selected AMDGPU matrix operand must accept its carrier or VGPRs");
-  return loom_amdgpu_lookup_or_materialize_vgpr_registers(
-      context, source_op, source_value, out_low_value);
+                                     agpr_class_id) != NULL) {
+    return loom_amdgpu_lookup_or_materialize_agpr_registers(
+        context, source_op, source_value, out_low_value);
+  }
+  return iree_make_status(
+      IREE_STATUS_FAILED_PRECONDITION,
+      "selected AMDGPU matrix operand accepts neither its source register "
+      "class, VGPRs, nor AGPRs");
+}
+
+iree_status_t loom_amdgpu_descriptor_matrix_result_type(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_type_t preferred_result_type, loom_type_t* out_result_type) {
+  (void)user_data;
+  (void)source_op;
+  *out_result_type = preferred_result_type;
+  if (!loom_low_type_is_register(preferred_result_type)) {
+    return iree_ok_status();
+  }
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_low_lower_context_descriptor_set(context);
+  if (descriptor->result_count != 1) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "AMDGPU matrix descriptor must declare exactly one result");
+  }
+  const loom_low_operand_t* result_operand =
+      loom_low_descriptor_operand(descriptor_set, descriptor, 0);
+  const uint16_t preferred_class =
+      loom_low_register_type_class_id(preferred_result_type);
+  if (loom_low_operand_reg_class_alt(descriptor_set, result_operand,
+                                     preferred_class) != NULL) {
+    return iree_ok_status();
+  }
+  const uint32_t unit_count =
+      loom_low_register_type_unit_count(preferred_result_type);
+  const uint16_t agpr_class_id =
+      loom_amdgpu_agpr_reg_class_id(descriptor_set);
+  uint16_t result_class_id = UINT16_MAX;
+  if (loom_low_operand_reg_class_alt(descriptor_set, result_operand,
+                                     LOOM_AMDGPU_REG_CLASS_ID_VGPR) != NULL) {
+    result_class_id = LOOM_AMDGPU_REG_CLASS_ID_VGPR;
+  } else if (agpr_class_id != UINT8_MAX &&
+             loom_low_operand_reg_class_alt(descriptor_set, result_operand,
+                                            agpr_class_id) != NULL) {
+    result_class_id = agpr_class_id;
+  }
+  if (result_class_id == UINT16_MAX) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "selected AMDGPU matrix descriptor result has no usable register class");
+  }
+  *out_result_type = loom_low_register_type(
+      descriptor_set->stable_id, result_class_id, unit_count);
+  return iree_ok_status();
+}
+
+iree_status_t loom_amdgpu_descriptor_matrix_materialize_result(
+    void* user_data, loom_low_lower_context_t* context,
+    const loom_op_t* source_op, const loom_low_descriptor_t* descriptor,
+    loom_value_id_t source_result, loom_value_id_t low_result,
+    loom_type_t preferred_result_type, loom_value_id_t* out_bound_result) {
+  (void)user_data;
+  (void)descriptor;
+  (void)source_result;
+  const loom_type_t low_result_type =
+      loom_module_value_type(loom_low_lower_context_module(context), low_result);
+  if (loom_type_equal(low_result_type, preferred_result_type)) {
+    *out_bound_result = low_result;
+    return iree_ok_status();
+  }
+  if (!loom_type_is_register(preferred_result_type) ||
+      !loom_low_type_is_register(low_result_type)) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "AMDGPU matrix result adaptation requires register carriers");
+  }
+  loom_op_t* copy_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_copy_build(
+      loom_low_lower_context_builder(context), low_result, false,
+      preferred_result_type, source_op->location, &copy_op));
+  *out_bound_result = loom_low_copy_result(copy_op);
+  return iree_ok_status();
 }

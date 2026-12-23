@@ -30,6 +30,7 @@ TARGET_PROFILES = {
     "gfx1250-strict": ["descriptor_set_rdna4_gfx1250_a0_core", "gfx125", "wmma_gfx1250"],
     "gfx90a": ["descriptor_set_cdna2_core", "gfx9", "mfma_gfx90a"],
     "gfx1154": ["descriptor_set_rdna3_5_core", "gfx11", "wmma_gfx11"],
+    "gfx908": ["descriptor_set_cdna1_core", "gfx9", "mfma_gfx908"],
 }
 
 # buildifier: disable=unsorted-dict-items
@@ -60,6 +61,7 @@ DESCRIPTOR_SETS = [
     ("amdgpu.rdna4m.core", "descriptor_set_rdna4m_core", "rdna4m", "rdna4m", []),
     ("amdgpu.rdna4.gfx1251.core", "descriptor_set_rdna4_gfx1251_core", "rdna4_gfx1251", "rdna4_gfx125x", []),
     ("amdgpu.cdna2.core", "descriptor_set_cdna2_core", "cdna2", "cdna2", []),
+    ("amdgpu.cdna1.core", "descriptor_set_cdna1_core", "cdna1", "cdna1", []),
     ("amdgpu.gfx9_4.generic.core", "descriptor_set_gfx9_4_generic_core", "gfx9_4_generic", "cdna3", ["descriptor_set_cdna3_core", "descriptor_set_cdna4_core"]),
     ("amdgpu.gfx11.generic.core", "descriptor_set_gfx11_generic_core", "gfx11_generic", "rdna3", ["descriptor_set_rdna3_core", "descriptor_set_rdna3_5_core"]),
     ("amdgpu.gfx12.generic.core", "descriptor_set_gfx12_generic_core", "gfx12_generic", "rdna4", ["descriptor_set_rdna4_core"]),
@@ -78,6 +80,7 @@ ISA_XML_BY_CAPABILITY = {
     "descriptor_set_rdna4m_core": ["rdna3_5"],
     "descriptor_set_rdna4_gfx1251_core": ["rdna4"],
     "descriptor_set_cdna2_core": ["cdna2"],
+    "descriptor_set_cdna1_core": ["cdna1"],
     "descriptor_set_gfx9_4_generic_core": ["cdna3", "cdna4"],
     "descriptor_set_gfx11_generic_core": ["rdna3", "rdna3_5"],
     "descriptor_set_gfx12_generic_core": ["rdna4"],

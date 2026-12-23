@@ -338,21 +338,27 @@ iree_status_t loom_amdgpu_kernel_record_build(
   if (options->minimum_vgpr_count > next_free_vgpr) {
     next_free_vgpr = options->minimum_vgpr_count;
   }
-  const bool has_accumulators =
+  const bool has_accum_offset =
       loom_amdgpu_processor_properties_kernel_descriptor_has_flags(
           &processor->properties,
           LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_ACCUM_OFFSET);
+  const bool has_agpr_count =
+      has_accum_offset ||
+      loom_amdgpu_processor_properties_kernel_descriptor_has_flags(
+          &processor->properties,
+          LOOM_AMDGPU_KERNEL_DESCRIPTOR_ABI_FLAG_AGPR_COUNT);
   // Both native writers consume this partition after every architectural
   // register requirement has been included. AGPRs occupy a separate bank
-  // within the same hardware allocation as the architectural VGPRs.
+  // within the same hardware allocation as the architectural VGPRs when the
+  // target encodes COMPUTE_PGM_RSRC3.ACCUM_OFFSET.
   const uint32_t accum_offset =
-      has_accumulators && next_free_vgpr != 0 ? (next_free_vgpr - 1u) / 4u : 0;
+      has_accum_offset && next_free_vgpr != 0 ? (next_free_vgpr - 1u) / 4u : 0;
   const uint32_t next_free_agpr =
       preflight->next_free_agpr > options->minimum_agpr_count
           ? preflight->next_free_agpr
           : options->minimum_agpr_count;
   const uint32_t total_vgpr_count =
-      next_free_agpr != 0
+      has_accum_offset && next_free_agpr != 0
           ? ((next_free_vgpr + 3u) & ~UINT32_C(3)) + next_free_agpr
           : next_free_vgpr;
 
@@ -410,7 +416,7 @@ iree_status_t loom_amdgpu_kernel_record_build(
               .max_flat_workgroup_size = max_flat_workgroup_size,
               .required_workgroup_size = hal_kernel->required_workgroup_size,
               .has_required_workgroup_size = has_required_workgroup_size,
-              .has_agpr_count = has_accumulators,
+              .has_agpr_count = has_agpr_count,
               .workgroup_processor_mode =
                   loom_amdgpu_kernel_descriptor_uses_wgp_mode(
                       processor->properties.kernel_descriptor.profile),
