@@ -1,0 +1,446 @@
+# Supporting MI100 (gfx908) and 4-way XGMI: evaluation
+
+Date: 2026-12-23
+
+- Fork: <https://github.com/curvedinf/hrx-system> (parent: `ROCm/hrx-system`)
+- Source baseline: `main` at `ca2bea57ff07ab64cc8ec3b6ce21e08dd39e349b`
+  (2026-12-20). Relevant gates were checked in this source tree.
+- Runtime probes: published `hrx-loom` 0.3.0 wheel
+  (`e2c41a720363911c04606ce0f4417e2d55630352`, 2026-11-21). The source tree
+  at `main` has the same target/queue exclusions listed below.
+- Model library inspected: `ROCm/hrx-loom-library` at
+  `8966651c36f2895cd53ac904e32954f9213a4c55` (current `main`).
+- Host: 4x AMD Instinct MI100 (gfx908, ASIC revision 2), 120 compute units
+  each, 64-lane waves, 65,536 B LDS/CU, 32 GiB HBM2 each, 105 W socket limit
+  (`SOCKET_POWER_LIMIT: 105 W` on PPT0), Linux 7.0.0-38-generic, Mesa 26.0.8.
+
+## Question and constraint
+
+Can this project support the four MI100s over their XGMI mesh using **only the
+project's existing quantization formats and model architectures** so upstream
+model and quantization work continues to transfer without a private fork?
+
+Existing formats/architectures means the GGUF/Q8_1/Q4_K/Q5_K/Q6_K/Q8_0 path,
+safetensors BF16/F16/F32, INT8 ConvRot, BFP16EBS8, and the models published in
+`hrx-loom-library` (Qwen3.8-27B, Qwen3.8-Flash-Next, Qwen3-Embedding-0.6B,
+Krea-2-Turbo, Pocket TTS, Moonshine Streaming Tiny). It does **not** mean
+porting the `int8-vllm`/`int8-aiter` quantization schemes or kernels into HRX.
+Expertise from those projects is useful as gfx908/MI100 engineering labor, not
+as code to import.
+
+## Verdict
+
+**Feasible, but not functional today and not a small flag flip.** MI100 is
+recognized and activatable by `libamdf`, and the 4-way XGMI topology is
+visible, but four independent layers stop execution:
+
+| Layer | Current state on MI100 | Required work |
+| --- | --- | --- |
+| Hardware discovery and memory | **Works** | None |
+| XGMI topology/hive discovery | **Works** | Qualify joint peer allocations/host paths |
+| `libamdf` native queues | **Missing** (no queue families exposed) | Admit gfx908 in compute qualification; add/verify HDP remap and SDMA 4.2.2 paths |
+| IREE AMDGPU HAL | **Hides all 4 devices** | Add GFX908 queue ISA and embedded queue builtins |
+| Loom compiler `gfx908` target | **Unsupported** (`target_info.c:162`) | New CDNA1 descriptor set, target row, matrix/ABI/occupancy data, overlays |
+| Existing model programs | Not targeted at gfx908 | gfx908 target bindings; Moonshine is the best bootstrap; Qwen3.8-27B CDNA requires one incompatible kernel replaced or given a gfx908 schedule |
+| 4-way XGMI as one model's TP group | **Not a runtime model feature** | Would require new multi-device collectives/sharding (outside current project surface) |
+
+This is a hardware-target enablement project, not a quantization or model-format
+project. Existing quantization formats can stay untouched; some existing model
+kernels are bound to RDNA3/4 (`gfx11-generic`) or CDNA3/4 (`gfx9-4-generic`)
+and need gfx908 target bindings (and at least one CDNA1-compatible schedule).
+Upstream's `CONTRIBUTING.md` says new target ports rarely merge from external
+PRs and experiments belong in forks, so upstream scope is the main program
+risk, not feasibility.
+
+## What was observed on this machine
+
+### libamdf discovery and activation
+
+`hrx-loom-0.3.0` `amdf-info` sees all four cards:
+
+- 4 endpoints (`cdna://0..3`), each `AMD Instinct MI100`, target `gfx908`
+  (CDNA), 120 compute units, 64 lanes/wave, 40 waves/CU, 32 scratch waves/CU,
+  65,536 B LDS/CU, 1 XCC, 8 shader engines/XCC.
+- `amdf-info --device=cdna://{0..3} --activate` succeeds on all four:
+  `Activation: OK`, `local:0 32.0 GiB device-local memory`
+  (34,342,961,152 bytes), live features `host_registration`,
+  `device_recreation`, `local_memory`, `host_visible_local_memory`,
+  `native_events`.
+- **No queues are offered**: the endpoint JSON has `"queue_families": []` and
+  activation has `"queue_placements": []`.
+
+Relevant device IP versions from
+`/sys/class/drm/card1/device/ip_discovery/die/0`:
+`SDMA0/SDMA1 = 4.2.2`, `HDP = 4.2.1`, `NBIF = 7.4.1`, `UMC = 6.1.2`.
+
+### XGMI topology (4-way full mesh)
+
+- KFD node `io_links`: each GPU has three link entries of `type 11` (XGMI) to
+  the other three GPUs, `flags 1` (enabled), weight 15, and
+  `recommended_sdma_engine_id_mask 252` (six XGMI SDMA engines:
+  `num_sdma_xgmi_engines 6`). The CPU link is `type 2` (PCIe), weight 20.
+- All four KFD nodes share `hive_id 17976163869379785734`; sysfs
+  `xgmi_hive_info/xgmi_hive_id` is the same on all cards, and
+  `/sys/module/amdgpu/parameters/use_xgmi_p2p` is `1`.
+- `xgmi_num_hops` reports self 00 and one hop to each of the other three GPUs.
+- `libamdf` already reads `xgmi_hive_id` and `use_xgmi_p2p`
+  (`libamdf/src/gpu/umd/kfd/topology.c:469-503`) and admits multi-consumer
+  LOCAL allocations inside an enabled XGMI hive
+  (`libamdf/src/gpu/umd/kfd/memory_profile.c:131-181`). The discovery
+  predicates are satisfied on this host; live peer allocation still needs a
+  runtime/queue-capable device or a small libamdf probe to exercise.
+
+### HAL / runtime probes (published SDK)
+
+- `loom-run --list_drivers` includes `amdgpu`, `rdna`, `cdna`, `task`,
+  `vulkan`.
+- `loom-run --list_devices` lists only `task://` and the CPU
+  `vulkan://GPU-...llvmpipe...` device. `--list_devices=amdgpu` and
+  `--list_devices=cdna` are empty.
+- `loom-run --device=cdna://0 ...`:
+  `driver.c:844: NOT_FOUND; no AMD endpoint matches the selected family and path`.
+  The same happens for `loom-serve --device=cdna://0`.
+- Addressing the exact endpoint id returns the hidden-endpoint diagnostic:
+  `driver.c:835: UNAVAILABLE; AMD endpoint 'AMD Instinct MI100' is not available in scheme 'cdna'`.
+  So the endpoint exists in the fabric and is filtered out during HAL view
+  construction because it has no usable queue family.
+- `loom-compile saxpy.loom --target=amdgpu:gfx908`:
+  `loom/src/loom/target/arch/amdgpu/target_info.c:162: INVALID_ARGUMENT; AMDGPU target 'gfx908' is not supported`.
+  `gfx90a` compiles a HSACO; `gfx9-generic` is also unsupported.
+- Vulkan/SPIR-V is not a usable MI100 fallback on this host: Mesa's RADV ICD
+  is present and its `libvulkan_radeon.so` contains gfx908 strings, but
+  `vulkaninfo` enumerates only `llvmpipe` (CPU); forcing `VK_ICD_FILENAMES` to
+  `radeon_icd.json` fails with `Failed to detect any valid GPUs`; AMDVLK is
+  not installed. The model library also only binds one SPIR-V path
+  (`spirv.target<vulkan1_3>` in Qwen3.8-27B) and would not make MI100 native
+  serving work by itself.
+
+## Layer-by-layer gap analysis
+
+### 1. libamdf (native discovery, memory, queues)
+
+What already works: passive enumeration, PCI/IP identity, device activation,
+device-local memory query/placement, topology and XGMI hive discovery.
+
+Why queues are missing:
+
+1. `libamdf/src/gpu/umd/kfd/topology.h:115`
+   `amdf_gpu_kfd_topology_supports_gfx9_compute()` admits only gfx90a
+   (9.0.10), gfx940-942 (9.4.0-2), gfx950 (9.5.0); gfx908 is 9.0.8 and is
+   rejected. This predicate gates AQL queue planning, compute storage, and
+   execution resource geometry (`topology.c:202,790`,
+   `target/compute_storage.c:24`, `target/aql_queue.c`).
+2. `libamdf/src/gpu/umd/kfd/target/compute_storage.c` already knows how to use
+   a GFX9 profile. MI100 reports KFD `cwsr_size=73273344` and
+   `ctl_stack_size=36864`; the documentation's per-CU table
+   (`docs/reference/amd/gpu/context-save.md:152`) gives gfx908 the same
+   V/G/L/H values as gfx90a (`0x80000/0x4000/0x10000/0x1000`), so the storage
+   formula should be reusable once the gfx908 predicate is admitted, subject
+   to hardware validation.
+3. `libamdf/src/gpu/umd/kfd/topology.c:674` `supports_hdp_remap()` excludes
+   gfx908. MI100's HDP is 4.2.1 and NBIO is 7.4.1; whether KFD exposes the
+   remapped flush page on this part must be verified on hardware before
+   enabling LOCAL AQL ring placement (otherwise host-local ring storage is the
+   fallback).
+4. SDMA: `libamdf/src/gpu/umd/kfd/target/sdma_queue.c:21` admits SDMA 4.4.x,
+   6.x and 7.x only. MI100 reports SDMA 4.2.2, so no SDMA transfer queue is
+   offered. Supporting it means adding the SDMA 4.2 packet rules (the Linux
+   `sdma_v4_0` backend family; see `docs/reference/amd/gpu/sdma/page-tables.md`)
+   or accepting an AQL-only device and checking how the HAL performs copies.
+5. `libamdf/src/gpu/umd/kfd/memory_profile.c:34` `modern_cdna` is false for
+   gfx9.0.8, so gfx908 takes the older atomics/system-coherence branch;
+   qualification is required for the claimed memory/atomic profiles.
+6. `target/user_queue.c:61` cooperative dispatch is enabled only for
+   gfx94x/gfx950/gfx11; gfx908's GWS/cooperative support needs its own
+   decision and qualification. `target/aql_queue.c` already sets fresh-kernarg
+   acquisition for GFX9 and barrier-value only for GC9.4.3+, so gfx908 fits
+   the non-barrier-value path, subject to verification.
+7. Tests: `libamdf/src/gpu/endpoint_profile_test.cc:71` already classifies
+   gfx908 as CDNA at the hardware-profile layer, but there are no queue-plan
+   or capability tests expecting gfx908 queues. Add fixtures using the MI100
+   properties and native CTS coverage after qualification.
+
+Estimated effort for libamdf: small-to-medium (days), dominated by hardware
+qualification of queue creation, context-save sizes, HDP/local-ring
+placement, atomic/memory semantics, and SDMA 4.2.2 if SDMA is required.
+
+### 2. IREE AMDGPU HAL runtime
+
+- `runtime/src/iree/hal/driver/amd/gpu/queue/isa.h:18` defines queue ISAs
+  `GFX90A`, `GFX94`, `GFX11`, `GFX12`, `GFX125`; `iree_hal_amd_gpu_queue_isa()`
+  matches gfx90a as `major=9, minor=0, stepping=0xa` and has no gfx908 case
+  (stepping 8) -> `UNKNOWN`. `queue/builtin.c` then returns no builtin set.
+- `runtime/src/iree/hal/driver/amd/gpu/device.c:292` computes device support
+  only if at least one queue family has a usable compute publication mode.
+  With libamdf exposing zero queue families and the HAL having no GFX908
+  entry, every MI100 is filtered from the `amdgpu`/`rdna`/`cdna` views.
+- `queue/builtin/BUILD.bazel:46` embeds AQL queue kernel images for `gfx90a`
+  plus each supported generic code-object target. There is no gfx908 image
+  and no compiler target to build one until item 1 (Loom) lands. The GFX908
+  queue ISAs need a GFX908 AQL entry (including its placement/scratch and
+  completion expectations) and a gfx908 builtin image compiled by Loom.
+- Identity plumbing already recognizes the family: `target/identity_test.cc:92`
+  maps `amdgpu9.08` -> `gfx908`, and the target map carries ELF machine `0x030`.
+  Code-object loading must still be checked to ensure only exact gfx908
+  machine `0x030` images are admitted on MI100 (a gfx90a binary is not).
+- The runtime's device-group/pool fabric exists and is multi-device-capable,
+  but it sits above libamdf; once an AQL queue family is exposed and the HAL
+  maps GFX908, endpoints should become visible. Add queue-family and
+  code-object acceptance tests for gfx908.
+
+Estimated effort: small (days) once the compiler can emit gfx908.
+
+### 3. Loom compiler target (the main piece)
+
+Already present and useful:
+
+- `build_tools/amdgpu/target_map_data.py:104` has the exact `gfx908` row
+  (ELF machine `0x030`, GFX9 exact, 64-lane wave, no generic code-object
+  alias); `processor_data.py` and identity flags already know it.
+- `loom/py/loom/target/arch/amdgpu/target_info.py:1657` recognizes `gfx908`
+  for ABI/feature classification with matrix profile `mfma_gfx908`, but it
+  is only in `_RECOGNIZED_PROCESSORS`; there is no `_target(...)` emission
+  row and no descriptor set.
+- `matrix_contracts.py` already contains the gfx908 MFMA contract subset
+  (f16, bf16, f32, i8 shapes such as `mfma.i32.16x16x16.i8`,
+  `mfma.i32.32x32x8.i8`, and the gfx908/gfx90a shared feature bits), and
+  `contract_test.cc:651` exercises `gfx908` feature lookup.
+- The ISA XML archive used by generation
+  (`AMD_GPU_MR_ISA_XML_2026_03_05.zip`, checksum
+  `1f17587abc9d0d355cf6f65bdba7496838b4e8313922769199689615c434965c`)
+  **already contains `amdgpu_isa_cdna1.xml`** (7.75 MB, 1183 instructions,
+  35 encodings), even though `loom/build_tools/amdgpu/isa_xml/BUILD.overlay`
+  and the generation BUILD select only cdna2/3/4/rdna3/3.5/4.
+
+Missing work:
+
+1. **Descriptor set `amdgpu.cdna1.core`.** Add CDNA1 ISA info to
+   `target_info.py` (alongside `AMDGPU_DESCRIPTOR_SET_ISA_CDNA2` at line 523),
+   a descriptor-set base/builder in `descriptors/cdna.py`,
+   `descriptors/api.py:1440+`, `descriptors/sets.py`, `descriptors/matrix.py`,
+   and the generated table inputs; add cdna1 to the ISA XML archive/generator
+   BUILD lists. The source XML is available, so no ISA derivation from
+   llvm-mc is needed (unlike the gfx900 exploration in upstream issue #3610).
+2. **gfx908 target row and ordinal.** Add `_target(...)` with a new stable
+   ordinal (existing CDNA2 uses 25, CDNA3 uses 1/10/11, etc.), descriptor set
+   `amdgpu.cdna1.core`, HSACO emission flag, matrix profile `mfma_gfx908`,
+   kernel descriptor profile, scratch limit, and scheduling bits. Also add
+   target_config registries/source library definitions and the generated
+   `target_data.bzl` / `identity_catalog.inl` updates.
+3. **CDNA1-specific profile data:**
+   - Register classes/occupancy: GFX9.0 has 256 registers/SIMD with
+     4-register allocation units per the repository's own architecture
+     reference (`docs/reference/amd/gpu/architectures.md:150-165`), unlike
+     CDNA3/4's 512 unified VGPR/AGPR model in `AMDGPU_OCCUPANCY_CDNA3`.
+     Loom has no CDNA1 occupancy profile; add one (and validate against
+     LLVM/AMD descriptors and MI100 hardware).
+   - Kernel descriptor ABI flags: gfx90a uses
+     `AMDGPU_KERNEL_DESCRIPTOR_INFO_CDNA2` while gfx9-4-generic uses
+     `CDNA_GFX9`; a trivial kernel compiled with the host ROCm 23 compiler
+     already shows different descriptor words for gfx908 vs gfx90a, so gfx908
+     needs its own verified flag set rather than copying CDNA2.
+   - Matrix wait-state/timing: `planning/matrix_wait_states.c:85` maps the
+     `MFMA_GFX908` feature profile to `UNKNOWN`; `_cdna2_matrix_rows()` cannot
+     be copied verbatim because gfx908 lacks CDNA2-only MFMA variants
+     (`16x16x4/16x16x16 BF16_1K`, `F64 MFMA`, etc.) and uses different
+     packed spellings. The existing `mfma_gfx908` contract table supplies the
+     operation set; a CDNA1 timing/wait profile still has to be authored and
+     validated.
+4. **Instruction/descriptor differences and lowering aliases.** Comparing the
+   two vendor XML files: CDNA1 has 1183 instructions vs CDNA2's 1133, 1107
+   common, 76 CDNA1-only (mostly image instructions and legacy EXP/DS order
+   forms) and 26 CDNA2-only (`V_PK_{ADD,FMA,MUL}_F32`,
+   `V_ACCVGPR_MOV_B32`, `V_FMAC_F64`, BF16 1K/F64 MFMA, F64 atomics,
+   `BUFFER_INVL2/WBL2`, etc.). Core model operations (dot2/dot4/dot8,
+   f16/bf16/i8 MFMA shapes present in the gfx908 contract table, V_FMAC_F32,
+   V_CVT, VMEM/LDS) are shared. Missing packed F32 ops and `v_accvgpr_mov_b32`
+   matter to lowering/descriptor overlays and codegen choices. The lowering
+   alias table (`loom/py/loom/target/arch/amdgpu/low_aliases.py`) currently
+   validates replacements against every authored target; the #3610 report
+   documents that adding a non-CDNA2 target can hit these shared-alias
+   assumptions (e.g. spelling differences) and needs target-scoped
+   replacements.
+5. **Tests and end-to-end proof.** Add target-info preservation test, descriptor
+   generation/table tests, source-low assembly tests, matrix contract tests
+   for gfx908, and native execution tests on MI100. Start with a target-free
+   program (Moonshine or a synthetic kernel) before touching model bindings.
+
+Related upstream context: issue `#3568` ("[Loom] Support gfx908 as a native
+AMDGPU target", open, 0 comments, unassigned) asks for exactly this and says
+the gfx90a/gfx908 delta is small. Issue `#3610` has a detailed public record of
+a contributor bringing up a gfx900 descriptor set and the lowering/alias and
+registry issues involved; that is useful prior art for a gfx908 bring-up.
+
+Estimated effort: the largest component; on the order of multiple weeks of
+focused compiler work plus hardware validation for a maintainer familiar with
+the generator/descriptor system (not a one-day patch). The vendor XML,
+matrix-contract profile, target-map row, and existing CDNA2/CDNA3 code paths
+substantially reduce risk.
+
+### 4. Existing quantization formats and model architectures
+
+Current library formats (no new format required):
+
+- GGUF: Q4_K, Q5_K, Q6_K, Q8_0 weights; Q8_1 x4 transient activations.
+- Safetensors: BF16/F16/F32, including BF16 vision projectors and F32 audio.
+- Krea-2-Turbo: original BF16 or INT8 ConvRot DiT.
+- Qwen3-Embedding-0.6B: BF16 checkpoint converted to BFP16EBS8 on XDNA NPU.
+- Moonshine Streaming Tiny: original F32 checkpoint.
+
+Current model target bindings in `hrx-loom-library`:
+
+- Krea-2-Turbo: 35 `amdgpu.target<gfx11-generic>` bindings (RDNA3 wave32).
+- Pocket TTS: 13 `gfx11-generic` bindings.
+- Qwen3.8-27B: 21 `gfx11-generic` bindings plus 2
+  `amdgpu.target<gfx9-4-generic>` bindings (CDNA3/4) and 1
+  `spirv.target<vulkan1_3>`; `cdna-text` is the text-only CDNA3/4 preset.
+- Qwen3.8-Flash-Next: 36 `gfx11-generic` bindings; card lists 77-80 GiB
+  resident target memory, so it does not fit one 32 GiB MI100 without
+  streaming or multi-device execution.
+- Qwen3-Embedding-0.6B: XDNA NPU only; no AMDGPU bindings.
+- Moonshine Streaming Tiny: **no target-bound kernel files**; target-free
+  scalar/vector F32 Loom kernels specialized at runtime.
+
+Consequences under the "existing quants/arches" constraint:
+
+- **Moonshine is the bootstrap candidate.** Its kernels have no
+  `amdgpu.target<...>` bindings and use ordinary Loom vector/scalar views and
+  `buffer.alloca<global>` rather than RDNA WMMA or CDNA MFMA. Once the gfx908
+  compiler/runtime target exists, it should be the first E2E test without any
+  model-library quant/architecture change.
+- **Qwen3.8-27B CDNA path is the realistic LLM candidate**: UD-Q5_K_XL weights
+  are 20,218,178,624 bytes (20.2 GB) per the pinned Hugging Face file, fitting
+  one 32 GiB MI100 in principle. However its current `cdna-text` implementation
+  binds `gfx9-4-generic` (CDNA3/4), and its tuned wide-FFN Q5_K×Q8_1 integer
+  matrix kernel (`motif/linear/ggml/q5_k_q8_1_x4_matrix_cdna.loom`) uses a
+  native signed I8 `16x16x32` MFMA contract (`mfma_gfx940_i8`, four i32
+  accumulators per lane). llvm-mc confirms `v_mfma_i32_16x16x32_i8` is not
+  available on gfx908 (or gfx90a); gfx908 has the `mfma_gfx908` contracts
+  (`16x16x16.i8`, `32x32x8.i8`, etc.) instead. So the existing CDNA3 kernel
+  cannot simply be re-tagged for MI100. Options that preserve the existing
+  Q5_K/Q8_1 quantization are:
+  - dispatch gfx908 to the existing wave64 scalar/vector GGUF dot/panel
+    motifs already in the library (`q5_k_q8_1_x4`, `q6_k_q8_1_x4`,
+    `q6_k_f32_panel`, `q8_0_q8_1_x4`, etc.), which need a small
+    model-library `gfx908` target binding and fallback selection; or
+  - add a gfx908 matrix schedule for the same Q5_K/Q8_1 format using the
+    supported gfx908 I8 MFMA shapes (keeping the format and numerical
+    contract; this is new kernel code, but not a new quantization).
+  Neither is a pure compiler/runtime change; it is a model-library change and
+  needs upstream coordination if "future upstream work transfers" is to hold.
+- **Krea-2-Turbo, Pocket TTS, Qwen3.8-Flash-Next** are wave32/RDNA3-targeted
+  (and use RDNA WMMA and/or wave32 subgroup assumptions). MI100 is wave64 CDNA
+  and lacks RDNA WMMA, so these implementations are not usable on MI100
+  without CDNA1 kernel ports; that would be new architecture kernel work and
+  violates the stated constraint. Qwen3-Embedding is NPU-only. They are out of
+  scope for the first MI100 enablement.
+
+### 5. 4-way XGMI: what the project supports and what it does not
+
+Working/designed infrastructure:
+
+- Hardware is a full XGMI mesh (3 XGMI links per card, one hop, same hive),
+  with `use_xgmi_p2p=1`; libamdf reads this topology and admits multi-consumer
+  local allocations within the enabled hive. The HAL/runtime has device
+  groups, heterogeneous pools, shared backing scopes, and peer mapping
+  contracts (`docs/reference/amd/gpu/memory-placement.md`,
+  `libamdf/docs/memory.md`), so multi-GPU shared memory is a first-class
+  design goal rather than an accident.
+- `loom-serve --devices=...` supports multiple named execution devices and
+  pools. A pool can list several devices; the HAL qualifies storage access for
+  the complete consumer set. Four independent deployments/models can run on
+  four MI100s (one per device), with independent queues and pools. Multiple
+  models can also share a pool's admitted backing.
+
+Not present:
+
+- A deployment/model executes on **one selected device**; model programs do
+  not shard a single model across devices, and there is no cross-GPU
+  all-reduce/collective runtime in Loom or the serving stack. The docs are
+  explicit: device-group membership alone does not distribute a model or share
+  its memory; application-level communication between separately loaded models
+  is owned outside the server, and model programs do not currently express
+  multi-device collectives.
+- Therefore a TP4-style 4×MI100 single-model setup (as in `int8-vllm`) is
+  **not** an existing HRX feature. It would require upstream multi-device
+  program/communication design, not just gfx908 target support, and is outside
+  the "existing quants/arches" constraint.
+- Practical near-term 4×XGMI use is therefore four independent model
+  instances/deployments or pooled peer-accessible storage; the XGMI memory
+  fabric itself looks ready to qualify once a queue-capable gfx908 device can
+  be created.
+
+## Transferable expertise from int8-vllm / int8-aiter
+
+What transfers cleanly (as engineering knowledge, not code):
+
+- gfx908 ISA/MFMA familiarity: valid MI100 MFMA shapes and operand/fragment
+  layouts, wave64 constraints, 64 KiB LDS, 120 CU / 4 SIMD topology, no FP8,
+  no CDNA2-only BF16_1K/F64 MFMA, no CDNA3 16x16x32 I8 MFMA, no packed F32
+  `v_pk_*_f32`. This directly informs the CDNA1 descriptor overlays, matrix
+  contract/wait-state rows, and any gfx908 schedule for existing Q5_Q8 quant
+  kernels.
+- Experience with exact-int arithmetic and GGML-style quantized contractions
+  on MI100 (what GPU work is feasible at 105 W, how many registers/LDS are
+  realistic, how occupancy/power throttling behaves) helps qualify compiler
+  codegen and avoid designing kernels that work but do not fit the 105 W/
+  32 GiB envelope.
+- Existing MI100 platform operational experience (KFD topology/XGMI, custom
+  all-reduce, driver/firmware quirks, validation methods) helps build the
+  hardware CTS/qualification plan and verify HDP/SDMA/peer mapping on this
+  exact host.
+- Knowledge of model-level performance bottlenecks on MI100 is useful for
+  setting expectations and regression thresholds once the first gfx908
+  kernels run.
+
+What should **not** be transferred under the constraint: int8-vllm's GPTQ
+quantization, int8 KV cache, custom int8 W8A8 GEMM/all-reduce kernels, or
+model-specific adaptations. Those would violate "only existing quants/arches"
+and prevent future upstream work from transferring. The fork should keep
+changes limited to target/runtime/library-target enablement.
+
+## Recommended staged plan
+
+1. **Decide upstream scope first.** Check maintainer appetite in `#3568` (for
+   example, comment with the MI100 hardware facts from this evaluation and the
+   proposed target/runtime split; per `CONTRIBUTING.md`, new target ports
+   usually start as a fork experiment and should not be opened as a large
+   upstream PR without coordination). Keep this work in the fork until the
+   design is agreed.
+2. **libamdf queue bring-up (independent, fastest feedback loop).** Add gfx908
+   to the qualified CDNA compute predicate, add MI100 fixtures/tests, verify
+   queue creation, CWSR/sizes, HDP remap or host-local ring fallback, memory
+   profiles and atomics, and peer allocation across all four XGMI GPUs. Add
+   SDMA 4.2.2 support or explicitly document/qualify AQL-only transfers.
+3. **Loom CDNA1 target.** Implement `amdgpu.cdna1.core` descriptor set and
+   gfx908 target row using the existing `amdgpu_isa_cdna1.xml`, `mfma_gfx908`
+   contracts, and CDNA2 code paths; derive and validate ABI/kernel descriptor
+   fields, occupancy, matrix timing, lowering aliases, and descriptor tests.
+   Validate assembly against llvm-mc and run `loom-test` kernels on one MI100.
+4. **HAL GFX908 queue ISA.** Add GFX908 queue ISA mapping and builtin image
+   generation using the new compiler target; prove `loom-run --list_devices`
+   shows the four cards and a simple kernel executes on each. Then verify
+   four-device group/pool creation and XGMI peer-backed allocations.
+5. **Model enablement, target-only.** Use Moonshine (target-free) as the first
+   E2E `loom-serve` validation. For Qwen3.8-27B `cdna-text`, add only a gfx908
+   target binding/dispatch for the existing GGUF Q5_K/Q8_1 formats (start
+   with existing wave64 scalar/vector motifs as fallback; a gfx908 I8 MFMA
+   schedule can follow if performance warrants). Do not add new quant formats
+   or port unrelated RDNA/NPU models without a separate upstream decision.
+6. **Performance and validation at the owner's power cap.** Measure on this
+   4×MI100 host with the 105 W socket limit, using the loaded model's existing
+   corpus/checks and exact numerical oracle; record compile reports and
+   acceptance gates. No throughput claim before E2E correctness and power-cap
+   measurements.
+
+## Bottom line
+
+Supporting MI100 is technically tractable with the existing HRX quantization
+formats and model architectures. The missing pieces are real: a CDNA1 compiler
+descriptor set and target (largest item), gfx908 queue admission in libamdf,
+and a GFX908 HAL queue ISA/builtin image, followed by gfx908 target bindings
+for existing model kernels. The four-way XGMI memory/topology layer is already
+present and appears compatible with this host's full-mesh XGMI hive, but
+today's HRX serving model is single-device per deployment; there is no
+tensor-parallel single-model support to build on. The fork is ready at
+`curvedinf/hrx-system` for this work.
