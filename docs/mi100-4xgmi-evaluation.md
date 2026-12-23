@@ -14,6 +14,126 @@ Date: 2026-12-23
   each, 64-lane waves, 65,536 B LDS/CU, 32 GiB HBM2 each, 105 W socket limit
   (`SOCKET_POWER_LIMIT: 105 W` on PPT0), Linux 7.0.0-38-generic, Mesa 26.0.8.
 
+## Implementation update (2026-12-23, later)
+
+The fork now carries a working gfx908 bring-up for the compiler, `libamdf`,
+the runtime HAL, and Loom's portable model path. The evaluation below remains
+the gap analysis that drove the work; "not functional today" describes the
+pre-bring-up baseline.
+
+### Landed on the forks
+
+- `5620fd0947` `[Loom] Add gfx908 CDNA1 target and descriptors`:
+  `amdgpu.cdna1.core` descriptor set, gfx908 target row and occupancy/ISA
+  facts, CDNA1 memory coherency/cache controls and atomics, AGPR metadata
+  (`AGPR_COUNT`) with fixed-AGPR MFMA operand lowering and VGPR/AGPR bridge
+  copies, matrix wait states, and `mma_cdna1.loom-test`.
+- `9ce48e7e54` `[libamdf] Admit gfx908 compute queues and HDP remap`: admit
+  GC 9.0.8 to the GFX9 compute queue predicate and GC 9.4.1 to HDP remap;
+  MI100 topology, compute-storage and queue-plan tests.
+- `9d32bb4fe2` `[Runtime] Add GFX908 queue ISA and builtin AQL image`: GFX908
+  queue ISA mapping, embedded AQL builtin image, and builtin/queue test
+  updates.
+- Companion model-path fork: <https://github.com/curvedinf/loom-port> branch
+  `gfx908` (`a6863ef`, `7ff1026`, `25d8cc9`, `20e27c3`):
+  `amdgpu:gfx908` portable profile (dense, recurrent, grouped experts, 64-lane
+  target bindings and live target `90008` detection); wave64 routing fixes in
+  `lib/kernels/routing/{project_f32,sigmoid_topk}.loom` (use
+  `target.subgroup.size` for lane strides/workgroup widths rather than
+  assuming 32-lane waves); an `iree_vm_invoke` error-return compatibility
+  update for newer HRX; and NemoChonk Mistral5 numerical fixes (`20e27c3`):
+  `mistral5.gdp_baked_decay` enabled for both fused GGUF layouts whose
+  `ssm_a` is already `-exp(A_log)` (confirmed byte-for-byte against the
+  safetensors source), GDP key/value/beta decoded from the converter's
+  update-major `[householder][head][...]` order rather than head-major, and
+  the Mamba2 output gate applied before the per-head RMSNorm as in the
+  reference graph. Build it against this fork with
+  `--override_module=hrx=/home/curved/hrx-system` (for example
+  `--output_base=/home/curved/loom-port-bazel`).
+
+### Hardware and numerical verification on this MI100 host
+
+- Compiler target, descriptor, encoding, matrix planning, and
+  `mma_cdna1.loom-test` suites pass on the fork. Two pre-existing hardware
+  tests whose fixtures author `amdgpu.target<gfx11-generic>` fail on a live
+  gfx908 as expected from their fixture target.
+- `libamdf` endpoint-profile, topology, compute-storage, and user-queue tests
+  pass; `amdf-info --activate --device=cdna://0` reports device-local memory
+  and queue families `0x2e0` (AQL).
+- Runtime builtin/family-spec/code-object/identity tests pass;
+  `loom-run --list_devices` lists all four `cdna://` and `amdgpu://` MI100
+  endpoints; `mfma_smoke.loom` runs natively and matches `4.0`.
+- Portable-path golden checks executed on MI100 with
+  `loom-test --device=amdgpu://... --target=amdgpu:gfx908`: wide residual
+  (7/7 scenarios), GDP (6/6 at the fixture key width and 6/6 at production
+  key width 128 after updating the independent oracle/fixture for update-major
+  K/V/beta and gate-before-RMSNorm), sparse attention/indexer (4/4), Q8_0
+  embedding rows (8/8), portable projection/codec coverage including
+  Q8_0/Q8_1/QKV (103/103), wide-head greedy/logits including Q8_0 (12/12),
+  and greedy argmax cross-tile tie (1/1). The synthetic NemoChonk MXFP4
+  expert fixture (512 experts, top-10, 768x4096 geometry) passes decode,
+  512-token prefill, varied-weight and inactive cases on MI100.
+- A diagnostic portable routing fixture (512 experts, width 512, top-10
+  biased sigmoid, `tokens=1` and `tokens=4`) failed before the routing fixes
+  (wrong expert IDs and weights) and passes both cases after them.
+
+### NemoChonk Q4 through the standard Loom path
+
+Checkpoint: `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (`UD-Q4_K_XL`,
+2 shards). Text-only tensor bytes total 53,363,635,456 B (49.70 GiB): 541
+F32, 359 Q8_0, and 52 MXFP4 tensors. It is exported through the standard
+`loom-port` GGUF path (Mistral5/Nano architecture: 40 blocks, 8 sparse
+attention + 32 GDP recurrent layers, 3 residual streams, 512 experts with
+top-10 + shared expert) with `--platform=amdgpu:gfx908
+--prefill-capacity=8 --context-capacity=64`.
+
+The GGUF's official 10,060-byte `tokenizer.chat_template` is rejected by
+loom-port's template engine (`namespace objects support field access and
+defined tests, not JSON values`); the run used the stock
+`mistral5/e3cf896f.jinja` fallback template. For a simple user turn with
+`reasoning_effort=low` it matches the official prefix; it defaults to `low`
+instead of the official `high` and omits the official thinking/tool branches.
+
+Because 49.7 GiB exceeds one MI100's 32 GiB HBM, the serving diagnostic used
+one `amdgpu://` device with a fixed `host_numa:0` pool
+(`storage.reserved_bytes = storage.committed_bytes = 53,392,953,344` B) on the
+61.6 GiB host. Cold activation streams weights from the GGUF into the pool on
+the first request; with the final package the first request took 10m14s
+end-to-end (`queue_ms = 584070`, 9m44s activation), while later requests reuse
+the active pool (about 3-5 s for short greedy prompts). A raw completion
+`The capital of France is` generated ` Paris. The capital of Germany is
+Berlin`, and a chat request asking `17 + 25` generated
+`[THINK]I need to respond only answer 42. Should comply.[/THINK]42` with a
+stop token. Timings: diagnostic observation only, not a recipe performance claim
+(single MI100, greedy, fixed host pool): first request prompt 20 tokens
+5.85 s (~3.4 tok/s), 16 decode tokens 4.51 s (~3.3 tok/s); a warm raw prompt
+5 tokens prefill 1.42 s (~3.5 tok/s), 8 decode tokens 1.99 s (~3.5 tok/s);
+warm 29-token chat prefill 7.76 s (~3.7 tok/s), 16 decode tokens 4.29 s
+(~3.5 tok/s).
+
+### Remaining gaps
+
+- Upstream scope for the new gfx908 target remains unagreed; all changes stay
+  in the `curvedinf` forks until then.
+- Loom serves one execution device per model; there is still no multi-GPU
+  model sharding/TP across the four XGMI-connected MI100s. The NemoChonk run
+  is single-card with host-backed weights, not an XGMI TP result.
+- The portable profile is wave64-generic for the kernels exercised by
+  NemoChonk (Q8_0 and MXFP4 paths); some other optimized kernels still carry
+  wave32 assumptions (for example the native `ggml_linear_q6k_q8_1_x4` path
+  rejects a 64-lane subgroup, and grouped sigmoid routing with `groups>0` is
+  not yet wave64-qualified). The portable grouped-expert geometry also
+  requires K/N multiples of 256; NemoChonk's 768x4096 geometry qualifies,
+  while small diagnostic 576x320 fixtures do not.
+- SDMA 4.2.2 is not implemented; MI100 exposes an AQL-only queue family.
+- The official NemoChonk chat template needs `namespace`/JSON object support
+  in loom-port before production serving; the fallback template defaults to
+  `low` reasoning effort and omits official tool/image branches. With the
+  fixed GDP path validated, the remaining model-level gap is mostly this
+  template fidelity plus single-card host-pool capacity; the 105 W power-cap
+  recipe performance has not been measured.
+
+
 ## Question and constraint
 
 Can this project support the four MI100s over their XGMI mesh using **only the
