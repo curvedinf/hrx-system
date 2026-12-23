@@ -16,7 +16,7 @@ extern "C" {
 // Native encodings used by queue programs and PM4 packet preparation.
 // Membership says nothing about accepting an application code object.
 #define IREE_HAL_AMD_GPU_QUEUE_ISAS(ISA) \
-  ISA(GFX90A), ISA(GFX94), ISA(GFX11), ISA(GFX12), ISA(GFX125)
+  ISA(GFX908), ISA(GFX90A), ISA(GFX94), ISA(GFX11), ISA(GFX12), ISA(GFX125)
 
 typedef enum iree_hal_amd_gpu_queue_isa_e {
   IREE_HAL_AMD_GPU_QUEUE_ISA_UNKNOWN = -1,
@@ -29,7 +29,9 @@ typedef enum iree_hal_amd_gpu_queue_isa_e {
 // Match compiler IP even when Loom has no profile for a particular stepping.
 static inline iree_hal_amd_gpu_queue_isa_t iree_hal_amd_gpu_queue_isa(
     iree_hal_amd_gpu_gfxip_version_t gfxip) {
-  if (gfxip.major == 9 && gfxip.minor == 0 && gfxip.stepping == 0xa) {
+  if (gfxip.major == 9 && gfxip.minor == 0 && gfxip.stepping == 0x8) {
+    return IREE_HAL_AMD_GPU_QUEUE_ISA_GFX908;
+  } else if (gfxip.major == 9 && gfxip.minor == 0 && gfxip.stepping == 0xa) {
     return IREE_HAL_AMD_GPU_QUEUE_ISA_GFX90A;
   } else if (gfxip.major == 9 && (gfxip.minor == 4 || gfxip.minor == 5)) {
     return IREE_HAL_AMD_GPU_QUEUE_ISA_GFX94;

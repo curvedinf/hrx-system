@@ -222,12 +222,18 @@ TEST(BuiltinTest, QueueEncodingsAreIndependentOfCompilerSelection) {
   ASSERT_NE(cdna, nullptr);
   EXPECT_EQ(cdna->prepare_grids.code_length, 0u);
   EXPECT_EQ(iree_hal_amd_gpu_builtin_set({9, 5, 0}), cdna);
+  const auto* cdna2 = iree_hal_amd_gpu_builtin_set({9, 0, 0xa});
+  ASSERT_NE(cdna2, nullptr);
+  EXPECT_EQ(cdna2->prepare_grids.code_length, 0u);
+  const auto* cdna1 = iree_hal_amd_gpu_builtin_set({9, 0, 8});
+  ASSERT_NE(cdna1, nullptr);
+  EXPECT_EQ(cdna1->prepare_grids.code_length, 0u);
+  EXPECT_GT(cdna1->blit.code_length, 0u);
   const auto* rdna = iree_hal_amd_gpu_builtin_set({11, 0, 0});
   ASSERT_NE(rdna, nullptr);
   EXPECT_GT(rdna->prepare_grids.code_length, 0u);
   EXPECT_EQ(iree_hal_amd_gpu_builtin_set({11, 5, 0xf}), rdna);
   EXPECT_EQ(iree_hal_amd_gpu_builtin_set({11, 7, 2}), rdna);
-  EXPECT_EQ(iree_hal_amd_gpu_builtin_set({9, 0, 8}), nullptr);
   EXPECT_EQ(iree_hal_amd_gpu_builtin_set({11, 1, 0}), nullptr);
 }
 

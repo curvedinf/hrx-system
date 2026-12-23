@@ -42,8 +42,8 @@ _SOURCES = {
 _CAPABILITIES = LOOM_AMDGPU_DESCRIPTOR_SET_CAPABILITY_BY_TARGET
 
 # The HAL places raw instructions, independent of code-object admission.
-# GFX90A is the only queue ISA without a generic representative.
-_REPRESENTATIVES = ["gfx90a"] + LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS
+# GFX908 and GFX90A are exact CDNA queue ISAs without a generic representative.
+_REPRESENTATIVES = ["gfx908", "gfx90a"] + LOOM_AMDGPU_SUPPORTED_CODE_OBJECT_PROCESSORS
 
 _NATIVE = select({
     "//runtime/config/hal:driver_amd_gpu": [],
