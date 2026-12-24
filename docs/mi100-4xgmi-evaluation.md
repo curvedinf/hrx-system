@@ -791,6 +791,99 @@ identical response content on all 8 probe requests in every run.
     accumulators are paid for, and a summation-order change buys nothing. No
     numerics decision is required.
 
+### Long-context decode profiles and the sparse indexer select (2026-12-24)
+
+A direction reset after the kernel experiments above. Re-capturing in-situ
+dispatch profiles on the committed package (`22cc812`) corrected the picture:
+
+- **Profile method**: the device profiler ring keeps only the first 4096
+  dispatch events per rank unless `--device_profiling_flush_interval_ms` is
+  set; with 200 ms the 3.2k and 17.5k captures have 0 dropped records
+  (`/tmp/route_u4/step0_3k.stats.jsonl`, `step0_17k.stats.jsonl`).
+- **17.5k warmed decode** (6 long steps + 1 short in one buffer, 496.5 ms
+  total; per long step about 74 ms): average per step including the short
+  step `index_select` 20.44 ms (28.8%), `gemv_q8_0` 13.78 (19.4%),
+  `grouped_mxfp4_mma_wave64` 8.50 (12.0%), `allreduce` 5.04 (7.1%),
+  `sparse_qk` 3.63 (5.1%), `attend_selected` 3.60 (5.1%), `head_partial`
+  2.81 (4.0%), `wide_row` 2.60 (3.7%), `output` 1.43, `relu2_rows` 1.33,
+  `group64_scatter_large` 1.22, `normalize_sparse_qk` 0.57, `index_scores`
+  0.36. On the six long steps the sparse-attention group (`index_select`
+  ~23.9, `sparse_qk` ~4.2, `attend_selected` ~4.2, `normalize_sparse_qk`,
+  `index_scores`) is about 33 ms of the 74 ms step: **~45%**.
+- **3.2k decode** (4 steps incl. one short): `gemv_q8_0` 14.30 ms/step
+  (27.3%), `grouped_mxfp4_mma_wave64` 9.09 (17.4%), `attend_selected` 3.30
+  (6.3%), `sparse_qk` 3.24 (6.2%), `allreduce` 3.59 (6.9%), `head_partial`
+  2.77, `wide_row` 2.71, `index_select` ~1.2 per step on the three 3.2k
+  steps (2.38 ms averaged with the short step). Sparse attention ~13 ms/step
+  (~24%).
+- **17.5k prefill** (34 chunks, 49.21 s): `macro64` 20.9%, `index_select`
+  14.9% (7.32 s), `grouped_mxfp4_mma_wave64` 13.7%, `allreduce_large` 12.5%,
+  `recurrent_register` 8.4%, `sparse_qk` 6.5%, `attend_selected` 5.6%,
+  `probability_topk_wide_pair` 5.1%.
+- **Why `index_select` was slow**: for `tile=1` (decode) it launches one
+  workgroup (one 64-lane subgroup) and runs a 32-pass 1-bit radix search:
+  each pass re-reads every visible score (`visible` up to 17.5k) with one
+  scalar load per lane per iteration (`274` serial loads per lane per pass,
+  32 passes). Same kernel also runs in prefill for every 32-row tile.
+- **Concurrency**: `rows=4`, `max_sessions=4` in the model document is
+  rejected at preparation (`"Mistral 5 requires the 40-block Nano trunk and
+  bounded target-only serving"`; `ordinary_prepare.loom` requires
+  `rows == 1`), so C2/C4 still cannot be served without a package change.
+- **Implementation** (loom checkout, on top of `22cc812`, uncommitted):
+  `mistral5.index_select` now runs four 8-bit histogram passes (256-bin
+  workgroup histogram in LDS via workgroup-scope atomic adds, rank from a
+  descending bin scan, same unsigned key order and remaining-tie count) with
+  16-wide vectorized score loads and a masked causal tail; the causal-order
+  emission part is unchanged. Compiles to 40 VGPRs, 1024 B LDS, 6 resident
+  subgroups/SIMD.
+- **Exactness**: bit-identical output to the old kernel on 16/16 cases
+  (`/tmp/route_u4/sel_runs/`): visible 1, 2048, 2049, 3200, 4000-4096, 17k,
+  32.7k; random/tie-heavy/all-equal/sorted/zero keys; invalid rows; 1, 2, 4,
+  8 and 32 rows.
+- **Isolated dispatch timing** (one idle MI100, three interleaved
+  repetitions, `/tmp/route_u4/sel_time/`): rows=1 visible ~17.5k
+  **2,515.0 -> 403.3 us (-84.0%)**; rows=1 visible ~8k 1,166.2 -> 253.1 us
+  (-78.3%); rows=32 visible ~8k 1,203.5 -> 254.0 us (-78.9%); rows=1
+  visible 4096 550.2 -> 189.8 us (-65.5%).
+- **Gate**: `bazel test --local_test_jobs=1 --nocache_test_results
+  //lib/platforms/amdgpu/gfx908/testing:all` passes **4/4** (17:32:48-17:33:37
+  UTC).
+- **Package**: `pkg-gfx908-w64sel-prefix400k`, `model.loombc` md5
+  `ec1add81d453d4ecfa449ca283675ea2`, four rank dirs `ep4w64sel-rank0..3`.
+- **Fresh in-situ profile** (`/tmp/route_u4/step1_17k_sel.stats.jsonl`,
+  17:34-17:36 UTC): 17.5k decode 7-step buffer 496.5 -> 379.2 ms
+  (`index_select` avg per step 20.44 -> 3.64 ms); 17.5k prefill
+  49.21 -> 42.54 s.
+- **Served greedy C1 probe, single arm** (17:40:51-17:43:28 UTC,
+  `/tmp/opt_probe_w64sel/results.json`; not recipe W1-W5 throughput):
+  17.5k warmed ms/step **73.728 -> 57.141 (-22.5%)**, decode
+  **13.563 -> 17.501 tok/s (+29.0%)**, wall **19.484 -> 15.189 s (-22.0%)**;
+  17.5k cold fill **49,488.5 -> 45,967.7 ms (-7.1%)**; W5-shaped cold prompt
+  7,406.7 -> 7,564.6 ms (+2.1%, within the 7,522-7,990 control range),
+  ms/step 53.457 -> 53.238, 18.707 -> 18.784 tok/s, wall 21.082 -> 21.185 s.
+  Both-orders fixed-idle validation is in progress.
+- **Both-orders fixed-idle served A/B** (`recheck_ab_both_orders.sh
+  ep4w64sel ep4w64pair 240`; 17:44:08-18:05:15 UTC; four separate boots, one
+  probe each, 240 s idle pause between the two orders; outputs content
+  SHA-256 identical across all four arms on all 8 probe requests):
+  | Arm (position) | 17.5k warmed ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64selb` | 57.996 | 17.242 | 15.418 | 47,615.9 | 7,919.6 | 54.104 |
+  | committed (2) `ep4w64pairb` | 77.186 | 12.956 | 20.397 | 53,354.7 | 8,158.0 | 56.818 |
+  | committed (1) `ep4w64pairc` | 74.602 | 13.404 | 19.714 | 50,493.7 | 7,564.9 | 54.045 |
+  | new (2) `ep4w64selc` | 58.613 | 17.061 | 15.582 | 48,711.6 | 8,050.1 | 54.954 |
+  - **New vs committed, position 1 / position 2**: 17.5k warmed ms/step
+    **-22.26% / -24.06%** (tok/s **+28.63% / +31.69%**, wall -21.79% /
+    -23.61%); 17.5k cold fill **-5.70% / -8.70%**; 17.5k warmed prompt
+    -10.92% / -12.54%; W5 prompt +4.69% / -1.32%, W5 ms/step +0.11% / -3.28%
+    (within the run-position spread).
+  - **Position effect on the committed package**: p2 vs p1 +3.46% on 17.5k
+    ms/step, +5.67% on the fill, +7.84% on W5 prompt. The new package was
+    steadier (+1.06% ms/step, +2.30% fill, +1.65% W5 prompt).
+  - The ~22-24% long-context decode gain and ~6-9% fill gain agree in both
+    orders and are far outside the position noise; accepted as the fifth
+    committed optimization.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
