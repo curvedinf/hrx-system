@@ -973,6 +973,72 @@ identical response content on all 8 probe requests in every arm.
     47.6-49.7 s). The bit-identical `sparse_qk` split and `attend_selected`
     packets are accepted as the sixth committed optimization, with the
     position-1 caveat recorded.
+- The direct E1-vs-E2 result files were later preserved under
+  `/tmp/route_u4/archive_e1_ab/` before those tag names were reused for E3b.
+
+### Expert activation prefetch and rejected paired-SwiGLU staging (2026-12-24)
+
+Universal grouped-expert follow-up on top of `d164c72` (the seventh committed
+optimization). All served figures are **greedy C1 diagnostics, not recipe
+W1-W5 throughput claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, with
+identical response content on all 8 probe requests in every arm.
+
+- **Rejected paired-SwiGLU staging split**: an E3 attempt moved MXFP4 `up`
+  weight staging from subgroup 0 to subgroup 1 (and published gate/up loss
+  flags per subgroup) so paired `gate_up` launches decode both weights in
+  parallel. It passed the side-by-side oracle and byte checks (5/5 and 5/5)
+  and gate 4/4, but isolated timing was neutral/slower (decode +0.1%, prefill
+  +0.3%, partial +0.3%; `/tmp/route_u4/e3_time/`). Reason confirmed: latent
+  ReLU2 experts use `kind=0` (down) and `kind=5` (up), not paired `kind=4`,
+  so that staging path never runs on NemoChonk. Patch reverted; not committed.
+- **Implementation (wave64 expert activation prefetch)** in
+  `lib/platforms/portable/experts/mma_body.loom`: one lane loads one
+  four-value activation packet for its row of the 16-row slice; the eight
+  packets of a 128-K stage are requested together before weight decode and
+  consumed unchanged by the wave64 stores below. Wave32 keeps the original
+  loop. Patch: `agents/tmp/route_tune/expert_prefetch_port.patch`.
+- **Exactness**: side-by-side module against the saved baseline golden
+  (`/tmp/route_u4/e3b_expert_tune.loom` built from
+  `/tmp/route_u4/expert_checks_baseline.loom`): **5/5 byte-identical** pair
+  checks and **5/5 golden oracle** checks (decode, prefill, prefill_partial,
+  edge, inactive; `/tmp/route_u4/e3b_runs/`, 19:04:52-19:05:29 UTC).
+  Gate `//lib/platforms/amdgpu/gfx908/testing:all` **4/4** (19:07:28-
+  19:08:15 UTC).
+- **Isolated dispatch timing** (`/tmp/route_u4/e3b_time/`, 19:05:33-19:07:13
+  UTC, 3 interleaved repetitions, batch 16, `dispatch_complete` p50):
+  decode **959.3 -> 915.6 us (-4.6%)**; prefill **35,905.6 -> 34,276.9 us
+  (-4.5%)**; prefill_partial 831.7 -> 815.8 us (-1.9%).
+- **Package**: `pkg-gfx908-w64lhs2-prefix400k`, `model.loombc` md5
+  `3449bc009dc3cfdc1d51103612d49ec9`, rank dirs `ep4w64lhs2-rank0..3`.
+- **In-situ 17.5k profile** (`/tmp/route_u4/step3_17k_lhs2.stats.jsonl`,
+  19:09:02-19:11:11 UTC): again 3,952 dropped records (same missing ~0.8
+  unflushed decode step), per-call comparison against
+  `/tmp/route_u4/step2b_17k_spq.stats.jsonl`: `grouped_mxfp4_mma_wave64`
+  per call decode **0.1633 -> 0.1479 ms (-9.4%)**, prefill **3.5716 ->
+  3.2952 ms (-7.7%)**. Per-call `gemv_q8_0` also drifted -2.6% (clock
+  variation); `macro64` unchanged (10,435 -> 10,466 ms); diagnostic only.
+- **Both-orders fixed-idle served A/B** (`recheck_ab_both_orders.sh
+  ep4w64lhs2 ep4w64spq 240`; control = committed E1 package `cafa83d6...`;
+  19:11:37-19:31:13 UTC; arms: new p1 `ep4w64lhs2b` 19:12:58-19:15:27,
+  control p2 `ep4w64spqb` 19:16:46-19:19:24, 240 s idle, control p1
+  `ep4w64spqc` 19:24:45-19:27:16, new p2 `ep4w64lhs2c` 19:28:37-19:31:12;
+  outputs content-identical across all 4 arms on 8/8 requests):
+  | Arm (position) | 17.5k ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | 17.5k prompt ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64lhs2b` | 52.758 | 18.955 | 14.059 | 44,836.8 | 478.701 | 7,375.4 | 49.118 |
+  | E1 (2) `ep4w64spqb` | 55.288 | 18.087 | 14.728 | 47,730.9 | 504.544 | 7,905.0 | 51.881 |
+  | E1 (1) `ep4w64spqc` | 53.521 | 18.684 | 14.261 | 45,307.1 | 485.203 | 7,432.7 | 49.811 |
+  | new (2) `ep4w64lhs2c` | 54.362 | 18.395 | 14.491 | 47,270.9 | 500.095 | 7,807.3 | 50.952 |
+  - **New vs E1, position 1 / position 2**: 17.5k warmed ms/step
+    **-1.43% / -1.68%** (tok/s +1.45% / +1.70%, wall -1.41% / -1.61%);
+    17.5k fill **-1.04% / -0.96%**; 17.5k prompt -1.34% / -0.88%; W5
+    prompt -0.77% / -1.24%; W5 ms/step **-1.39% / -1.79%**.
+  - **Position effect**: control p2/p1 +3.30% ms/step (+5.35% fill); new
+    p2/p1 +3.04% ms/step (+5.43% fill). Every metric improves in both
+    orders by ~1-1.8%, consistent with a -4.5% expert-kernel gain on the
+    ~15-17% expert share; accepted as the seventh committed optimization
+    (fifth universal kernel vs two Mistral5-specific ones).
 
 ### Remaining gaps
 
