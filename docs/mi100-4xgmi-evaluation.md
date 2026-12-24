@@ -547,6 +547,130 @@ activation row from global memory.
   256-expert-or-fewer path (`project_f32`) has the same one-token-per-workgroup
   structure and has not been measured.
 
+### Expert activation prefetch, an unresolved served re-check, and the Q8_0
+### decode kernel limiter (2026-12-24)
+
+After token-pair routing, the per-iteration assembly of the wave64 MXFP4 expert
+GEMM (`grouped_mxfp4_mma_wave64`) showed one weight load with an immediate wait
+followed by eight serialised `global_load -> s_waitcnt -> ds_write` chains for
+the activation packets. A candidate was built, verified at kernel level and then
+**not committed**, because its served A/B changed sign with run order. The same
+order effect was then found when the token-pair routing commit itself was
+re-checked. All served figures in this section are **greedy C1 diagnostics, not
+recipe W1-W5 throughput claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, with
+identical response content on all 8 probe requests in every run.
+
+- **Expert activation prefetch, implementation** (not committed; patch
+  `agents/tmp/route_tune/expert_prefetch_port.patch` and a `git stash` in the
+  loom checkout, on top of `22cc812`): the wave64 path requests all eight
+  four-value activation packets of a K stage before the weight decode and
+  stores them exactly as production does; the original loop remains for wave32.
+- **Validation of the candidate**: `bazel test --local_test_jobs=1
+  --nocache_test_results //lib/platforms/amdgpu/gfx908/testing:all` passes
+  **4/4** (`projection_bc_test` 102, `routing_bc_test` 6, `expert_bc_test` 2,
+  `projection_mma_bc_test` 20). The tracked expert fixture's independent oracle
+  passes on nine cases (1, 2, 3, 4, 8, 17 and 512 tokens, edge, inactive). In
+  one module holding both kernels, the candidate is byte-identical to the
+  committed kernel on eight cases (decode, 2, 4 and 8 tokens, prefill partial,
+  prefill, edge, inactive).
+- **Process error, corrected before any number below**: the first version of
+  the helper divided the already-converted source row by the top-k count a
+  second time, so with top-k 10 every token 1 to 9 read token 0's
+  activations. It failed the oracle on every multi-token case while a byte
+  comparison against a clone built from the same ported sources passed. The
+  lesson: a byte comparison only counts when the two sides are built from
+  different sources, and an oracle has to run on the committed kernel before a
+  defect is attributed to it.
+- **Kernel-level timing** (one idle MI100, interleaved, six repetitions per
+  side, batch of 16, oracle passing in every run): one-token MoE layer
+  **952.0 -> 910.7 us (-4.3%)**; 512-token layer **35.60 -> 33.78 ms (-5.1%)**.
+- **Served greedy C1 A/B of the candidate, both orders** (separate boots;
+  candidate package `pkg-gfx908-w64lhs-prefix400k`, `model.loombc` md5
+  `92626ee0481c5794c1cb871418f1c946`, against the committed token-pair package
+  `e36fe219b41bdd925f3e7e5e3a9e2c81`):
+  - **Candidate first** (candidate 09:15:23-09:18:11 UTC
+    `/tmp/opt_probe_w64lhs/results.json`, committed 09:21:14-09:24:10 UTC
+    `/tmp/opt_probe_w64control2/results.json`): W5-shaped cold median prompt
+    **7,533.2 -> 7,145.6 ms (-5.2%)**, ms/step **54.132 -> 51.731 (-4.4%)**;
+    17,524-token cold fill prompt **50,236.4 -> 47,905.6 ms (-4.6%)**; warmed
+    17.5k-prefix ms/step **74.528 -> 72.211 (-3.1%)**.
+  - **Committed first** (committed 09:25:25-09:28:22 UTC
+    `/tmp/opt_probe_w64control3/results.json`, candidate 09:29:58-09:32:59 UTC
+    `/tmp/opt_probe_w64lhs2/results.json`): W5-shaped cold median prompt
+    **7,583.7 -> 7,932.6 ms (+4.6%)**, ms/step **54.439 -> 55.485 (+1.9%)**;
+    17,524-token cold fill prompt **50,702.2 -> 52,199.2 ms (+3.0%)**; warmed
+    17.5k-prefix ms/step **75.069 -> 75.959 (+1.2%)**.
+  - **Verdict**: not committed. The two orders disagree in sign. The candidate
+    package differed by 11% between its own two runs (W5 prompt 7,145.6 and
+    7,932.6 ms) while the committed package stayed within 0.9% of itself over
+    the same period. The kernel-level gain stands; a request-time gain under
+    the four-rank 105 W cap is not demonstrated, and a small regression there
+    is not excluded.
+- **Re-check of the token-pair routing commit (`22cc812`) in both orders**
+  against the two-accumulator macro package
+  (`model.loombc` md5 `6d2317f639aba67b336d5f5b7e290dd4`), with a fixed 240 s
+  idle pause before the second pair:
+  - **Macro first** (macro 09:38:15-09:41:14 UTC
+    `/tmp/opt_probe_ep4w64macro2b/results.json`, pair 09:42:47-09:45:50 UTC
+    `/tmp/opt_probe_ep4w64pairb/results.json`): pair relative to macro: W5
+    prompt **+1.0%**, ms/step **+3.6%**, cold fill prompt **+0.2%**, warmed
+    ms/step **+2.4%**.
+  - **Pair first** (pair 09:51:16-09:54:12 UTC
+    `/tmp/opt_probe_ep4w64pairc/results.json`, macro 09:55:40-09:58:46 UTC
+    `/tmp/opt_probe_ep4w64macro2c/results.json`): pair relative to macro: W5
+    prompt **-10.6%**, ms/step **-3.9%**, cold fill prompt **-8.4%**, warmed
+    ms/step **-2.8%**.
+  - **What this does and does not show**: each package varied between its own
+    three runs of the day (W5 prompt 7.2% for macro, 7.9% for pair; cold fill
+    5.0% and 6.0%), and the sign of the difference followed run position. The
+    served gain recorded above for `22cc812` (-5.7% W5 prompt) is therefore
+    **unconfirmed**; it is neither reproduced nor refuted at this noise level.
+    The kernel-level evidence is unaffected: the routing kernel is 2.4x faster
+    in the matched isolated benchmark and faster per call in the in-situ
+    profile. The two-accumulator macro commit rests on a single pair of the
+    same kind and has not been re-checked.
+- **Method consequence**: on this host a single pair of separate boots cannot
+  resolve a served effect below about 10%. The cards sat at their 105 W cap
+  (median 102-106 W per card in the four runs sampled). In those four runs the
+  fastest one, the candidate's first run after about four minutes idle, also
+  ran one DPM clock state higher (1,147 against 1,087 MHz median on two
+  cards); a later first-position run after a shorter idle did not. The cause
+  of the position effect is therefore not established. Commit decisions need
+  both run orders or a validated steady-state protocol. The all-reduce
+  (-15.2% W5 prompt) and wave64 dense projection changes are far outside this
+  band; the two later commits are inside it.
+- **Q8_0 decode kernel limiter** (diagnostic, `agents/tmp/route_tune/
+  gen_gemv_diag.py`; one idle MI100, single-kernel dispatch timing, batch of
+  16, 16 timed iterations, five interleaved repetitions, spread under 2%;
+  10:17-10:26 UTC). `llm.portable.gemv_q8_0` serves every one-row Q8_0
+  projection and, through the same dot kernel, `head_partial`. Four variants
+  keep its launch, row mapping, loop and store and each remove one resource;
+  they do not compute the dot product and are unchecked:
+
+  | Variant | K=3072, N=4096 | Share | K=3072, N=9216 | K=3072, N=256 |
+  |---|---:|---:|---:|---:|
+  | production | 59.7 us (224 GB/s) | 100% | 133.2 us (226 GB/s) | 13.6 us |
+  | loads only | 59.7 us | 100% | 130.7 us | 14.1 us |
+  | arithmetic only | 27.1 us | 45% | 52.5 us | 9.4 us |
+  | no activation loads | 45.7 us | 77% | 89.0 us | 13.1 us |
+  | no weight loads | 41.4 us | 69% | 83.8 us | 12.3 us |
+
+  - **Not HBM-bound**: removing the weight loads, the only bytes that must
+    come from HBM, saves about a third of the time, and with no loads at all
+    the kernel still runs at only about 500 GB/s-equivalent.
+  - **Waits add up instead of overlapping**: production is close to arithmetic
+    (27 us) plus weight fetch (19 us) plus activation fetch (14 us). Each
+    32-lane wave computes one output column and re-reads the f32 activation row
+    for every column.
+  - **The arithmetic is expensive per weight**: in disassembly each 32 weights
+    cost about 177 issued instructions, 64 of them a byte extract plus an
+    int-to-float convert, at 83 VGPRs and so 3 resident waves per SIMD.
+  - **Why earlier single-change variants gained little** (two columns per wave
+    +7-13% at 127 VGPRs; activation row staged in LDS -3 to -9%): each moved
+    one term of a sum. A material gain needs both a cheaper per-weight
+    operation and overlapped or fewer load waits.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
