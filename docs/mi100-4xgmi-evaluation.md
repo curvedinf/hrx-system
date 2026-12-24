@@ -210,6 +210,80 @@ portable vector-dot fallback:
   wall after the first-use weight activation request (104.06 s including
   activation).
 
+### End-to-end validation and served diagnostic (2026-12-24)
+
+The optimized package (`model.loombc` md5
+`dc49233e63c3e4b0b7c6c3b1c76085e6`, identical on `ep4-rank0..3`) was booted
+with four release models (`rows=1`, `max_sessions=1`, `context_capacity=400000`,
+`prefill_capacity=512`, `prefix_cache_capacity=2`, `session_cache_capacity=0`,
+`loom_rank=0..3`, `loom_world_size=4`, `loom_collective_bytes=16777216`).
+
+- **Coherence**: all four ranks returned the identical greedy continuation
+  `[THINK]I need to respond with the number only. 17+25=42. Respond 42.[/THINK]42`
+  (`finish_reason=stop`, 42 prompt tokens, 24 completion tokens, 2.08 s wall).
+- **16,395-token prefix-cache probe** (repeated-sentence cache probe, greedy;
+  not a real-text benchmark):
+  - Wave 1, cold, distinct session: all ranks `cache_n=0`, `prompt_n=16395`,
+    prompt times 323,866.7–323,871.6 ms (median 323,870.2 ms; 50.62 tok/s),
+    `predicted_n=4`, `predicted_ms=224–230 ms`, fanout wall 324.24 s, identical
+    text. The earlier package's corresponding diagnostic was 377,056.6 ms
+    prompt time (377.1 s, 43.48 tok/s), so this cold diagnostic is **14.1%
+    lower / about 1.16× faster**; the two are separate single runs, not a
+    matched-clock A/B.
+  - Wave 2, same prompt in a new session: all ranks `cache_n=16384`,
+    `prompt_n=11`, prompt times 338.3–343.6 ms, fanout wall 0.695 s, identical
+    text.
+  - Wave 3, distinct prompt sharing the first 16,384 rendered tokens (trailing
+    sentence changed): all ranks `cache_n=16384`, `prompt_n=20`,
+    `prompt_tokens=16404`, prompt times 493.3–508.5 ms, fanout wall 0.848 s,
+    identical text. This confirms prefix cache reuse across distinct requests
+    and long prompts.
+- **Real-text served diagnostic** (`agents/tmp/nemochonk_c1_probe.py`,
+  gitignored diagnostic harness; frozen source-excerpt corpus from
+  `hrx-system` revision `48567cb8b6`, corpus SHA-256
+  `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, shared
+  prefix SHA-256 `a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1`,
+  256 output tokens, tools present, one logical request fanned out to all four
+  rank models, usage/timings counters):
+  - **Why a diagnostic**: the Loom text package is greedy-only (`@greedy`
+    request policy accepts `temperature=0`, `top_p=1`, `top_k` 0/1) and the
+    deployment is single-row (`rows=1`, `max_sessions=1`), so the vLLM recipe
+    sampling (`temperature=1.0`, `top_p=0.95`, `top_k=20`) and C12 W1–W5
+    accepted arm cannot be run on this service. There is no speculative draft
+    or acceptance vector; each decode step emits one token per stream. The
+    `dflash_bench.py` runner rejects this package (`use one text deployment,
+    one row/session and disabled caches`), and `model_bench.py` is an offline
+    seven-buffer epoch runner without the served prefix-cache/collective path.
+    All figures below are labelled **greedy C1 diagnostics**, not recipe W1–W5
+    throughput claims.
+  - **W5-shaped cold runs** (three distinct real-text prompts, 3,237–3,241
+    tokens including tools): prompt times 61,017.8 / 64,538.8 / 67,252.3 ms
+    (median 64,538.8 ms, spread 6,234.5 ms); per-stream decode 18.011 / 17.923
+    / 17.651 tok/s (median 17.923, spread 0.360); ms/step 55.521 / 55.793 /
+    56.655 (median 55.793, spread 1.134); TTFT 61.049 / 64.576 / 67.288 s
+    (median 64.576 s, spread 6.239); fanout wall 75.215 / 78.811 / 81.743 s
+    (median 78.811 s). All ranks identical per run and `cache_n=0`.
+  - **Shared 17,500-token real-text prefix, warmed once then warmed decode**:
+    cold warm-up prompt 17,524 tokens took 397,346.3 ms prompt time (44.10
+    tok/s) and 397.74 s wall for 4 output tokens. Three measured distinct user
+    turns (same prefix/tools, new sessions): all ranks `cache_n=17408`,
+    `prompt_n=120–123`, prompt times 2,898.5–2,985.9 ms (median 2,949.2 ms,
+    spread 87.3), per-stream decode 12.683 / 12.651 / 12.653 tok/s (median
+    12.653, spread 0.032), ms/step 78.846 / 79.044 / 79.031 (median 79.031,
+    spread 0.198), TTFT 3.013–3.099 s (median 3.062 s), fanout wall 23.181 /
+    23.181 / 23.263 s (median 23.181 s). All ranks identical per run.
+  - GPU sysfs sampling observed active clocks up to 1502 MHz on this 105 W
+    capped host. The isolated wave64 expert-layer gain did **not** translate
+    proportionally into full-model prefill: the 16k cold diagnostic improved
+    ~1.16×. Only 26 of the 40 blocks carry the 52 MXFP4 expert tensors in the
+    NemoChonk checkpoint; the remaining projections, attention/recurrent paths
+    and collectives dominate the rest of prefill.
+- **Final test gate after live validation**:
+  `bazel test --local_test_jobs=1 --nocache_test_results` passed
+  `mma_offline_test` (all offline cases), `projection_bc_test` (102 scenarios),
+  `routing_bc_test` (2 scenarios), and `expert_bc_test` (2 scenarios including
+  `gfx908.mxfp4_small_geometry_wave64`).
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
@@ -218,6 +292,16 @@ portable vector-dot fallback:
   collectives/sharding and the four-rank NemoChonk deployment run in the
   working tree, but full 400k-token prompt prefill and upstream review are not
   complete. The historical single-card NemoChonk run above predates this path.
+  At the measured 44–51 tok/s prefill rate, a cold 400k-token prompt would take
+  roughly 2.2–2.5 hours on this host.
+- The current Loom text policy serves greedy requests only (`temperature=0`,
+  `top_p=1`, `top_k=0/1`) and the deployed package has `rows=1` with
+  `max_sessions=1`, so the int8-vllm recipe-sampling C12 W1–W5 workload and
+  speculative-acceptance gate cannot run against this service; the served
+  numbers above are labelled greedy C1 diagnostics. The isolated wave64
+  expert gain also did not translate proportionally to full-model prefill
+  (26 blocks carry the 52 MXFP4 expert tensors; other projection, attention,
+  recurrent and collective work dominates prefill).
 - The portable profile is wave64-generic for the kernels exercised by
   NemoChonk (Q8_0 and MXFP4 paths); the MXFP4 tag-39 grouped-expert launch
   now has the native wave64 MFMA cooperative provider, while some other
