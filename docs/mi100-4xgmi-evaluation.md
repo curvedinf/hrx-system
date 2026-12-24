@@ -369,6 +369,57 @@ instead of that scalar/vector fallback.
   matched-package A/B on the power-capped 105 W host, not a repeated
   multi-boot statistical sample.
 
+### Two-symbol all-reduce for large prefill (2026-12-24)
+
+After the dense-projection change, the clean 495-token prefill profile showed
+`llm.collective.allreduce` as the next largest universal cost (327.4 ms of
+1,367.2 ms, 28 dispatches, average 11.7 ms). The collective ran as a single
+256-thread workgroup, leaving most of the GPU idle while it copied and summed
+the rank slices.
+
+- **Implementation** (`hrx-system/.tmp/loom` commit `ddecf3a`): keep the
+  original 256-thread `@llm.collective.allreduce` for small decode
+  collectives and add a fixed 1024-thread `@llm.collective.allreduce_large`
+  kernel. The Mistral5 FFN selects the large kernel when
+  `collective_elements >= 16384`; both kernels use the same shared-arena
+  arrival/generation protocol and launch ABI.
+- **Rejected variants**: a fixed 1024-thread kernel for every collective
+  improved prefill but made the small decode collectives slower in the first
+  A/B; a dynamic workgroup-size selection was numerically invalid (the four
+  ranks disagreed) and was reverted. The committed two-symbol form keeps the
+  original decode path unchanged.
+- **Validation**: known-answer request returned the identical greedy answer
+  on all four ranks (`[THINK]I need to respond with the number only.
+  17+25=42.[/THINK]42`, `finish_reason=stop`, 29 prompt / 20 completion
+  tokens). `bazel test --local_test_jobs=1 --nocache_test_results
+  //lib/platforms/amdgpu/gfx908/testing:all` passes **4/4** (`projection_bc_test`
+  102, `routing_bc_test` 2, `expert_bc_test` 2, `projection_mma_bc_test` 20).
+- **Matched served greedy C1 A/B** (same frozen corpus
+  `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`;
+  control `/tmp/opt_probe_w64control/results.json` at 04:25:11 UTC on the
+  committed wave64 package versus all-reduce
+  `/tmp/opt_probe_w64ar2/results.json` at 04:19:38 UTC; 256 output tokens,
+  one logical request fanned out to all four ranks). These are **greedy C1
+  diagnostics, not recipe W1-W5 throughput claims**; recipe-sampling C12
+  cannot run on this greedy-only `rows=1` service.
+  - **W5-shaped cold** (three 3,237–3,241-token prompts): median prompt
+    **10,088.2 -> 8,560.3 ms (15.2% lower)**; median per-stream decode
+    **17.944 -> 18.373 tok/s (+2.4%)**; median ms/step **55.730 -> 54.427
+    (-2.3%)**; median fanout wall **24.342 -> 22.484 s (-7.6%)**.
+  - **17,524-token shared-prefix cold fill**: prompt time
+    **64,112.5 -> 55,847.6 ms (-12.9%)**; fanout wall
+    **64.468 -> 56.199 s (-12.8%)**.
+  - **Warmed 17.5k-prefix decode** (three distinct user turns, all ranks
+    `cache_n=17408`, `prompt_n=120–123`): median prompt
+    **664.5 -> 618.3 ms (-6.9%)**; median per-stream decode
+    **13.070 -> 13.310 tok/s (+1.8%)**; median ms/step **76.512 -> 75.134
+    (-1.8%)**; median TTFT **0.781 -> 0.727 s (-6.9%)**; median fanout wall
+    **20.284 -> 19.878 s (-2.0%)**.
+  - The earlier wave64 baseline probe at 03:21:37 UTC is not the comparison
+    point here: the matched control at 04:25:11 UTC ran slower across the
+    board (host drift on the 105 W-capped machine), so the matched pair is
+    the valid A/B.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
