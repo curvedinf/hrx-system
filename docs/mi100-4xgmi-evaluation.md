@@ -670,6 +670,105 @@ identical response content on all 8 probe requests in every run.
     +7-13% at 127 VGPRs; activation row staged in LDS -3 to -9%): each moved
     one term of a sum. A material gain needs both a cheaper per-weight
     operation and overlapped or fewer load waits.
+- **Steady-state protocol validation, and re-check of the two-accumulator macro
+  commit** (10:33-11:08 UTC; each arm boots, answers the known-answer request,
+  runs one complete warm probe pass that is never compared, then the measured
+  pass; all-reduce package `model.loombc` md5
+  `4b1b767b9e5f144f03573a7b3744bdb5` against macro `6d2317f639aba67b336d5f5b7e290dd4`):
+
+  | Measured pass (medians) | W5 cold prompt | W5 cold ms/step | 17,524-token cold fill | Warmed 17.5k ms/step |
+  |---|---:|---:|---:|---:|
+  | All-reduce, position 1 (10:37:28-10:40:37 UTC) | 8,783.3 ms | 55.567 | 56,624.1 ms | 76.031 |
+  | All-reduce, position 2 (11:04:31-11:07:48 UTC) | 9,465.0 ms | 57.924 | 60,045.7 ms | 77.899 |
+  | Macro, position 1 (10:56:45-10:59:52 UTC) | 8,458.5 ms | 56.290 | 55,004.9 ms | 76.649 |
+  | Macro, position 2 (10:45:08-10:48:19 UTC) | 8,784.0 ms | 57.479 | 56,475.8 ms | 77.527 |
+
+  Sources: `/tmp/opt_probe_ep4w64ar2s1/`, `ep4w64ar2s2/`, `ep4w64macro2s1/`,
+  `ep4w64macro2s2/` (each `results.json`); outputs identical on all 8 requests
+  in every pass.
+  - **The macro commit (`96a31d7`) holds, at about half the recorded size.**
+    Against all-reduce it is **-3.7%** on W5 prompt in position 1 and **-7.2%**
+    in position 2; the cold fill is **-2.9%** and **-6.0%**; decode is within
+    **+/-1.3%**. The single pair recorded above (-8.2% prompt, -6.5% fill) sat
+    at the high end of the position effect.
+  - **A warm pass does not remove the position effect.** The same package
+    differs between positions: all-reduce +7.8% on W5 prompt and +6.0% on the
+    fill, macro +3.9% and +2.7%. The measured pass was 1-7% slower than the
+    warm pass on the same boot.
+  - **Protocol adopted**: both run orders, a fixed idle (240 s) before every
+    arm, accept a change only when both orders agree in sign, and report the
+    range. Token-pair routing's served effect remains unresolved under the
+    earlier unequal-idle re-check.
+- **Bit-identical prototypes of the Q8_0 decode kernel: no gain**
+  (`agents/tmp/route_tune/gen_gemv_proto.py`; 11:08-11:26 UTC; one idle MI100,
+  interleaved, four repetitions, batch of 16). Three variants are
+  **byte-identical to production on six shapes**:
+
+  | K=3072 unless noted | Production | Exact conversion | Weight prefetch | Both |
+  |---|---:|---:|---:|---:|
+  | N=9216 (30.1 MB) | 136.8 us | -0.2% | +1.3% | +6.5% |
+  | N=4096 (13.4 MB) | 61.8 us | +2.5% | +1.9% | +13.7% |
+  | N=3072 (10.0 MB) | 48.8 us | +1.8% | +6.2% | +12.0% |
+  | K=768, N=3072 | 22.0 us | -0.7% | +13.1% | +22.5% |
+  | N=256 | 13.7 us | +3.4% | +3.1% | +1.7% |
+  | N=64 | 12.5 us | +3.6% | +5.8% | +4.0% |
+
+  The exact conversion replaces the byte-extract plus int-to-float convert
+  with an offset-bias trick (104 full-rate instructions against 32 extracts
+  plus 32 converts); the prefetch issues the next block's weight loads before
+  the current block's arithmetic and keeps 84 VGPRs. **Neither is faster.**
+- **Dense path for the one-row Q8_0 projection: slower** (11:42-11:43 UTC;
+  `gen_dense_m1.py`; the merged matrix-core text with its one-row GEMV provider
+  removed, so `@llm.projection.matrix` resolves to the dense path; tolerance
+  ladders against a float64 host reference, then interleaved timing):
+
+  | K=3072 | Production GEMV | Dense, 16 row slots, 1 active | Dense, 64 row slots, 1 active |
+  |---|---:|---:|---:|
+  | N=4096 dispatch | 67.9 us | 88.0 us (+30%) | 242.8 us (+258%) |
+  | N=9216 dispatch | 150.9 us | 194.1 us (+29%) | 385.0 us (+155%) |
+  | N=256 dispatch | 14.3 us | 14.5 us | 198.8 us |
+  | Against the reference | passes atol 1e-4, rtol 1e-5 | identical to the GEMV | fails every level (0.1-5% off) |
+
+  With 16 slots the composition routes back to the exact GEMV kernel and adds
+  overhead; with all 16 slots active it takes 894.8 us at N=4096. With 64 slots
+  it is both slower and wrong against the raw weight layout, with the same
+  values when all slots are active. At rows=1 the dense composition returned
+  garbage. Switching the Q8_0 decode projection to the matrix-core path is
+  closed.
+- **Coalesced activation reads: hypothesis refuted** (11:47-11:56 UTC; a
+  loads-only variant in which consecutive lanes read consecutive 16-byte
+  chunks, eight blocks per wave-iteration, 32 VGPRs and 8 resident waves):
+  **82.7 us against production's 59.7 us at N=4096 (1.39x)**, 180.8 against
+  133.4 us at N=9216, 18.6 against 13.6 us at N=256. L1 wavefront throughput is
+  not the limiter.
+- **What the diagnostics do support**: across the variants, dispatch time
+  tracks the bytes moved per round through the cache path. Every GEMV wave
+  re-reads the whole f32 activation row for its column: about 50 MB per
+  N=4096 dispatch against 13.4 MB of weights. With activation loads removed
+  the kernel takes 45.2 us, with weight loads removed 41.1 us, with no loads
+  27.2 us. The limiter itself is not identified; runtime counters are
+  unavailable on this device. Six bit-identical restructures have now been
+  measured (two columns per wave, LDS-staged row, exact conversion, weight
+  prefetch, both combined, coalesced mapping) and none is faster.
+- **Current per-decode-step breakdown** (in-situ dispatch profile of the
+  committed package, 29-token prompt, about 11:57 UTC,
+  `/tmp/route_u4/dec_pair_t24.stats.jsonl`; the profiler keeps a fixed window,
+  so the capture holds the prefill command buffer and the first two decode
+  steps, attributed per function by command buffer; all four ranks agree):
+  **1,426.5 dispatches and about 50.4 ms of device time per step**.
+
+  | Function | Dispatches per step | ms per step | Share |
+  |---|---:|---:|---:|
+  | `llm.portable.gemv_q8_0`, every dense projection | 443 | 17.3 | 34% |
+  | `llm.portable.experts.grouped_mxfp4_mma_wave64` | 62 | 10.4-11.7 | 21-23% |
+  | `llm.mistral5.wide_row` | 159 | 3.25-3.54 | 6.5-7% |
+  | `llm.portable.head_partial`, same dot kernel | 1 | 2.78-2.99 | 5.5-6% |
+  | `llm.collective.allreduce` | 31 | 2.23-3.76 | 4.4-7.4% |
+  | expert-chain auxiliaries (scatter, relu2 rows, prepare-half, offsets, pack, counts) | 217 | 4.9-5.7 | 10-11% |
+  | attention and GDP kernels | about 330 | about 6.5 | 13% |
+
+  The per-dispatch floor is about 4.5 us; kernels near it cost about 2 ms per
+  step. The Q8_0 GEMV family (projections plus head) is 40% of the step.
 
 ### Remaining gaps
 
