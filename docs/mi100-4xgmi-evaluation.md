@@ -884,6 +884,96 @@ dispatch profiles on the committed package (`22cc812`) corrected the picture:
     orders and are far outside the position noise; accepted as the fifth
     committed optimization.
 
+### Sparse attention decode split and four-wide attend packets (2026-12-24)
+
+Follow-up to the indexer select, on top of `e34da1d` (the sixth committed
+optimization). All served figures are **greedy C1 diagnostics, not recipe
+W1-W5 throughput claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, with
+identical response content on all 8 probe requests in every arm.
+
+- **Targets from the E2 profile** (`/tmp/route_u4/step1_17k_sel.stats.jsonl`,
+  17:34-17:36 UTC): on a 17.5k warmed decode step (~54 ms/step in that
+  buffer), `sparse_qk` was 0.499 ms/call at 8 calls/step (~4 ms/step) and
+  prefill `attend_selected` 0.699 ms/call (3.04 s over 4,352 calls).
+- **Implementation** (`lib/kernels/mistral5/sparse_attention.loom`):
+  - `mistral5.sparse_qk` now launches 8 z-workgroups when `tile < 8`
+    (decode tile=1 has only 16 head workgroups) and keeps the old grid for
+    prefill tiles. The visible slot count is partitioned across z with the
+    quotient/remainder distribution (first `leftover` splits get one extra)
+    and each workgroup walks its range strided by the subgroup width. Every
+    slot writes its own `weights[tile_row, head, slot]`, so the split is
+    exact; the stored slot uses an in-range assume for the vectorizer.
+  - `mistral5.attend_selected` uses four-value packets (`vector<4xi16>` /
+    `<4xf32>`, `decode_bf16_packet4`) instead of eight-value packets, 64
+    packets instead of 32, so all 64 lanes of the subgroup are active rather
+    than half. Per-column accumulation order is unchanged.
+- **Exactness**: old-vs-new byte compare on the device, outputs equal:
+  - `sparse_qk`: **8/8** cases (`/tmp/route_u4/spqk_runs/`): decode capacities
+    2,600 with visible ~2,048 / 800 / 801 / 3,000; prefill `rows=32, tile=32`
+    capacity 3,000; invalid rows (`nrows=2 < rows=4`); `tile=8` boundary.
+  - `attend_selected`: **7/7** cases (`/tmp/route_u4/att_runs/`): decode
+    visible 2,048 / 800 / 801 / 3,000; prefill `rows=32, tile=32` full and
+    partial; invalid rows.
+  - Gate: `//lib/platforms/amdgpu/gfx908/testing:all` **4/4** (18:09:04-
+    18:09:53 UTC).
+- **Isolated dispatch timing** (one idle MI100, three interleaved
+  repetitions, batch 16, `dispatch_complete` p50):
+  - `/tmp/route_u4/spqk_time/`: decode `tile=1` **476.5 -> 84.9 us
+    (-82.2%)**; prefill `tile=32` 1,339.8 -> 1,339.5 us (unchanged).
+  - `/tmp/route_u4/att_time/`: decode `tile=1` 373.5 -> 372.8 us (-0.2%,
+    latency-bound); prefill `tile=32` **678.6 -> 612.7 us (-9.7%)**.
+- **In-situ profile** (`/tmp/route_u4/step2b_17k_spq.stats.jsonl`,
+  18:14:07-18:16:15 UTC) against the E2 profile:
+  - Both captures report 3,952 dropped records: every decode operation's
+    sample count falls by ~11% (50 calls vs 56 for 7 steps), i.e. the last
+    ~0.8 unflushed decode step is missing; per-call timings are comparable,
+    absolute 7-step totals are not. Prefill has the full 62,662 samples.
+  - Per call: decode `sparse_qk` **0.499 -> 0.084 ms (-83.1%)**, about
+    **-3.3 ms/step** at 8 calls/step; decode `attend_selected` unchanged
+    (0.4905 -> 0.4964 ms); decode `index_select` unchanged (0.455 -> 0.454).
+    Prefill `attend_selected` **0.699 -> 0.609 ms (-13.0%)**, ~-0.39 s over
+    the fill; prefill `sparse_qk` unchanged per call (0.835 -> 0.853);
+    `macro64` 10,427 -> 10,435 ms unchanged. Prefill total 42.54 -> 43.98 s
+    (+3.4%) is entirely `allreduce_large` run variance (4.17 -> 5.53 s;
+    baseline capture read 6.18 s).
+- **Package**: `pkg-gfx908-w64spq-prefix400k`, `model.loombc` md5
+  `cafa83d6f72ae99343c53c1af23b17a7`, rank dirs `ep4w64spq-rank0..3`.
+- **Cumulative check against the pre-E2 package** (`recheck_ab_both_orders.sh
+  ep4w64spq ep4w64pair 240`; 18:17:17-18:37:58 UTC; archived results
+  `/tmp/opt_probe_spq_vs_pair_{b,c}` and `_ctrl_{b,c}`): this compared E2+E1
+  against the pre-E2 base, not E1 alone. New vs control at position 1 / 2:
+  17.5k warmed ms/step **53.741 / 55.435 vs 74.865 / 76.888 (-28.22% /
+  -27.90%)**; tok/s 18.608/18.039 vs 13.357/13.006; 17.5k fill 45,839.4 /
+  47,909.9 vs 50,350.4 / 52,642.4 ms (-8.96% / -8.99%); W5 ms/step 50.189 /
+  52.002 vs 54.335 / 56.436 (-7.63% / -7.86%); W5 prompt +0.09% / -1.00%.
+  Outputs content-identical across all 4 arms on 8/8 requests.
+- **Direct E1-vs-E2 both-orders A/B** (`recheck_ab_both_orders.sh ep4w64spq
+  ep4w64sel 240`, control = committed E2 `ec1add81...`; 18:38:26-18:58:30
+  UTC; arms: new p1 `ep4w64spqb` 18:39:48-18:42:27, control p2 `ep4w64selb`
+  18:43:48-18:46:35, 240 s idle, control p1 `ep4w64selc` 18:51:53-18:54:30,
+  new p2 `ep4w64spqc` 18:55:50-18:58:29; outputs content-identical across
+  all 4 arms on 8/8 requests):
+  | Arm (position) | 17.5k ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | 17.5k prompt ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64spqb` | 55.457 | 18.032 | 14.775 | 48,320.7 | 512.183 | 7,987.9 | 52.000 |
+  | E2 (2) `ep4w64selb` | 59.110 | 16.918 | 15.718 | 49,677.8 | 518.087 | 8,244.5 | 55.771 |
+  | E2 (1) `ep4w64selc` | 56.901 | 17.574 | 15.125 | 45,836.3 | 489.903 | 7,510.7 | 52.864 |
+  | new (2) `ep4w64spqc` | 55.391 | 18.053 | 14.754 | 47,962.5 | 504.696 | 7,941.3 | 51.959 |
+  - **New vs E2, position 1 / position 2**: 17.5k warmed ms/step **-2.54% /
+    -6.29%** (tok/s +2.60% / +6.71%, wall -2.32% / -6.13%); 17.5k fill
+    +5.42% / -3.45%; 17.5k prompt +4.55% / -2.58%; W5 prompt +6.35% /
+    -3.68%; W5 ms/step -1.63% / -6.83%.
+  - **Position effect**: control p2 vs p1 +3.88% ms/step, +8.38% fill, +5.50%
+    W5 ms/step, +9.77% W5 prompt; the new package was position-stable (-0.12%
+    ms/step, -0.74% fill, -0.08% W5 ms/step). Both orders agree decode is
+    faster; position 2 is the clean normal-clock comparison and matches the
+    profiled ~-3.7 ms/step, while position 1's E2 control ran an anomalously
+    fast first boot (its fill 45.8 s is below every prior E2 fill of
+    47.6-49.7 s). The bit-identical `sparse_qk` split and `attend_selected`
+    packets are accepted as the sixth committed optimization, with the
+    position-1 caveat recorded.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
