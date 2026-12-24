@@ -168,6 +168,48 @@ entries to disappear between long-context requests:
     are diagnostic observations on a power-capped MI100 host, not a recipe
     throughput claim.
 
+### Wave64 cooperative MXFP4 experts (2026-12-24)
+
+The gfx908 expert package now selects a native 64-lane CDNA1 MFMA provider
+for the NemoChonk MXFP4 (GGUF tag 39) grouped-expert path instead of the
+portable vector-dot fallback:
+
+- Split the portable expert cooperative body into the shared
+  `mma_body.loom`, the existing wave32 WMMA provider file `mma.loom`, and a
+  new `mma_wave64.loom` whose CDNA1 providers use the 16x16x16 F16/F32 MFMA
+  fragment ABI (`vector<4xf16>` A/B and `vector<4xf32>` accumulators per lane).
+  `platforms.cc` points the `amdgpu:gfx908` `grouped_experts` capability at
+  the new `kPortableCooperativeExpertsWave64` product
+  (`//lib/platforms/portable/experts:cooperative_wave64`).
+- Generalized the cooperative K-staging loop so every lane of a staging
+  subgroup contributes a 32-value K packet (four packet groups on a 64-lane
+  wave, stage depth 128 for MXFP4; two groups on wave32), vectorized the
+  f16 staging conversion and lossless-scale check, and combined per-group
+  loss flags before the f32 wide-dot replay. Fixed unpaired kind 0/5 token
+  input indexing in the cooperative body and removed duplicate gate/up
+  decoding for unpaired kinds in the portable fallback (`grouped_generic.loom`).
+- Added a `gfx908.mxfp4_small_geometry_wave64` hardware scenario to the
+  gfx908 wave64 fixtures (kind 5, M=16, G=64, K=96, N=320, X=1) and included
+  the wave64 cooperative product in that test. `mma_offline_test` (wave32
+  shared body) and `gfx908/expert_bc_test` (2 scenarios) both pass; the
+  `loom-benchmark` decode fixture passes its scalar golden with the wave64
+  provider active as well.
+- Single-layer `loom-benchmark` diagnostic on one MI100 with the synthetic
+  NemoChonk geometry (C=512, D=768, F=4096, X=512, T=10, MXFP4):
+  portable baseline p50 130.87 ms (up 69.29 ms, down 58.69 ms) -> wave64
+  MFMA p50 34.74 ms (up 16.41 ms, down 15.47 ms), about 3.77x faster.
+  Decode fixture (C=1) diagnostic kernel totals moved from about 807 us
+  (portable up 239 us + down 568 us) to about 546 us in a warm replay
+  (up 277 us, down 269 us); the wave64 down launch showed run-to-run
+  replay variance on this capped host. These are `loom-benchmark` fixture
+  diagnostics, not recipe W1-W5 throughput claims.
+- Rebuilt the 400k-context 4-rank package and deployed it to
+  `ep4-rank0..3`: all four ranks returned identical coherent text, and a
+  635-token prompt from a fresh request hit the retained 512-token prefill
+  checkpoint (`cached_tokens=512`, `prompt_n=123`) and returned in 3.05 s
+  wall after the first-use weight activation request (104.06 s including
+  activation).
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
@@ -177,12 +219,14 @@ entries to disappear between long-context requests:
   working tree, but full 400k-token prompt prefill and upstream review are not
   complete. The historical single-card NemoChonk run above predates this path.
 - The portable profile is wave64-generic for the kernels exercised by
-  NemoChonk (Q8_0 and MXFP4 paths); some other optimized kernels still carry
-  wave32 assumptions (for example the native `ggml_linear_q6k_q8_1_x4` path
-  rejects a 64-lane subgroup, and grouped sigmoid routing with `groups>0` is
-  not yet wave64-qualified). The portable grouped-expert geometry also
-  requires K/N multiples of 256; NemoChonk's 768x4096 geometry qualifies,
-  while small diagnostic 576x320 fixtures do not.
+  NemoChonk (Q8_0 and MXFP4 paths); the MXFP4 tag-39 grouped-expert launch
+  now has the native wave64 MFMA cooperative provider, while some other
+  optimized kernels still carry wave32 assumptions (for example the native
+  `ggml_linear_q6k_q8_1_x4` path rejects a 64-lane subgroup, and grouped
+  sigmoid routing with `groups>0` is not yet wave64-qualified). The portable
+  grouped-expert geometry also requires K/N multiples of 256; NemoChonk's
+  768x4096 geometry qualifies, while small diagnostic 576x320 fixtures do
+  not.
 - SDMA 4.2.2 is not implemented; MI100 exposes an AQL-only queue family.
 - The official NemoChonk chat template needs `namespace`/JSON object support
   in loom-port before production serving; the fallback template defaults to
