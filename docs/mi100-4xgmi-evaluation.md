@@ -459,6 +459,94 @@ doubles the MFMA work per wave.
     (-0.9%)**; median TTFT **0.727 -> 0.706 s (-2.9%)**; median fanout wall
     **19.878 -> 19.676 s (-1.0%)**.
 
+### Token-pair router projection for wide expert banks (2026-12-24)
+
+After the two-accumulator macro change, the clean prefill profile still showed
+`llm.routing.probability_topk_wide` at **139.8-147.3 ms per chunk** (28 calls,
+5.0-5.3 ms each), the largest remaining compute kernel after the dense
+projections and the MXFP4 experts. For a bank of more than 256 experts the
+fused kernel ran `project_f32_expert_tail`: one workgroup per token, each
+wave walking one expert at a time, so every token's workgroup re-read the
+whole 6.29 MB router matrix and every expert re-read the token's 12 KB
+activation row from global memory.
+
+- **Compiler evidence** (offline:
+  `loom-compile <module> --format=amdgpu-hsaco --target=amdgpu:gfx908
+  --root=@<kernel> --compile-report=text-details`): the production kernel used
+  76 VGPRs, 16 SGPRs and 2 KB LDS with 3 resident waves per SIMD, limited by
+  VGPRs. The compiler's CDNA1 model is a pool of 256 VGPR units per SIMD and
+  at most 10 waves, so 32 VGPRs buy 8 waves, 64 buy 4, 85 buy 3 and 128 buy 2.
+  `dot32` lowers to a chain of 32 dependent `v_fmac_f32`, its 16 loads are
+  drained two at a time, and the cross-lane sum is six dependent levels. A
+  four-experts-at-a-time projection needs 152 VGPRs and is inadmissible
+  (1 resident wave per SIMD).
+- **Kernel-level diagnostics** (one idle MI100,
+  `loom-benchmark <module> --benchmark=@<name> --device=amdgpu://0
+  --target=amdgpu:gfx908 --measure=dispatch_complete`, batch of 4,
+  512 tokens x 512 experts x width 3072, p50 per launch, p50-to-p90 spread
+  under 0.5%): production **4,832.9 us**; activation row staged in LDS
+  3,064.5 us; two experts per step 3,457.3 us; two tokens per workgroup
+  **1,989.7 us**; three tokens 1,924.0 us; four tokens 2,372.2 us. Under this
+  load the card ran at 1,235 MHz and 91 W.
+- **Implementation** (`hrx-system/.tmp/loom` commit `22cc812`):
+  `probability_topk_wide_pair` stages both activation rows of a token pair in
+  workgroup storage, streams each router row once and selects each live
+  token's route from its own logits; a token that is not live holds zeros.
+  `project_f32_token_pair` keeps the dot-product order and the subgroup
+  reduction of `project_f32_expert_wave`, so the logits are bit-identical.
+  The fused `wide_topk` template selects it for router widths up to 4096 and
+  keeps the one-token-per-workgroup kernel above that.
+- **Validation**:
+  `bazel test --local_test_jobs=1 --nocache_test_results
+  //lib/platforms/amdgpu/gfx908/testing:all` passes **4/4** (`projection_bc_test`
+  102, `routing_bc_test` **6**, `expert_bc_test` 2, `projection_mma_bc_test`
+  20). The routing fixture now has an exact host reference for the pair
+  projection and three device byte comparisons between the pair and the
+  previous projection on full-mantissa inputs (512x512x3072, 5x288x2048,
+  3x512x512), all equal. The 4-rank known-answer request returned the
+  identical greedy answer on all ranks.
+- **In-situ dispatch profile** (`loom-serve
+  --device_profiling_mode=queue-events,dispatch-events,executable-metadata`
+  then `iree-profile statistics --format=jsonl`; queue events alone carry no
+  device timings): 28 routing calls per chunk went from **147.3 / 145.1 /
+  139.8 / 139.8 ms** to **72.5 / 72.2 / 70.1 / 69.9 ms** across the four
+  sessions (4,993-5,262 -> 2,495-2,590 us per call). The earlier capture used
+  a 495-token prompt and this one 417 tokens, so the other kernels also read
+  lower; the isolated benchmark above is the matched comparison.
+- **Served greedy C1 A/B** (frozen corpus
+  `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`;
+  two-accumulator macro `/tmp/opt_probe_w64macro2/results.json` at 05:03:16
+  UTC versus token-pair routing `/tmp/opt_probe_w64pair/results.json` at
+  07:17:38 UTC; 256 output tokens, one logical request fanned out to all four
+  ranks; package `pkg-gfx908-w64pair-prefix400k`, `model.loombc` md5
+  `e36fe219b41bdd925f3e7e5e3a9e2c81`). These are **greedy C1 diagnostics,
+  not recipe W1-W5 throughput claims**; recipe-sampling C12 cannot run on this
+  greedy-only `rows=1` service. The runs are separate boots on the 105 W-capped
+  host. The response content SHA-256 is identical on **all 8 probe requests**.
+  - **W5-shaped cold** (three 3,237-3,241-token prompts): median prompt
+    **7,854.2 -> 7,406.7 ms (-5.7%)**; median per-stream decode
+    **18.567 -> 18.707 tok/s (+0.8%)**; median ms/step **53.859 -> 53.457
+    (-0.7%)**; median fanout wall **21.634 -> 21.082 s (-2.6%)**.
+  - **17,524-token shared-prefix cold fill**: prompt time
+    **52,237.5 -> 49,488.5 ms (-5.3%)**; fanout wall
+    **52.578 -> 49.833 s (-5.2%)**.
+  - **Warmed 17.5k-prefix decode** (three distinct user turns, all ranks
+    `cache_n=17408`, `prompt_n=120-123`): median prompt
+    **591.9 -> 562.2 ms (-5.0%)**; median per-stream decode
+    **13.433 -> 13.563 tok/s (+1.0%)**; median ms/step **74.446 -> 73.728
+    (-1.0%)**; median fanout wall **19.676 -> 19.484 s (-1.0%)**.
+  - The saving matches the kernel mechanism rather than host drift: about
+    70 ms per chunk is roughly 490 ms over W5's seven chunks (observed
+    448 ms) and 2.45 s over the 17.5k fill's 35 chunks (observed 2.75 s).
+- **What did not help, and what is unexplained**: admitting fewer waves per
+  SIMD (2 instead of 3) timed the same, and four tokens per tile were slower
+  despite halving the router traffic again. Below about 1.6 GB of router
+  traffic a fixed cost near 2 ms per call remains unexplained; routing still
+  costs about 70 ms per chunk. Under four-rank load the cards ran at a median
+  1.15-1.24 GHz and 101-106 W, so clock throttling does not explain it. The
+  256-expert-or-fewer path (`project_f32`) has the same one-token-per-workgroup
+  structure and has not been measured.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
