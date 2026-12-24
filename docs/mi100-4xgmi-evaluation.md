@@ -1040,6 +1040,76 @@ identical response content on all 8 probe requests in every arm.
     ~15-17% expert share; accepted as the seventh committed optimization
     (fifth universal kernel vs two Mistral5-specific ones).
 
+### Parallel vectorized allreduce_large and rejected kernels (2026-12-24)
+
+Universal collective follow-up on top of `347e8a1` (the eighth committed
+optimization), plus two rejected universal candidates. Served numbers are
+**greedy C1 diagnostics, not recipe W1-W5 throughput claims**, on the frozen
+corpus `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`,
+with identical response content on all 8 probe requests in every arm.
+
+- **Rejected `macro64` Q8 staging split**: splitting the 128 sixteen-value
+  weight-staging tasks into 512 four-value tasks passed gate 4/4 but was
+  slower on 7 interleaved kernel reps (19:33:14-19:33:30 UTC,
+  `/tmp/route_u4/e4_time/`): 491.76 -> 566.94 us (+15.29%) at
+  512x4096x1024 and 273.40 -> 301.06 us (+10.12%) at 512x768x4096. Cause:
+  the original 128 tasks occupy 2 of the 8 waves, leaving 6 waves to execute
+  MFMA while those 2 wait on weight loads; using all 8 waves serializes
+  staging and adds 4x address/scale-load overhead. Reverted.
+- **Rejected router triple**: three tokens per workgroup
+  (`project_f32_token_triple` / `probability_topk_wide_triple`) passed
+  bitwise pair-vs-triple checks on 512x512x3072 and 5- and 7-token tails
+  (`/tmp/route_u4/route_triple_runs/`, 19:42:24-19:42:25 UTC) and gate 4/4,
+  but isolated timing (`/tmp/route_u4/e4r_time/`, 19:42:31-19:42:39 UTC,
+  5 reps) was only 2,409.3 -> 2,319.9 us (-3.7%, ~0.2% of prefill): with
+  120 CUs the slowest CU still processes 6 tokens (pair 3 waves x 2; triple
+  2 waves x 3). Patch saved at `/tmp/route_u4/router_triple.patch`; reverted.
+- **Implementation (`lib/kernels/collective/allreduce_large.loom`)**:
+  - One workgroup x 1024 threads -> 64 workgroups x 256 threads (16,384
+    threads) so copies and sums run across the whole device.
+  - Vectorized `<4xf32>` write and reduce loops with scalar fallback when
+    `elements % 4 != 0`; per-element rank addition stays r=0..world-1.
+  - Each workgroup reads its own rank's slice from the local input buffer
+    instead of the shared arena, cutting shared-arena reads from 4E to 3E
+    per rank while preserving the exact accumulation order (0 + s0 + ...).
+  - Each workgroup adds one to a dedicated arrival counter (control slot 1)
+    after its system release fence; the last arrival publishes the shared
+    generation slot 16. Slot 0 remains decode `allreduce`'s arrival counter;
+    the first attempt shared slot 0, deadlocked after mixed decode calls
+    (3k smoke timeout at 19:51:59 UTC), and was fixed.
+- **Validation**: 3k smoke capture (`/tmp/route_u4/step4_3k_arq3.stats.jsonl`)
+  completed with matching content hashes (`1fea7fa033172621`,
+  `854881cb0acac7b5`) and 0 dropped records; in-situ `allreduce_large`
+  4.5237 -> 4.0003 ms/call (-11.6%; macro64-normalized -11.1%). The 17.5k
+  profile (`/tmp/route_u4/step5_17k_arq3.stats.jsonl`) also completed with
+  matching prompt/warmed hashes but reported 5.3618 vs 4.7004 ms/call
+  (+14.1% raw, 4,320 dropped records); it conflicted with the 3k profile and
+  was resolved by the served A/B. Gate 4/4 (20:00:12-20:01:00 UTC).
+- **Package**: `pkg-gfx908-w64arq3-prefix400k`, `model.loombc` md5
+  `a31efd6fc764167ff42f8db1974075e5`, rank dirs `ep4w64arq3-rank0..3`.
+- **Both-orders fixed-idle served A/B** (`recheck_ab_both_orders.sh
+  ep4w64arq3 ep4w64lhs2 240`; control = committed E3b package `3449bc00...`;
+  20:01:27-20:20:52 UTC; arms: new p1 `ep4w64arq3b` 20:02:42-20:05:11,
+  control p2 `ep4w64lhs2b` 20:06:31-20:09:08, 240 s idle, control p1
+  `ep4w64lhs2c` 20:14:22-20:16:51, new p2 `ep4w64arq3c` 20:18:18-20:20:51;
+  outputs content-identical across all 4 arms on 8/8 requests):
+  | Arm (position) | 17.5k ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | 17.5k prompt ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64arq3b` | 53.299 | 18.762 | 14.195 | 44,428.8 | 475.524 | 7,266.8 | 49.722 |
+  | E3b (2) `ep4w64lhs2b` | 54.701 | 18.281 | 14.573 | 47,477.7 | 504.903 | 7,853.0 | 51.331 |
+  | E3b (1) `ep4w64lhs2c` | 52.603 | 19.010 | 14.017 | 44,836.5 | 475.865 | 7,341.3 | 48.982 |
+  | new (2) `ep4w64arq3c` | 54.117 | 18.479 | 14.414 | 46,043.2 | 492.703 | 7,577.3 | 50.733 |
+  - **New vs E3b, position 1 / position 2**: 17.5k fill **-0.91% / -3.02%**;
+    17.5k prompt -0.07% / -2.42%; W5 prompt **-1.02% / -3.51%**; decode
+    17.5k ms/step +1.32% / -1.07%, W5 ms/step +1.51% / -1.17% (kernel not
+    changed on decode; within position noise).
+  - **Position effect**: control p2/p1 +3.99% 17.5k ms/step, +5.89% fill,
+    +4.80% W5 ms/step, +6.97% W5 prompt; new p2/p1 +1.53% ms/step, +3.63%
+    fill, +2.03% W5 ms/step, +4.27% W5 prompt.
+  - All four prefill metrics improve in both orders (~1-3%), decode is
+    neutral within noise, and outputs are bit-identical on every request;
+    accepted as the eighth committed optimization (sixth universal kernel).
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
