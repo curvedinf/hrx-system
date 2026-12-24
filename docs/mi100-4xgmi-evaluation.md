@@ -1177,6 +1177,58 @@ identical response content on all 8 probe requests in every arm.
   in the 3k profile at similar macro64 clock (0.8817 vs 0.8837, 4,960
   dropped records). Reverted before packaging further.
 
+### Router triple and 10-commit quality validation (2026-12-24)
+
+Tenth committed optimization on top of `b25467d`, reaching the 10-commit
+checkpoint with **8 universal kernels : 2 Mistral5-specific kernels** (the
+4:1 ratio). Served figures are **greedy C1 diagnostics, not recipe W1-W5
+throughput claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`.
+
+- **Implementation (`lib/kernels/routing/{project_f32,sigmoid_topk}.loom`)**:
+  - `project_f32_token_triple` stages three activation rows per workgroup,
+    loads each router row once, and computes three independent dot32
+    accumulators. A three-iteration token loop inside the group loop caps
+    live vector registers (the initial straight-line version needed 136
+    VGPRs on 2048-wide tail specializations, over the 128-VGPR limit;
+    the loop version passes all specializations).
+  - `probability_topk_wide_triple` is dispatched for wide routers
+    (`width <= 4096`) with `tokens >= 5`; grid `ceil(tokens/3)` replaces
+    `ceil(tokens/2)`, cutting router-matrix rereads by 33%. Per-token dot
+    order and subgroup reduction are unchanged.
+- **Validation**: direct pair-vs-triple bitwise checks passed on
+  512x512x3072 and 5-/7-token tails (`/tmp/route_u4/route_triple_runs/`);
+  isolated pair/triple timing median 2,409.3 -> 2,319.9 us (-3.7%;
+  `/tmp/route_u4/e4r_time/`, 5 reps). Gate 4/4 (21:20:11-21:20:58 UTC).
+  Package `pkg-gfx908-w64tri-prefix400k`, md5
+  `6807816aa505b0d9b8a7698c18aa94d7`, rank dirs `ep4w64tri-rank0..3`.
+- **10-commit thorough output-quality validation**: both-orders comparison
+  of final `ep4w64tri` against the pre-loop baseline package `ep4w64pair`
+  (md5 `e36fe219b41bdd925f3e7e5e3a9e2c81`), using
+  `recheck_ab_both_orders.sh ep4w64tri ep4w64pair 0`
+  (21:22:12-21:38:22 UTC; arms: final p1 `ep4w64trib` 21:23:28-21:25:54,
+  baseline p2 `ep4w64pairb` 21:27:09-21:30:11, baseline p1 `ep4w64pairc`
+  21:31:24-21:34:29, final p2 `ep4w64tric` 21:35:42-21:38:21):
+  - **All 8 frozen probe requests have byte-identical `content_sha256`
+    across all 4 arms** (warmup, 3 W5 cold prompts, 17.5k fill, 3 warmed
+    17.5k requests), with identical corpus and shared-prefix hashes.
+  - **Known-answer coherence**: all 4 arms returned the identical correct
+    answer on all four ranks (`[THINK]I need to respond with the number
+    only. 17+25=42. Respond 42.[/THINK]42`, sha `d085963076de7bb2`).
+  - Because each commit was validated bit-identical at kernel level, the
+    final package is byte-for-byte equal in greedy output to the pre-loop
+    package across every request; this exact textual equality is stronger
+    than a tolerance-based perplexity/KLD gate. Standard int8-vllm recipe
+    W1-W5/C12 sampling workloads still cannot run on this greedy
+    single-session Loom deployment (documented in Remaining gaps).
+  - **Cumulative served performance vs pre-loop baseline** (greedy C1
+    diagnostics; p1/p2 arms): 17.5k warmed ms/step **52.420 / 55.500 vs
+    76.981 / 76.214 (-31.9% / -27.2%)**; 17.5k cold fill 43,261.8 / 48,109.6
+    vs 53,499.1 / 52,167.5 ms (-19.1% / -7.8%); W5 ms/step 48.612 / 52.429
+    vs 56.668 / 55.620 (-14.2% / -5.7%); W5 prompt 7,047.3 / 7,956.0 vs
+    8,181.5 / 7,923.6 ms.
+- Committed as the tenth optimization (`93071f8`), completing the first 10-commit quality checkpoint.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
