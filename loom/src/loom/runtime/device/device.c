@@ -5,6 +5,10 @@
 
 #include "loom/runtime/device/device.h"
 
+#include <string.h>
+
+#include "iree/hal/api.h"
+
 #include "iree/async/frontier_tracker.h"
 #include "iree/async/util/proactor_pool.h"
 #include "loom/runtime/execution/queues.h"
@@ -37,6 +41,19 @@ struct loom_runtime_device_t {
   loomc_sanitizer_options_t kernel_sanitizer;
 };
 
+struct loom_runtime_shared_arena_t {
+  // Fixed pool qualifying coherent uncached system atomics on all members.
+  loom_runtime_pool_t* pool;
+  // Peer-visible allocation on the shared fixed pool.
+  iree_hal_buffer_t* buffer;
+  // Common GPU device address resolved across every member dispatch family.
+  uint64_t device_address;
+  // Requested logical byte extent.
+  iree_device_size_t byte_length;
+  // Group device membership bits served by this arena.
+  uint64_t device_mask;
+};
+
 struct loom_runtime_device_group_t {
   // Allocation policy for the group and its per-device resources.
   iree_allocator_t host_allocator;
@@ -60,6 +77,8 @@ struct loom_runtime_device_group_t {
   loom_runtime_pool_binding_t* pool_bindings;
   // Independent native sources charged against shared group resources.
   loom_runtime_allocation_group_t allocations;
+  // Owned peer-visible collective arena, lazily created for the group.
+  loom_runtime_shared_arena_t* shared_arena;
   // Owned execution records, borrowed by model owners.
   loom_runtime_device_t devices[];
 };
@@ -272,6 +291,11 @@ iree_status_t loom_runtime_device_group_free(
           "serving pool %" PRIhsz " still has live consumers", i);
     }
   }
+  if (group->shared_arena &&
+      !loom_runtime_pool_prepare_release(group->shared_arena->pool)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "shared collective arena still has consumers");
+  }
   loom_runtime_tokenizer_cache_free(group->tokenizer_cache);
   group->tokenizer_cache = NULL;
   iree_status_t status = iree_ok_status();
@@ -284,6 +308,17 @@ iree_status_t loom_runtime_device_group_free(
   }
   if (!iree_status_is_ok(status)) {
     return status;
+  }
+  if (group->shared_arena) {
+    loom_runtime_shared_arena_t* arena = group->shared_arena;
+    iree_hal_buffer_release(arena->buffer);
+    arena->buffer = NULL;
+    status = loom_runtime_pool_free(arena->pool);
+    if (!iree_status_is_ok(status)) {
+      return status;
+    }
+    iree_allocator_free(group->host_allocator, arena);
+    group->shared_arena = NULL;
   }
   for (iree_host_size_t i = 0; i < group->pool_count; ++i) {
     iree_allocator_free(group->host_allocator,
@@ -369,6 +404,203 @@ bool loom_runtime_device_group_is_pending(loom_runtime_device_group_t* group) {
   return pending;
 }
 
+static iree_status_t loom_runtime_device_group_fill_arena_families(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_hal_pool_family_access_t* families, iree_host_size_t capacity,
+    iree_hal_queue_t** out_allocation_queue, iree_host_size_t* out_count) {
+  iree_host_size_t count = 0;
+  iree_hal_queue_t* allocation_queue = NULL;
+  for (iree_host_size_t i = 0; i < group->device_count; ++i) {
+    if (!(device_mask & (UINT64_C(1) << i))) {
+      continue;
+    }
+    loom_runtime_device_t* device = &group->devices[i];
+    if (!allocation_queue) {
+      allocation_queue = device->transfer;
+    }
+    const iree_hal_queue_family_t* dispatch =
+        iree_hal_queue_family(device->dispatch);
+    const iree_hal_queue_family_t* transfer =
+        iree_hal_queue_family(device->transfer);
+    if (count >= capacity) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "shared arena family count exceeds capacity");
+    }
+    iree_hal_pool_family_access_t dispatch_access = {
+        .family = dispatch,
+        .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
+                 IREE_HAL_BUFFER_USAGE_TRANSFER,
+        .requirements = IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED,
+        .atomics = {.program = {.system_scope_32 =
+                                    IREE_HAL_ATOMIC_OPERATION_FLAG_WAIT |
+                                    IREE_HAL_ATOMIC_OPERATION_FLAG_STORE |
+                                    IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD}},
+    };
+    families[count++] = dispatch_access;
+    if (dispatch != transfer) {
+      if (count >= capacity) {
+        return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "shared arena family count exceeds capacity");
+      }
+      families[count++] = (iree_hal_pool_family_access_t){
+          .family = transfer,
+          .usage = IREE_HAL_BUFFER_USAGE_TRANSFER,
+          .requirements = IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED,
+          .atomics = {.program = {.system_scope_32 =
+                                      IREE_HAL_ATOMIC_OPERATION_FLAG_WAIT |
+                                      IREE_HAL_ATOMIC_OPERATION_FLAG_STORE |
+                                      IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD}},
+      };
+    }
+  }
+  if (!allocation_queue || !count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shared arena requires nonempty device membership");
+  }
+  *out_allocation_queue = allocation_queue;
+  *out_count = count;
+  return iree_ok_status();
+}
+
+iree_status_t loom_runtime_device_group_ensure_shared_arena(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena) {
+  *out_arena = NULL;
+  if (!group || !device_mask || (device_mask >> group->device_count) ||
+      !byte_length) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shared arena requires group devices and bytes");
+  }
+  if (group->shared_arena) {
+    if (group->shared_arena->device_mask != device_mask ||
+        group->shared_arena->byte_length < byte_length) {
+      return iree_make_status(
+          IREE_STATUS_ALREADY_EXISTS,
+          "group shared arena membership or extent cannot change");
+    }
+    *out_arena = group->shared_arena;
+    return iree_ok_status();
+  }
+  iree_hal_pool_family_access_t
+      families[2 * IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT] = {0};
+  iree_hal_queue_t* allocation_queue = NULL;
+  iree_host_size_t family_count = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_device_group_fill_arena_families(
+      group, device_mask, families, IREE_ARRAYSIZE(families),
+      &allocation_queue, &family_count));
+  const iree_hal_pool_scope_t scope = {
+      .families = families,
+      .family_count = family_count,
+  };
+  const loom_runtime_pool_options_t pool_options = {
+      .elastic = false,
+      .coherent_system_atomics = true,
+  };
+  loom_runtime_pool_t* pool = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_pool_allocate(
+      group->handle, scope, allocation_queue, &pool_options,
+      group->host_allocator, &pool));
+  iree_hal_pool_t* storage = loom_runtime_pool_storage(pool);
+  iree_hal_buffer_t* buffer = NULL;
+  iree_status_t status = iree_hal_pool_allocate_buffer(
+      storage, iree_hal_make_pool_reservation_request(byte_length, 256),
+      iree_infinite_timeout(), &buffer);
+  uint64_t device_address = 0;
+  for (iree_host_size_t i = 0; i < group->device_count &&
+                               iree_status_is_ok(status); ++i) {
+    if (!(device_mask & (UINT64_C(1) << i))) {
+      continue;
+    }
+    loom_runtime_device_t* device = &group->devices[i];
+    const iree_hal_queue_family_t* family =
+        iree_hal_queue_family(device->dispatch);
+    iree_hal_memory_scope_t memory_scope = {0};
+    status = iree_hal_device_group_resolve_memory_scope(
+        group->handle, (iree_hal_memory_site_t){IREE_HAL_MEMORY_SITE_QUEUE,
+                                                family},
+        &memory_scope);
+    iree_hal_buffer_native_binding_slot_t slot = {0};
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_pool_resolve_binding(
+          storage, memory_scope, IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS, &slot);
+    }
+    if (iree_status_is_ok(status)) {
+      const uint64_t address =
+          iree_hal_buffer_native_binding(buffer, slot).device_address;
+      if (!address || (device_address && address != device_address)) {
+        status = iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "shared arena has no common device address across group devices");
+      } else {
+        device_address = address;
+      }
+    }
+  }
+  // Establish a clean initial barrier generation and zero payload slots before
+  // any model references the peer-visible arena. Fills run on one member's
+  // transfer queue and join synchronously, so all members observe zero bytes.
+  if (iree_status_is_ok(status)) {
+    loom_runtime_device_t* owner = NULL;
+    for (iree_host_size_t i = 0; i < group->device_count; ++i) {
+      if (device_mask & (UINT64_C(1) << i)) {
+        owner = &group->devices[i];
+        break;
+      }
+    }
+    iree_hal_semaphore_t* ready = NULL;
+    status = owner ? iree_hal_semaphore_create(
+                         owner->handle, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
+                         IREE_HAL_SEMAPHORE_FLAG_DEFAULT, &ready)
+                   : iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                      "shared arena has no member device");
+    if (iree_status_is_ok(status)) {
+      const uint32_t zero = 0;
+      uint64_t signal_value = 1;
+      status = iree_hal_queue_fill_linear(
+          owner->transfer, iree_hal_semaphore_list_empty(),
+          (iree_hal_semaphore_list_t){1, &ready, &signal_value}, buffer, 0,
+          byte_length, &zero, sizeof(zero), NULL, IREE_HAL_FILL_FLAG_NONE);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_semaphore_wait(ready, 1, iree_infinite_timeout(),
+                                       IREE_ASYNC_WAIT_FLAG_NONE);
+    }
+    if (ready) {
+      iree_hal_semaphore_release(ready);
+    }
+  }
+  loom_runtime_shared_arena_t* arena = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc(group->host_allocator, sizeof(*arena),
+                                   (void**)&arena);
+  }
+  if (iree_status_is_ok(status)) {
+    *arena = (loom_runtime_shared_arena_t){
+        .pool = pool,
+        .buffer = buffer,
+        .device_address = device_address,
+        .byte_length = byte_length,
+        .device_mask = device_mask,
+    };
+    group->shared_arena = arena;
+    *out_arena = arena;
+    return iree_ok_status();
+  }
+  if (buffer) iree_hal_buffer_release(buffer);
+  status = iree_status_join(status, loom_runtime_pool_free(pool));
+  return status;
+}
+
+uint64_t loom_runtime_shared_arena_device_address(
+    const loom_runtime_shared_arena_t* arena) {
+  return arena ? arena->device_address : 0;
+}
+
+iree_device_size_t loom_runtime_shared_arena_byte_length(
+    const loom_runtime_shared_arena_t* arena) {
+  return arena ? arena->byte_length : 0;
+}
+
 iree_status_t loom_runtime_device_group_create_pool(
     loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
     const loom_runtime_pool_options_t* options,
@@ -411,15 +643,32 @@ iree_status_t loom_runtime_device_group_create_pool(
     const iree_hal_queue_family_t* transfer =
         iree_hal_queue_family(device->transfer);
     // Indirect launch counts can live in retained buffers or workspace.
-    families[scope.family_count++] = (iree_hal_pool_family_access_t){
+    iree_hal_pool_family_access_t dispatch_access = {
         .family = dispatch,
         .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
                  IREE_HAL_BUFFER_USAGE_TRANSFER |
                  IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
     };
+    if (pool_options.coherent_system_atomics) {
+      dispatch_access.requirements = IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED;
+      dispatch_access.atomics.program.system_scope_32 =
+          IREE_HAL_ATOMIC_OPERATION_FLAG_WAIT |
+          IREE_HAL_ATOMIC_OPERATION_FLAG_STORE |
+          IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD;
+    }
+    families[scope.family_count++] = dispatch_access;
     if (dispatch != transfer) {
-      families[scope.family_count++] = (iree_hal_pool_family_access_t){
+      iree_hal_pool_family_access_t transfer_access = {
           .family = transfer, .usage = IREE_HAL_BUFFER_USAGE_TRANSFER};
+      if (pool_options.coherent_system_atomics) {
+        transfer_access.requirements =
+            IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED;
+        transfer_access.atomics.program.system_scope_32 =
+            IREE_HAL_ATOMIC_OPERATION_FLAG_WAIT |
+            IREE_HAL_ATOMIC_OPERATION_FLAG_STORE |
+            IREE_HAL_ATOMIC_OPERATION_FLAG_RMW_ADD;
+      }
+      families[scope.family_count++] = transfer_access;
     }
     const iree_hal_device_sanitizer_spec_t* sanitizer =
         iree_hal_device_spec_sanitizer(iree_hal_device_spec(device->handle));

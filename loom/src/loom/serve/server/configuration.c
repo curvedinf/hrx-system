@@ -348,7 +348,8 @@ static iree_status_t loom_serve_model_configuration_text(
           ? 0
           : text->session_cache_capacity;
   const uint64_t endpoint_capacity =
-      (uint64_t)text->checkpoint_capacity + prefix_capacity +
+      (uint64_t)text->checkpoint_capacity +
+      (prefix_capacity ? prefix_capacity + 1 : 0) +
       (session_capacity ? session_capacity + 1 : 0);
   if (endpoint_capacity > INT32_MAX) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

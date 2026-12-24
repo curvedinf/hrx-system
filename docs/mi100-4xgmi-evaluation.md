@@ -111,13 +111,71 @@ stop token. Timings: diagnostic observation only, not a recipe performance claim
 warm 29-token chat prefill 7.76 s (~3.7 tok/s), 16 decode tokens 4.29 s
 (~3.5 tok/s).
 
+### 4-way XGMI NemoChonk and prefix-cache validation (2026-12-24)
+
+The working tree now extends the single-card bring-up above to the 4xMI100
+XGMI service path and fixes the shared prefix-cache policy that caused cache
+entries to disappear between long-context requests:
+
+- Runtime/package work: a generic sharded model-package contract (`#rankxworld`
+  parameter keys, grouped-expert offsets, `--serving-world-size` package
+  specialization), multi-device collective/all-reduce injection with a shared
+  coherent arena, and Mistral5 package support for sparse-attention KV pages
+  and dynamic recurrent checkpoint slots. The Mistral5 provider now admits
+  contexts up to its 1,048,576-token training limit (its sparse kernels and
+  page map support that range); a package was built for
+  `--context-capacity=400000 --prefill-capacity=512 --serving-world-size=4`.
+- Prefix-cache policy ported from `int8-vllm` semantics into Loom's serving
+  layer: content-keyed exact-token/media lookup with LRU recency and touch on
+  hit; no freeze for shared, touched, full-cache, or reincarnated entries;
+  pin-before-evict through a spare exchange slot (capacity+1 endpoints) so a
+  denied native pin leaves the old entry intact; pending and protected records
+  preserved; and capture of final-prefill frontiers after the request enters
+  decode. Endpoint accounting was updated through model/source/cache-policy,
+  service registry reservation, and server configuration validation.
+- Unit/integration gates running on this host: `cache_policy_test`,
+  `source_text_prefix_test`, `source_text_prefix_elastic_test`,
+  `source_text_service_test`, `source_text_media_test`,
+  `source_text_cache_test`, `source_text_admission_test`,
+  `source_text_checkpoint_test`, `source_text_checkpoint_elastic_test`,
+  `configuration_test`, `model_resolution_test`, and `registry_test` all pass.
+  The loom-port model fork builds and its `loom-port` package runner accepts
+  the 400k-context Mistral5 package; model-path tests updated for the newer
+  HRX raise-receiver VM API pass (`token_policy_test`,
+  `stock_chat_template_test`; `padded_attention_test`'s ordinary geometry case
+  passes, while its production admission case exceeds the 300s test timeout).
+- Live 4-rank serving (one process, four deployment models
+  `nemochonk-ep4-r0..r3`, `prefix_cache_capacity=2`, greedy, distinct named
+  sessions to force fresh rows through the prefix cache) on this host:
+  - 92-token chat prompt: wave 1 cold took about 120.8s including first-use
+    weight activation; wave 2 on all four ranks reported `cached_tokens=88`
+    (`prompt_n=4`) and finished in about 0.27s.
+  - 1,065-token prompt (context512 package, prefill8): wave 1 cold prompt time
+    included activation; wave 2 reported `cached_tokens=1024` (`prompt_n=41`)
+    on all four ranks.
+  - 4,075-token prompt (context400000 package, prefill512): wave 1 reused an
+    existing 1,024-token prefix and prefilled 3,051 new tokens in about 63.2s
+    prompt time; wave 2 on all four ranks reported `cached_tokens=3584`
+    (`prompt_n=491`) and finished in 10.57s wall time.
+  - 16,395-token prompt (the same 400k-context package): wave 1 cold on all
+    four ranks prefilled 16,395 tokens in 377.0s prompt time with
+    `cached_tokens=0`; wave 2 on distinct sessions on all four ranks reported
+    `cached_tokens=16384` (`prompt_n=11`, `prompt_ms` about 371-391ms) and
+    finished in 0.744s wall time. The server reports `context_length=400000`
+    for all four deployments.
+  - A full 400,000-token prompt was not run end-to-end; at the measured
+    ~43-50 tok/s prefill rate it is a multi-hour cold prefill. These timings
+    are diagnostic observations on a power-capped MI100 host, not a recipe
+    throughput claim.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
   in the `curvedinf` forks until then.
-- Loom serves one execution device per model; there is still no multi-GPU
-  model sharding/TP across the four XGMI-connected MI100s. The NemoChonk run
-  is single-card with host-backed weights, not an XGMI TP result.
+- The four-MI100 XGMI serving path remains experimental in the fork: generic
+  collectives/sharding and the four-rank NemoChonk deployment run in the
+  working tree, but full 400k-token prompt prefill and upstream review are not
+  complete. The historical single-card NemoChonk run above predates this path.
 - The portable profile is wave64-generic for the kernels exercised by
   NemoChonk (Q8_0 and MXFP4 paths); some other optimized kernels still carry
   wave32 assumptions (for example the native `ggml_linear_q6k_q8_1_x4` path

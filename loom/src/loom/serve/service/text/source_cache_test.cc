@@ -39,7 +39,7 @@ TEST_F(AutomaticCacheTextServiceTest,
   EXPECT_EQ(selected.prefix_capacity, 2u);
   EXPECT_GT(selected.session_capacity, 8u);
   EXPECT_LE(selected.session_capacity, 64u);
-  EXPECT_EQ(selected.checkpoint_capacity, selected.session_capacity + 3);
+  EXPECT_EQ(selected.checkpoint_capacity, selected.session_capacity + 4);
   EXPECT_GT(selected.additional_bytes, 0u);
   EXPECT_LE(selected.additional_bytes, 65536u);
   EXPECT_EQ(loom_serve_text_model_checkpoint_capacity(model_),

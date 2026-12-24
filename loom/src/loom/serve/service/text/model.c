@@ -445,7 +445,8 @@ iree_status_t loom_serve_text_load_allocate(
        options->cache.prefix_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC);
   if (session_capacity >= INT32_MAX || prefix_capacity > INT32_MAX ||
       options->checkpoint_capacity > INT32_MAX ||
-      (uint64_t)options->checkpoint_capacity + prefix_capacity +
+      (uint64_t)options->checkpoint_capacity +
+              (prefix_capacity ? prefix_capacity + 1 : 0) +
               (session_capacity ? session_capacity + 1 : 0) >
           INT32_MAX ||
       ((session_capacity || prefix_capacity || automatic_cache) && !pooled)) {

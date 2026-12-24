@@ -31,6 +31,9 @@ typedef struct loom_runtime_device_group_t loom_runtime_device_group_t;
 // pools. One task owner serializes model calls and pool residency transitions.
 typedef struct loom_runtime_device_t loom_runtime_device_t;
 typedef struct loom_runtime_tokenizer_cache_t loom_runtime_tokenizer_cache_t;
+// Group-owned peer-visible shared arena backed by coherent, uncached system
+// memory with system-scope 32-bit program atomics.
+typedef struct loom_runtime_shared_arena_t loom_runtime_shared_arena_t;
 
 typedef struct loom_runtime_device_options_t {
   // HAL driver selected by the application, borrowed during creation.
@@ -123,6 +126,23 @@ bool loom_runtime_device_group_is_pending(loom_runtime_device_group_t* group);
 iree_status_t loom_runtime_device_group_create_pool(
     loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
     const loom_runtime_pool_options_t* options, loom_runtime_pool_t** out_pool);
+
+// Ensures the group-owned shared collective arena. Creates a fixed pool over
+// every device in |device_mask| with uncached host-coherent backing and
+// system-scope program atomics, allocates |byte_length| bytes, and resolves one
+// common device address. Repeated requests reuse the existing arena when the
+// mask matches and the extent fits. The group owns the arena through teardown;
+// |out_arena| borrows it.
+iree_status_t loom_runtime_device_group_ensure_shared_arena(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena);
+
+// Common GPU device address of the shared arena on every member device.
+uint64_t loom_runtime_shared_arena_device_address(
+    const loom_runtime_shared_arena_t* arena);
+// Allocated byte extent of the shared arena.
+iree_device_size_t loom_runtime_shared_arena_byte_length(
+    const loom_runtime_shared_arena_t* arena);
 
 // Application pool inventory; immutable after setup. Indices are resolved by
 // the caller and are independent of execution device indices.

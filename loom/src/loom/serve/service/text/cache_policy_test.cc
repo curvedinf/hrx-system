@@ -53,9 +53,9 @@ TEST(TextCachePolicy, ExactCountsIgnoreSoftTarget) {
       &options, 3, CacheStorage::Evaluate, &storage, &selection));
   EXPECT_EQ(selection.session_capacity, 19u);
   EXPECT_EQ(selection.prefix_capacity, 5u);
-  EXPECT_EQ(selection.checkpoint_capacity, 28u);
+  EXPECT_EQ(selection.checkpoint_capacity, 29u);
   EXPECT_EQ(selection.additional_bytes, 0u);
-  EXPECT_EQ(storage.evaluations, std::vector<iree_host_size_t>({28}));
+  EXPECT_EQ(storage.evaluations, std::vector<iree_host_size_t>({29}));
 }
 
 TEST(TextCachePolicy, PrefixPriorityThenDetachedHistoryIncludingExchange) {
@@ -66,14 +66,14 @@ TEST(TextCachePolicy, PrefixPriorityThenDetachedHistoryIncludingExchange) {
   IREE_ASSERT_OK(loom_serve_text_cache_select(
       &options, 0, CacheStorage::Evaluate, &storage, &selection));
   EXPECT_EQ(selection.prefix_capacity, 2u);
-  EXPECT_EQ(selection.session_capacity, 4u);
+  EXPECT_EQ(selection.session_capacity, 3u);
   EXPECT_EQ(selection.checkpoint_capacity, 7u);
   EXPECT_EQ(selection.additional_bytes, 1100u);
   EXPECT_EQ(storage.evaluations.back(), 7u);
 }
 
 TEST(TextCachePolicy, SmallTargetSelectsOneOrNoPrefixWithoutFailure) {
-  for (const uint64_t target : {0u, 499u, 500u, 600u}) {
+  for (const uint64_t target : {0u, 599u, 600u, 699u}) {
     CacheStorage storage;
     const loom_serve_text_cache_options_t options = {
         target, LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
@@ -81,11 +81,12 @@ TEST(TextCachePolicy, SmallTargetSelectsOneOrNoPrefixWithoutFailure) {
     loom_serve_text_cache_selection_t selection;
     IREE_ASSERT_OK(loom_serve_text_cache_select(
         &options, 0, CacheStorage::Evaluate, &storage, &selection));
-    const uint64_t expected = target < 500 ? 0 : target / 100 - 4;
+    const uint64_t expected = target < 600 ? 0 : 1;
     EXPECT_EQ(selection.prefix_capacity, expected);
     EXPECT_EQ(selection.session_capacity, 0u);
     EXPECT_LE(selection.additional_bytes, target);
-    EXPECT_EQ(storage.evaluations.back(), expected);
+    EXPECT_EQ(storage.evaluations.back(),
+              expected ? expected + 1 : expected);
   }
 }
 
@@ -111,7 +112,7 @@ TEST(TextCachePolicy, NonlinearSourceBucketsAreEvaluatedExactly) {
   IREE_ASSERT_OK(loom_serve_text_cache_select(
       &options, 0, CacheStorage::Evaluate, &storage, &selection));
   EXPECT_EQ(selection.prefix_capacity, 2u);
-  EXPECT_EQ(selection.session_capacity, 5u);
+  EXPECT_EQ(selection.session_capacity, 4u);
   EXPECT_EQ(selection.checkpoint_capacity, 8u);
   EXPECT_EQ(selection.additional_bytes, 800u);
   EXPECT_EQ(storage.evaluations.back(), 8u);
@@ -133,7 +134,7 @@ TEST(TextCachePolicy, AutomaticDirectoryIsBoundedByBytesNotPhysicalPages) {
 
 TEST(TextCachePolicy, SourceFailureIsNotAReasonToSilentlyDisableCaching) {
   CacheStorage storage;
-  storage.rejected = 2;
+  storage.rejected = 3;
   const loom_serve_text_cache_options_t options = {
       1000, LOOM_SERVE_TEXT_CACHE_AUTOMATIC, LOOM_SERVE_TEXT_CACHE_AUTOMATIC};
   loom_serve_text_cache_selection_t selection;
@@ -141,7 +142,7 @@ TEST(TextCachePolicy, SourceFailureIsNotAReasonToSilentlyDisableCaching) {
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_text_cache_select(&options, 0, CacheStorage::Evaluate,
                                    &storage, &selection));
-  EXPECT_EQ(storage.evaluations, std::vector<iree_host_size_t>({0, 2}));
+  EXPECT_EQ(storage.evaluations, std::vector<iree_host_size_t>({0, 3}));
 }
 
 }  // namespace

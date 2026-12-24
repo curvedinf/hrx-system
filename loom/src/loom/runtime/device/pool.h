@@ -73,6 +73,10 @@ typedef struct loom_runtime_pool_options_t {
   iree_hal_asan_pool_options_t asan;
   // Required backing domain for both ordinary and elastic physical sources.
   loom_runtime_pool_placement_t placement;
+  // Requires uncached host-coherent backing with system-scope 32-bit atomic
+  // program support on every member execution family. Shared collectives use
+  // this contract for peer-visible control words and payload exchange.
+  bool coherent_system_atomics;
 } loom_runtime_pool_options_t;
 
 // Checks backing policies that can be resolved before opening the device.

@@ -1,0 +1,97 @@
+config.def @allreduce.rank = 0 : index
+
+config.def @allreduce.world = 1 : index
+
+config.def @allreduce.elements = 64 : index
+
+config.def @allreduce.arena_elements = 262144 : index
+
+// Peer-visible cross-device all-reduce over a shared arena. Control words are
+// 256 bytes at offset zero; two alternating data slots follow. All threads
+// publish their rank slice, lane zero advances the generation barrier, and
+// every rank sums peer slices in rank order.
+kernel.def @allreduce_kernel() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%input: buffer, %output: buffer, %arena: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c63 = index.constant 63 : index
+  %c64 = index.constant 64 : index
+  %origin = index.constant 0 : offset
+  %control_words = index.constant 64 : index
+  %arrive_slot = index.constant 0 : index
+  %generation_slot = index.constant 16 : index
+  %elements = config.get @allreduce.elements : index
+  %arena_elements = config.get @allreduce.arena_elements : index
+  %rank = config.get @allreduce.rank : index
+  %world = config.get @allreduce.world : index
+  %lane = kernel.workitem.id<x> : index
+  %control = buffer.view %arena[%origin] : buffer -> view<64xi32>
+  %data = buffer.view %arena[%origin] : buffer -> view<[%arena_elements]xf32>
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %generation32 = view.atomic.load %control[%generation_slot] {ordering = acquire, scope = system} : view<64xi32> -> i32
+  %two_i32 = scalar.constant 2 : i32
+  %slot_i32 = scalar.remui %generation32, %two_i32 : i32
+  %slot_index = index.cast %slot_i32 : i32 to index
+  %slot_elements = index.mul %world, %elements : index
+  %slot_offset = index.mul %slot_index, %slot_elements : index
+  %slot_base = index.add %control_words, %slot_offset : index
+  %rank_offset = index.mul %rank, %elements : index
+  %write_base = index.add %slot_base, %rank_offset : index
+  scf.for %i = [%lane to %elements step %c64] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %position = index.add %write_base, %i : index
+    %bounded_position = index.assume %position [ge(%position, 0), lt(%position, %arena_elements)] : index
+    view.store %value, %data[%bounded_position] : f32, view<[%arena_elements]xf32>
+  }
+  buffer.fence scope(system) ordering(release)
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %one_i32 = scalar.constant 1 : i32
+  %world_i32 = index.cast %world : index to i32
+  %last_rank = scalar.subi %world_i32, %one_i32 : i32
+  %is_leader = index.cmp eq, %lane, %c0 : index
+  %gate = scf.if %is_leader -> (i32) {
+    %old = view.atomic.rmw<addi> %one_i32, %control[%arrive_slot] {ordering = acq_rel, scope = system} : i32, view<64xi32> -> i32
+    %remainder = scalar.remui %old, %world_i32 : i32
+    %is_last = scalar.cmpi eq, %remainder, %last_rank : i32
+    scf.if %is_last {
+      %next = scalar.addi %generation32, %one_i32 : i32
+      %published = view.atomic.rmw<xchgi> %next, %control[%generation_slot] {ordering = acq_rel, scope = system} : i32, view<64xi32> -> i32
+    }
+    %ready = scf.while(%current = %generation32 : i32) -> (i32) {
+      %waiting = scalar.cmpi sle, %current, %generation32 : i32
+      scf.condition %waiting, %current : i1, i32
+    } do(%current: i32) {
+      %observed = view.atomic.load %control[%generation_slot] {ordering = acquire, scope = system} : view<64xi32> -> i32
+      scf.yield %observed : i32
+    }
+    scf.yield %ready : i32
+  } else {
+    scf.yield %generation32 : i32
+  }
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  buffer.fence scope(system) ordering(acquire)
+  %zero_f32 = scalar.constant 0.0 : f32
+  scf.for %i = [%lane to %elements step %c64] {
+    %sum = scf.for %r = [%c0 to %world step %c1](%acc = %zero_f32 : f32) -> (f32) {
+      %rbase = index.mul %r, %elements : index
+      %position = index.add %slot_base, %rbase : index
+      %read_at = index.add %position, %i : index
+      %bounded_read = index.assume %read_at [ge(%read_at, 0), lt(%read_at, %arena_elements)] : index
+      %value = view.load %data[%bounded_read] : view<[%arena_elements]xf32> -> f32
+      %next = scalar.addf %acc, %value : f32
+      scf.yield %next : f32
+    }
+    view.store %sum, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+command.def public @allreduce() launch(%input: buffer, %output: buffer, %arena: buffer) {
+  kernel.launch @allreduce_kernel(%input, %output, %arena) : (buffer, buffer, buffer)
+  command.return
+}

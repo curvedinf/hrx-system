@@ -38,6 +38,15 @@ class PrefixCacheTest : public SourceTextServiceTest {
     ASSERT_TRUE(admitted);
   }
 
+  loom_serve_text_prefix_entry_t* Occupied() {
+    for (iree_host_size_t i = 0; i < cache_.capacity + 1; ++i) {
+      if (cache_.entries[i].state) {
+        return &cache_.entries[i];
+      }
+    }
+    return nullptr;
+  }
+
   template <size_t N>
   void Append(loom_serve_text_row_t* row, const std::array<int32_t, N>& tokens,
               iree_host_size_t offset, iree_host_size_t count) {
@@ -93,26 +102,35 @@ TEST_F(PrefixCacheTest,
   Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
   ASSERT_TRUE(submitted);
   ASSERT_EQ(cache_.count, 1u);
-  EXPECT_EQ(cache_.entries[0].count, 5u);
-  const uint64_t first_incarnation = cache_.entries[0].incarnation;
+  loom_serve_text_prefix_entry_t* first = Occupied();
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->count, 5u);
+  const uint64_t first_incarnation = first->incarnation;
 
   Append(row, tokens, 5, 3);
   Submit(row, tokens, 8, 4, 10, &request, nullptr, &submitted, &evicted);
   EXPECT_FALSE(submitted);
-  EXPECT_EQ(cache_.entries[0].count, 5u);
+  EXPECT_EQ(Occupied(), first);
+  EXPECT_EQ(first->count, 5u);
 
+  // The spare exchange slot accepts the late pin before the old frontier is
+  // released, so the cache keeps one live record throughout the replacement.
   Append(row, tokens, 8, 4);
   Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
   ASSERT_TRUE(submitted);
   EXPECT_TRUE(evicted);
-  EXPECT_EQ(cache_.entries[0].count, 12u);
-  EXPECT_NE(cache_.entries[0].incarnation, first_incarnation);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_EQ(first->state, nullptr);
+  loom_serve_text_prefix_entry_t* late = Occupied();
+  ASSERT_NE(late, nullptr);
+  EXPECT_EQ(late->count, 12u);
+  EXPECT_NE(late->incarnation, first_incarnation);
 
   auto divergent = tokens;
   divergent[12] = 2;
   loom_serve_text_prefix_entry_t* selected = loom_serve_text_prefix_cache_find(
       &cache_, &chat_, divergent.size(), divergent.data());
-  ASSERT_EQ(selected, &cache_.entries[0]);
+  ASSERT_EQ(selected, late);
   EXPECT_EQ(selected->count, 12u);
 
   // Restore the selected endpoint and branch from it, proving the late record
@@ -131,36 +149,145 @@ TEST_F(PrefixCacheTest,
   EXPECT_EQ(loom_serve_text_row_token(branch), oracle.Predict());
 }
 
-TEST_F(PrefixCacheTest, SharedOrProtectedRequestFrontierCannotAdvance) {
-  const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2};
-  for (bool shared : std::array{false, true}) {
-    SCOPED_TRACE(shared ? "shared" : "protected");
+TEST_F(PrefixCacheTest,
+       SharedOrTouchedRequestFrontierAdvancesAndReplacesOldEndpoint) {
+  const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2,
+                                          0, 1, 2, 0, 1, 2};
+  for (bool touched : std::array{false, true}) {
+    SCOPED_TRACE(touched ? "touched" : "untouched");
     InitializeCache(1);
     loom_serve_text_row_t* row = nullptr;
-    ASSERT_NO_FATAL_FAILURE(PrepareRow(shared ? 1 : 0, &row));
+    ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
     loom_serve_text_prefix_request_t request;
     loom_serve_text_prefix_request_initialize(nullptr, &request);
     bool submitted = false, evicted = false;
     Append(row, tokens, 0, 5);
     Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
     ASSERT_TRUE(submitted);
-    loom_serve_text_prefix_entry_t* entry = &cache_.entries[0];
+    loom_serve_text_prefix_entry_t* entry = Occupied();
+    ASSERT_NE(entry, nullptr);
     const uint64_t incarnation = entry->incarnation;
-    if (shared) {
+    if (touched) {
       loom_serve_text_prefix_cache_touch(&cache_, entry);
     }
     Append(row, tokens, 5, 7);
-    Submit(row, tokens, 12, 4, 10, &request, shared ? nullptr : entry,
-           &submitted, &evicted);
-    EXPECT_FALSE(submitted);
-    EXPECT_FALSE(evicted);
-    EXPECT_EQ(entry->count, 5u);
-    EXPECT_EQ(entry->incarnation, incarnation);
+    Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
+    EXPECT_TRUE(submitted);
+    EXPECT_TRUE(evicted);
+    EXPECT_EQ(cache_.count, 1u);
+    EXPECT_EQ(entry->state, nullptr);
+    loom_serve_text_prefix_entry_t* advanced = Occupied();
+    ASSERT_NE(advanced, nullptr);
+    EXPECT_EQ(advanced->count, 12u);
+    EXPECT_NE(advanced->incarnation, incarnation);
 
     loom_serve_text_prefix_cache_reset(&cache_, IREE_STATUS_OK);
     loom_serve_text_prefix_cache_deinitialize(&cache_);
     IREE_ASSERT_OK(loom_serve_text_row_reset(row));
   }
+}
+
+TEST_F(PrefixCacheTest, ProtectedRequestFrontierDoesNotAdvance) {
+  const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2,
+                                          0, 1, 2, 0, 1, 2};
+  InitializeCache(1);
+  loom_serve_text_row_t* row = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
+  loom_serve_text_prefix_request_t request;
+  loom_serve_text_prefix_request_initialize(nullptr, &request);
+  bool submitted = false, evicted = false;
+  Append(row, tokens, 0, 5);
+  Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
+  ASSERT_TRUE(submitted);
+  loom_serve_text_prefix_entry_t* entry = Occupied();
+  ASSERT_NE(entry, nullptr);
+  const uint64_t incarnation = entry->incarnation;
+  Append(row, tokens, 5, 7);
+  Submit(row, tokens, 12, 4, 10, &request, entry, &submitted, &evicted);
+  EXPECT_FALSE(submitted);
+  EXPECT_FALSE(evicted);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_NE(entry->state, nullptr);
+  EXPECT_EQ(entry->count, 5u);
+  EXPECT_EQ(entry->incarnation, incarnation);
+}
+
+TEST_F(PrefixCacheTest, PendingEntryIsPreservedUntilPinCanReplaceIt) {
+  const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2,
+                                          0, 1, 2, 0, 1, 2};
+  InitializeCache(1);
+  loom_serve_text_row_t* row = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
+  loom_serve_text_prefix_request_t request;
+  loom_serve_text_prefix_request_initialize(nullptr, &request);
+  bool submitted = false, evicted = false;
+  Append(row, tokens, 0, 5);
+  Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
+  ASSERT_TRUE(submitted);
+  loom_serve_text_prefix_entry_t* entry = Occupied();
+  ASSERT_NE(entry, nullptr);
+  entry->pending = 1;
+  Append(row, tokens, 5, 7);
+  Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
+  EXPECT_FALSE(submitted);
+  EXPECT_FALSE(evicted);
+  EXPECT_EQ(Occupied(), entry);
+  EXPECT_EQ(entry->count, 5u);
+  entry->pending = 0;
+  Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
+  EXPECT_TRUE(submitted);
+  EXPECT_TRUE(evicted);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_EQ(entry->state, nullptr);
+  loom_serve_text_prefix_entry_t* advanced = Occupied();
+  ASSERT_NE(advanced, nullptr);
+  EXPECT_EQ(advanced->count, 12u);
+}
+
+TEST_F(PrefixCacheTest, FailedPinPreservesExistingFrontierAndEviction) {
+  const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2,
+                                          0, 1, 2, 0, 1, 2};
+  InitializeCache(1);
+  loom_serve_text_row_t* row = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(0, &row));
+  loom_serve_text_prefix_request_t request;
+  loom_serve_text_prefix_request_initialize(nullptr, &request);
+  bool submitted = false, evicted = false;
+  Append(row, tokens, 0, 5);
+  Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
+  ASSERT_TRUE(submitted);
+  loom_serve_text_prefix_entry_t* entry = Occupied();
+  ASSERT_NE(entry, nullptr);
+  const uint64_t incarnation = entry->incarnation;
+
+  // Occupy the remaining native endpoint so the next capture cannot pin.
+  loom_serve_text_row_t* held = nullptr;
+  ASSERT_NO_FATAL_FAILURE(PrepareRow(1, &held));
+  Append(held, tokens, 0, 5);
+  loom_serve_text_checkpoint_t* checkpoint = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_row_try_pin(held, &checkpoint));
+  ASSERT_NE(checkpoint, nullptr);
+
+  Append(row, tokens, 5, 7);
+  Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
+  EXPECT_FALSE(submitted);
+  EXPECT_FALSE(evicted);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_NE(entry->state, nullptr);
+  EXPECT_EQ(entry->count, 5u);
+  EXPECT_EQ(entry->incarnation, incarnation);
+
+  // Releasing the unrelated endpoint lets the same capture succeed without
+  // having lost the previous frontier during the denied attempt.
+  loom_serve_text_checkpoint_release(checkpoint);
+  Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
+  EXPECT_TRUE(submitted);
+  EXPECT_TRUE(evicted);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_EQ(entry->state, nullptr);
+  loom_serve_text_prefix_entry_t* advanced = Occupied();
+  ASSERT_NE(advanced, nullptr);
+  EXPECT_EQ(advanced->count, 12u);
 }
 
 TEST_F(PrefixCacheTest, EvictedRequestFrontierWaitsForLateThreshold) {
@@ -175,7 +302,7 @@ TEST_F(PrefixCacheTest, EvictedRequestFrontierWaitsForLateThreshold) {
   Submit(row, tokens, 5, 4, 10, &request, nullptr, &submitted, &evicted);
   ASSERT_TRUE(submitted);
 
-  loom_serve_text_prefix_cache_release(&cache_, &cache_.entries[0]);
+  loom_serve_text_prefix_cache_release(&cache_, Occupied());
   Append(row, tokens, 5, 3);
   Submit(row, tokens, 8, 4, 10, &request, nullptr, &submitted, &evicted);
   EXPECT_FALSE(submitted);
@@ -184,11 +311,13 @@ TEST_F(PrefixCacheTest, EvictedRequestFrontierWaitsForLateThreshold) {
   Append(row, tokens, 8, 4);
   Submit(row, tokens, 12, 4, 10, &request, nullptr, &submitted, &evicted);
   EXPECT_TRUE(submitted);
-  EXPECT_EQ(cache_.entries[0].count, 12u);
+  loom_serve_text_prefix_entry_t* late = Occupied();
+  ASSERT_NE(late, nullptr);
+  EXPECT_EQ(late->count, 12u);
 }
 
 TEST_F(PrefixCacheTest,
-       ReincarnatedSlotDoesNotImpersonateRestoredRequestFrontier) {
+       ReincarnatedSlotStillServesContentMatchedAdvance) {
   InitializeCache(1);
   const std::array<int32_t, 12> tokens = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2};
   loom_serve_text_row_t* producer = nullptr;
@@ -200,7 +329,8 @@ TEST_F(PrefixCacheTest,
   Submit(producer, tokens, 5, 4, 10, &producer_request, nullptr, &submitted,
          &evicted);
   ASSERT_TRUE(submitted);
-  loom_serve_text_prefix_entry_t* entry = &cache_.entries[0];
+  loom_serve_text_prefix_entry_t* entry = Occupied();
+  ASSERT_NE(entry, nullptr);
 
   // Admission touches the selected endpoint before the active request records
   // its unowned restored provenance.
@@ -224,16 +354,26 @@ TEST_F(PrefixCacheTest,
   Submit(replacement, tokens, 5, 4, 10, &replacement_request, nullptr,
          &submitted, &evicted);
   ASSERT_TRUE(submitted);
+  ASSERT_EQ(entry, Occupied());
   ASSERT_NE(entry->incarnation, restored_incarnation);
   const uint64_t replacement_incarnation = entry->incarnation;
+  EXPECT_FALSE(
+      loom_serve_text_prefix_reference_unchanged(&restored_request.restored));
 
+  // Content matching remains valid even though the slot was reincarnated; the
+  // restored request no longer owns special provenance and the advanced
+  // frontier replaces the content-matched ancestor without freezing capture.
   Append(restored, tokens, 5, 7);
   Submit(restored, tokens, 12, 9, 10, &restored_request, nullptr, &submitted,
          &evicted);
-  EXPECT_FALSE(submitted);
-  EXPECT_FALSE(evicted);
-  EXPECT_EQ(entry->count, 5u);
-  EXPECT_EQ(entry->incarnation, replacement_incarnation);
+  EXPECT_TRUE(submitted);
+  EXPECT_TRUE(evicted);
+  EXPECT_EQ(cache_.count, 1u);
+  EXPECT_EQ(entry->state, nullptr);
+  loom_serve_text_prefix_entry_t* advanced = Occupied();
+  ASSERT_NE(advanced, nullptr);
+  EXPECT_EQ(advanced->count, 12u);
+  EXPECT_NE(advanced->incarnation, replacement_incarnation);
 }
 
 }  // namespace

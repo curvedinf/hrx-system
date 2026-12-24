@@ -123,8 +123,7 @@ iree_status_t loom_serve_text_storage_initialize(
   out_storage->recurrent.stride = slot_stride;
   out_storage->recurrent.length = slot_length;
   out_storage->recurrent.capacity = (uint32_t)slot_count;
-  uint64_t private_begin = slot_origin;
-  uint64_t private_end =
+  const uint64_t slot_end =
       slot_origin + (slot_count - 1) * slot_stride + slot_length;
   // Row-private views must not alias any independently reusable state slot.
   for (iree_host_size_t i = 0; i < row_count * 4; ++i) {
@@ -148,10 +147,6 @@ iree_status_t loom_serve_text_storage_initialize(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "source private view %zu aliases recurrent state",
                               i);
-    }
-    if (length) {
-      private_begin = iree_min(private_begin, origin);
-      private_end = iree_max(private_end, origin + length);
     }
   }
   // The native owner interprets page maps, not the model's preceding origin
@@ -224,9 +219,24 @@ iree_status_t loom_serve_text_storage_initialize(
     // clear extent is independent of that placement: demand-backed private
     // views are initialized when acquired, not when reserving the arena.
     const uint64_t end = origin + (count - 1) * stride + block_bytes * blocks;
-    if (allocation == 1 && origin < private_end && private_begin < end) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "cache region %zu overlaps private storage", i);
+    if (allocation == 1) {
+      if (origin < slot_end && slot_origin < end) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "cache region %zu overlaps recurrent state",
+                                i);
+      }
+      for (iree_host_size_t v = 0; v < row_count * 4; ++v) {
+        const uint8_t* view =
+            out_storage->bytes[LOOM_SERVE_TEXT_STORAGE_VIEWS].data + v * 16;
+        const uint64_t view_origin = iree_unaligned_load_le_u64(view);
+        const uint64_t view_length = iree_unaligned_load_le_u64(view + 8);
+        if (view_length && origin < view_origin + view_length &&
+            view_origin < end) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "cache region %zu overlaps private view %zu", i, v);
+        }
+      }
     }
     out_storage->allocations[allocation].cache = true;
     if (allocation == 6 && carry_stride) {

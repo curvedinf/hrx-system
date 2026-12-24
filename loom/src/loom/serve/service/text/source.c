@@ -495,7 +495,8 @@ iree_status_t loom_serve_text_source_initialize(
           ? 0
           : options->cache.prefix_capacity;
   const iree_host_size_t baseline_checkpoints =
-      options->checkpoint_capacity + fixed_prefixes +
+      options->checkpoint_capacity +
+      (fixed_prefixes ? fixed_prefixes + 1 : 0) +
       (fixed_sessions ? fixed_sessions + 1 : 0);
   iree_status_t status = iree_ok_status();
   if (options->cache_limit_bytes && !sizing.pool_capacity) {

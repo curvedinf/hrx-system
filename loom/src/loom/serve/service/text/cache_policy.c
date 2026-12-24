@@ -14,7 +14,8 @@ uint64_t loom_serve_text_cache_default_target(uint64_t cache_limit) {
 static iree_host_size_t loom_serve_text_cache_endpoints(
     iree_host_size_t explicit_capacity, iree_host_size_t session_capacity,
     iree_host_size_t prefix_capacity) {
-  return explicit_capacity + prefix_capacity +
+  return explicit_capacity +
+         (prefix_capacity ? prefix_capacity + 1 : 0) +
          (session_capacity ? session_capacity + 1 : 0);
 }
 
@@ -43,11 +44,14 @@ iree_status_t loom_serve_text_cache_select(
 
   iree_status_t status = iree_ok_status();
   if (automatic_prefixes) {
+    const iree_host_size_t base = loom_serve_text_cache_endpoints(
+        explicit_capacity, out_selection->session_capacity, 0);
     const iree_host_size_t maximum =
-        iree_min(2, INT32_MAX - out_selection->checkpoint_capacity);
+        INT32_MAX > base ? iree_min(2, (INT32_MAX - base) - 1) : 0;
     for (iree_host_size_t count = maximum; count && iree_status_is_ok(status);
          --count) {
-      evaluated_capacity = out_selection->checkpoint_capacity + count;
+      evaluated_capacity = loom_serve_text_cache_endpoints(
+          explicit_capacity, out_selection->session_capacity, count);
       loom_serve_text_cache_cost_t cost = {0};
       status = evaluate(user_data, evaluated_capacity, &cost);
       const uint64_t additional =
@@ -68,8 +72,8 @@ iree_status_t loom_serve_text_cache_select(
     iree_host_size_t lower = 0, upper = maximum, candidate = 1;
     bool refining = false;
     while (lower < upper && iree_status_is_ok(status)) {
-      evaluated_capacity =
-          explicit_capacity + out_selection->prefix_capacity + candidate + 1;
+      evaluated_capacity = loom_serve_text_cache_endpoints(
+          explicit_capacity, candidate, out_selection->prefix_capacity);
       loom_serve_text_cache_cost_t cost = {0};
       status = evaluate(user_data, evaluated_capacity, &cost);
       if (iree_status_is_ok(status)) {

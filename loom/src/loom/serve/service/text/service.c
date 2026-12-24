@@ -712,7 +712,8 @@ static iree_status_t loom_serve_text_capture_prefix(
     // Even with all input IDs present, a completed row can carry decode state
     // that differs numerically from prefill of the same IDs.
     if (!service->epoch.prefill[i] ||
-        session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
+        (session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+         session->request.phase != LOOM_SERVE_TEXT_REQUEST_DECODE) ||
         (session->request.retained_count &&
          !session->request.prefix.restored.entry) ||
         count < service->pool.geometry.block_size ||
@@ -800,10 +801,12 @@ static iree_status_t loom_serve_text_service_initialize(
   IREE_RETURN_IF_ERROR(loom_serve_text_input_count_initialize(
       service->pending.capacity, service->host_allocator,
       &service->input_counts));
+  const iree_host_size_t cache_endpoints =
+      (service->cache.capacity ? service->cache.capacity + 1 : 0) +
+      (service->prefixes.capacity ? service->prefixes.capacity + 1 : 0);
   IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_registry_initialize(
       loom_serve_text_model_checkpoint_capacity(service->model) -
-          (service->cache.capacity ? service->cache.capacity + 1 : 0) -
-          service->prefixes.capacity,
+          cache_endpoints,
       service->host_allocator, &service->checkpoints));
   IREE_RETURN_IF_ERROR(loom_serve_text_session_cache_initialize(
       service->cache.capacity, service->host_allocator, &service->cache));
@@ -976,8 +979,11 @@ iree_status_t loom_serve_text_service_allocate(
   }
   const iree_host_size_t session_endpoints =
       options->session_cache_capacity ? options->session_cache_capacity + 1 : 0;
-  if (options->prefix_cache_capacity >
-      loom_serve_text_model_checkpoint_capacity(model) - session_endpoints) {
+  const iree_host_size_t prefix_endpoints =
+      options->prefix_cache_capacity ? options->prefix_cache_capacity + 1 : 0;
+  if (session_endpoints > loom_serve_text_model_checkpoint_capacity(model) ||
+      prefix_endpoints >
+          loom_serve_text_model_checkpoint_capacity(model) - session_endpoints) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "prefix cache exceeds remaining native endpoints");
   }

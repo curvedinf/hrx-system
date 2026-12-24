@@ -15,8 +15,10 @@ extern "C" {
 #endif
 
 // An exact consumed-token and complete ordered-media frontier, independent of
-// canonical chat histories. The service owner protects a selected record
-// through reservation readiness.
+// canonical chat histories. Records live in capacity+1 host slots: the extra
+// exchange slot lets a capture pin its native checkpoint before any old record
+// is released, so a denied pin cannot evict cached state. The service owner
+// protects a selected record through reservation readiness.
 typedef struct loom_serve_text_prefix_entry_t {
   // Owned immutable endpoint; NULL denotes an available record.
   loom_serve_text_checkpoint_t* state;
@@ -110,15 +112,17 @@ bool loom_serve_text_prefix_reference_unchanged(
 // reaches extension_start, unless that ancestor already reaches it. Both
 // thresholds are independent of the physical epoch that happened to retire.
 //
-// A full table may advance the exact unchanged frontier created or restored by
-// this request; a restored descendant also requires an earlier matching
-// checkpoint to remain. A sole restored root is preserved while its late
-// branch may replace the oldest unrelated endpoint. Protected, subsequently
-// shared, evicted, and reincarnated entries are never replaced based on token
-// count alone. The whole-request media key prevents a partial frontier from
-// aliasing differently placed media. The row has completed accepted work; its
-// active completion reservation survives capture. Capacity denial is ordinary:
-// a zero frontier means no submitted pin. Any frontier must retire before
+// A full table advances a content-matched frontier without freezing on touch,
+// sharing, slot reuse, or full capacity. A request's own created frontier and
+// a restored descendant with a shallower matching checkpoint are preferred
+// victims; otherwise an unrelated least-recently-used record is displaced
+// before a sole matching ancestor. Protected and pending records are never
+// evicted. The new checkpoint is pinned into the spare exchange slot before
+// any victim is released, so denial or failure leaves the cache untouched.
+// The whole-request media key prevents a partial frontier from aliasing
+// differently placed media. The row has completed accepted work; its active
+// completion reservation survives capture. Capacity denial is ordinary: a
+// zero frontier means no submitted pin. Any frontier must retire before
 // lookup, eviction or further model mutation. Failure leaves accepted native
 // ownership with the outer model.
 iree_status_t loom_serve_text_prefix_cache_submit(

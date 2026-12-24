@@ -183,6 +183,12 @@ TEST_F(SourceTextServiceTest, RawCompletionsRejectStatefulHeaders) {
 
 class PrefixCompletionServiceTest : public SourceTextServiceTest {
  protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.checkpoint_capacity = 3;
+    return options;
+  }
+
   loom_serve_text_service_options_t ServiceOptions() const override {
     auto options = SourceTextServiceTest::ServiceOptions();
     options.prefix_cache_capacity = 2;

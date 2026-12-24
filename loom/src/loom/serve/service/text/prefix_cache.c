@@ -10,22 +10,36 @@
 
 #include "loom/serve/service/text/retention.h"
 
+// Records are lookup metadata only. Native checkpoints retain their logical
+// state independently, and a spare exchange slot lets a new capture pin its
+// checkpoint before any older entry is released. Matching is content-keyed by
+// exact consumed tokens and ordered media identity, with recency updated on
+// successful admission and capture.
+static iree_host_size_t loom_serve_text_prefix_cache_slots(
+    const loom_serve_text_prefix_cache_t* cache) {
+  return cache->capacity ? cache->capacity + 1 : 0;
+}
+
 iree_status_t loom_serve_text_prefix_cache_initialize(
     iree_host_size_t capacity, iree_allocator_t host_allocator,
     loom_serve_text_prefix_cache_t* out_cache) {
   *out_cache = (loom_serve_text_prefix_cache_t){
       .host_allocator = host_allocator, .capacity = capacity};
-  if (!capacity) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(out_cache);
+  if (!slots) {
     return iree_ok_status();
   }
-  return iree_allocator_malloc_array(host_allocator, capacity,
+  return iree_allocator_malloc_array(host_allocator, slots,
                                      sizeof(*out_cache->entries),
                                      (void**)&out_cache->entries);
 }
 
 void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
                                         iree_status_code_t terminal_code) {
-  for (iree_host_size_t i = 0; cache->entries && i < cache->capacity; ++i) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(cache);
+  for (iree_host_size_t i = 0; cache->entries && i < slots; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
     if (terminal_code == IREE_STATUS_OK) {
       loom_serve_text_checkpoint_release(entry->state);
@@ -47,7 +61,9 @@ loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     iree_host_size_t count, const int32_t* tokens) {
   loom_serve_text_prefix_entry_t* selected = NULL;
-  for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(cache);
+  for (iree_host_size_t i = 0; i < slots; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
     if (entry->state && entry->count < count &&
         (!selected || entry->count > selected->count) &&
@@ -123,7 +139,9 @@ static bool loom_serve_text_prefix_cache_eligible(
 void loom_serve_text_prefix_cache_select_reclaimable(
     const loom_serve_text_prefix_cache_t* cache,
     const loom_serve_text_prefix_entry_t* protected_entry) {
-  for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(cache);
+  for (iree_host_size_t i = 0; i < slots; ++i) {
     const loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
     if (loom_serve_text_prefix_cache_eligible(entry, protected_entry)) {
       loom_serve_text_retention_add_checkpoint(entry->state);
@@ -136,7 +154,9 @@ static loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_oldest(
     const loom_serve_text_prefix_entry_t* protected_entry,
     const loom_serve_text_prefix_entry_t* preserved_entry) {
   loom_serve_text_prefix_entry_t* oldest = NULL;
-  for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(cache);
+  for (iree_host_size_t i = 0; i < slots; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
     if (entry != preserved_entry &&
         loom_serve_text_prefix_cache_eligible(entry, protected_entry) &&
@@ -159,6 +179,68 @@ bool loom_serve_text_prefix_cache_evict(
   return true;
 }
 
+static loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_unused(
+    loom_serve_text_prefix_cache_t* cache) {
+  const iree_host_size_t slots =
+      loom_serve_text_prefix_cache_slots(cache);
+  for (iree_host_size_t i = 0; i < slots; ++i) {
+    if (!cache->entries[i].state) {
+      return &cache->entries[i];
+    }
+  }
+  return NULL;
+}
+
+// Chooses one existing entry to make room for a captured frontier. A request
+// that created its own early frontier may advance it, and a restored descendant
+// advances its deepest ancestor while a shallower checkpoint remains. When no
+// such provenance exists, an unrelated least-recently-used entry is displaced
+// before a sole matching ancestor; content-matched shared or reincarnated
+// entries still advance rather than freezing the table. Protected and pending
+// records are never eligible.
+static loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_victim(
+    loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
+    const int32_t* tokens, loom_serve_text_prefix_entry_t* ancestor,
+    const loom_serve_text_prefix_request_t* request,
+    const loom_serve_text_prefix_entry_t* protected_entry) {
+  const bool created =
+      ancestor && loom_serve_text_prefix_reference_matches(&request->created,
+                                                           ancestor);
+  const bool restored =
+      ancestor && loom_serve_text_prefix_reference_matches(&request->restored,
+                                                           ancestor);
+  const loom_serve_text_prefix_entry_t* predecessor =
+      ancestor ? loom_serve_text_prefix_cache_find(cache, chat,
+                                                    ancestor->count, tokens)
+               : NULL;
+  if (created && loom_serve_text_prefix_cache_eligible(ancestor,
+                                                       protected_entry)) {
+    return ancestor;
+  }
+  if (restored && predecessor &&
+      loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
+    return ancestor;
+  }
+  // Preserve the longest shared ancestor while replacing an unrelated leaf.
+  loom_serve_text_prefix_entry_t* other = NULL;
+  if (ancestor) {
+    other = loom_serve_text_prefix_cache_oldest(cache, protected_entry,
+                                                ancestor);
+  } else {
+    other = loom_serve_text_prefix_cache_oldest(cache, protected_entry, NULL);
+  }
+  if (other) {
+    return other;
+  }
+  // A sole restored/shared ancestor can still advance; denying capture would
+  // freeze the frontier forever. Protected and pending entries remain intact.
+  if (ancestor && loom_serve_text_prefix_cache_eligible(ancestor,
+                                                        protected_entry)) {
+    return ancestor;
+  }
+  return NULL;
+}
+
 iree_status_t loom_serve_text_prefix_cache_submit(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     loom_serve_text_row_t* row, iree_host_size_t count, const int32_t* tokens,
@@ -168,7 +250,7 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
-  if (count < capture_start) {
+  if (!cache->capacity || count < capture_start) {
     return iree_ok_status();
   }
   // A successfully captured frontier keeps the request on the semantic late
@@ -180,53 +262,26 @@ iree_status_t loom_serve_text_prefix_cache_submit(
   // Include equality when checking ancestors; admission itself is strict.
   loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  // A restored descendant advances only while a shallower checkpoint remains.
-  const loom_serve_text_prefix_entry_t* predecessor = NULL;
-  if (ancestor && cache->count == cache->capacity) {
-    predecessor =
-        loom_serve_text_prefix_cache_find(cache, chat, ancestor->count, tokens);
+  if (ancestor && ancestor->count == count) {
+    loom_serve_text_prefix_cache_touch(cache, ancestor);
+    return iree_ok_status();
   }
   if (ancestor &&
       (count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
-  loom_serve_text_prefix_entry_t* entry = NULL;
-  for (iree_host_size_t i = 0; i < cache->capacity && !entry; ++i) {
-    if (!cache->entries[i].state) {
-      entry = &cache->entries[i];
-    }
-  }
-  if (!entry) {
-    const bool created =
-        request->created.entry == ancestor &&
-        loom_serve_text_prefix_reference_unchanged(&request->created);
-    const bool restored = ancestor && loom_serve_text_prefix_reference_matches(
-                                          &request->restored, ancestor);
-    const bool unchanged_restored =
-        restored &&
-        loom_serve_text_prefix_reference_unchanged(&request->restored);
-    if (created || (predecessor && unchanged_restored)) {
-      // Advance only the exact unchanged request-associated frontier. A
-      // restored descendant additionally leaves its predecessor in place.
-      if (!loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
-        return iree_ok_status();
-      }
-      entry = ancestor;
-    } else if (restored && !predecessor) {
-      // Preserve the shared root this request restored and let its late
-      // frontier replace the least recently used independent branch.
-      entry =
-          loom_serve_text_prefix_cache_oldest(cache, protected_entry, ancestor);
-    } else if (!ancestor) {
-      entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry, NULL);
-    } else {
-      // Matching tokens do not establish cache-entry ownership. The ancestor
-      // was shared, replaced, or appeared after this request was admitted.
-      return iree_ok_status();
-    }
-  }
+  loom_serve_text_prefix_entry_t* entry =
+      loom_serve_text_prefix_cache_unused(cache);
   if (!entry) {
     return iree_ok_status();
+  }
+  loom_serve_text_prefix_entry_t* victim = NULL;
+  if (cache->count == cache->capacity) {
+    victim = loom_serve_text_prefix_cache_victim(
+        cache, chat, tokens, ancestor, request, protected_entry);
+    if (!victim) {
+      return iree_ok_status();
+    }
   }
   int32_t* copy = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_clone(
@@ -240,22 +295,24 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     iree_allocator_free(cache->host_allocator, copy);
     return status;
   }
-  if (entry->state) {
-    loom_serve_text_prefix_cache_release(cache, entry);
-    *out_evicted = true;
-  }
+  // Pin the new frontier before releasing any victim so a denied native
+  // checkpoint leaves the existing cache untouched.
   status = loom_serve_text_row_submit_pin(row, &entry->state, out_frontier);
-  if (iree_status_is_ok(status) && entry->state) {
-    entry->incarnation = loom_serve_text_prefix_cache_next_serial(cache);
-    entry->tokens = copy;
-    entry->count = count;
-    entry->media = media;
-    entry->serial = entry->incarnation;
-    ++cache->count;
-    request->created = loom_serve_text_prefix_reference(entry);
-  } else {
+  if (!iree_status_is_ok(status) || !entry->state) {
     iree_allocator_free(cache->host_allocator, copy);
     loom_serve_text_chat_media_identity_deinitialize(&media);
+    return status;
   }
-  return status;
+  entry->incarnation = loom_serve_text_prefix_cache_next_serial(cache);
+  entry->tokens = copy;
+  entry->count = count;
+  entry->media = media;
+  entry->serial = entry->incarnation;
+  ++cache->count;
+  request->created = loom_serve_text_prefix_reference(entry);
+  if (victim) {
+    loom_serve_text_prefix_cache_release(cache, victim);
+    *out_evicted = true;
+  }
+  return iree_ok_status();
 }

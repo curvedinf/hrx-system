@@ -14,6 +14,12 @@ using loom_serve::testing::text::StalledClient;
 
 class PrefixServiceTest : public SourceTextServiceTest {
  protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.checkpoint_capacity = 3;
+    return options;
+  }
+
   loom_serve_text_service_options_t ServiceOptions() const override {
     auto options = SourceTextServiceTest::ServiceOptions();
     options.prefix_cache_capacity = 2;
@@ -295,6 +301,40 @@ TEST_F(PrefixServiceTest, KeepsCompletedAndSharedPrefillStateSeparate) {
   // Replaying from there can publish a shared checkpoint at twelve.
   ExpectResponse(Read(Send(next)), history, 3, 4);
   ExpectResponse(Read(Send(next)), history, 3, 12);
+}
+
+TEST_F(PrefixServiceTest, CapturesFrontierWhenPrefillCompletesIntoDecode) {
+  Start(4);
+  // Four tokens fill the request and its first prefill epoch. The published
+  // frontier must still be captured after the request transitions to decode.
+  const std::string initial = "abxa";
+  ExpectResponse(Read(Send(Request(Message("user", initial), 2))), initial, 2,
+                 0);
+  const std::string extended = "abxab";
+  ExpectResponse(Read(Send(Request(Message("user", extended), 2))), extended, 2,
+                 4);
+}
+
+TEST_F(PrefixServiceTest, GrowingPromptReusesLatestPublishedTail) {
+  Start(4);
+  const std::string initial = "abxabbxaxabbax";
+  ExpectResponse(Read(Send(Request(Message("user", initial), 2),
+                           "X-Loom-Session: grow0\r\n")),
+                 initial, 2, 0);
+  // The 12-token late frontier is reused and advances to the next natural
+  // boundary while the four-token branch point remains cached.
+  const std::string extended = initial + "bbxabbax";
+  ExpectResponse(Read(Send(Request(Message("user", extended), 2),
+                           "X-Loom-Session: grow1\r\n")),
+                 extended, 2, 12);
+  const std::string extended_again = extended + "xx";
+  ExpectResponse(Read(Send(Request(Message("user", extended_again), 2),
+                           "X-Loom-Session: grow2\r\n")),
+                 extended_again, 2, 20);
+  const std::string branch = "abxaxbb";
+  ExpectResponse(Read(Send(Request(Message("user", branch), 2),
+                           "X-Loom-Session: grow3\r\n")),
+                 branch, 2, 4);
 }
 
 TEST_F(PrefixServiceTest, LruEvictionKeepsRecentlyUsedAncestor) {

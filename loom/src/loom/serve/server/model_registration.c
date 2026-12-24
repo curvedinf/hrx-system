@@ -6,6 +6,11 @@
 
 #include "loom/serve/server/model_registration.h"
 
+#include <stdio.h>
+#include <string.h>
+
+#include "iree/base/internal/json.h"
+
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/finite/http.h"
@@ -765,9 +770,86 @@ typedef struct loom_serve_text_registration_t {
   loom_serve_text_service_t* service;
   // Explicit warmup, joined before service/model retirement.
   loom_runtime_activation_t* activation;
+  // Server-injected model options including the shared collective arena base.
+  char* collective_options;
   // Model consumers have relinquished views with an ownership wake installed.
   bool retiring;
 } loom_serve_text_registration_t;
+
+// Injects the group shared collective arena address into source-owned model
+// options that request an arena via loom_collective_bytes. The returned string
+// is owned by the caller when non-NULL.
+static iree_status_t loom_serve_text_collective_options(
+    loom_runtime_device_group_t* group, iree_string_view_t options,
+    iree_allocator_t host_allocator, char** out_owned_options,
+    iree_string_view_t* out_options) {
+  *out_owned_options = NULL;
+  *out_options = options;
+  int64_t collective_bytes = 0;
+  IREE_RETURN_IF_ERROR(iree_json_try_lookup_int64(
+      options, IREE_SV("loom_collective_bytes"), 0, &collective_bytes));
+  if (!collective_bytes) {
+    return iree_ok_status();
+  }
+  if (collective_bytes < 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "loom_collective_bytes must be positive");
+  }
+  iree_string_view_t existing_base = iree_string_view_empty();
+  IREE_RETURN_IF_ERROR(iree_json_try_lookup_object_value(
+      options, IREE_SV("loom_collective_base"), &existing_base));
+  if (existing_base.size) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "loom_collective_base is supplied by the serving host");
+  }
+  const iree_host_size_t device_count =
+      loom_runtime_device_group_count(group);
+  if (!device_count || device_count >= 64) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "collective arena requires a bounded device group");
+  }
+  const uint64_t device_mask = (UINT64_C(1) << device_count) - 1;
+  loom_runtime_shared_arena_t* arena = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_device_group_ensure_shared_arena(
+      group, device_mask, (iree_device_size_t)collective_bytes, &arena));
+  const uint64_t address = loom_runtime_shared_arena_device_address(arena);
+  if (!address) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "shared collective arena has no device address");
+  }
+  // Insert the field before the closing brace of the options object.
+  iree_host_size_t end = options.size;
+  while (end && (options.data[end - 1] == ' ' || options.data[end - 1] == '\n' ||
+                 options.data[end - 1] == '\r' || options.data[end - 1] == '\t')) {
+    --end;
+  }
+  if (!end || options.data[end - 1] != '}') {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "loom_collective options must be a JSON object");
+  }
+  const iree_host_size_t closing = end - 1;
+  char field[96];
+  const int field_length = snprintf(field, sizeof(field),
+                                    ",\"loom_collective_base\":%" PRIu64,
+                                    address);
+  if (field_length <= 0 || (iree_host_size_t)field_length >= sizeof(field)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "collective arena option field is too large");
+  }
+  const iree_host_size_t new_length =
+      options.size + (iree_host_size_t)field_length;
+  char* wrapped = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(host_allocator, new_length, (void**)&wrapped));
+  memcpy(wrapped, options.data, closing);
+  memcpy(wrapped + closing, field, (iree_host_size_t)field_length);
+  memcpy(wrapped + closing + field_length, options.data + closing,
+         options.size - closing);
+  *out_owned_options = wrapped;
+  *out_options = iree_make_string_view(wrapped, new_length);
+  return iree_ok_status();
+}
 
 static iree_status_t loom_serve_text_registration_prepare(
     void* self, loom_serve_registration_prepare_flags_t flags,
@@ -856,6 +938,8 @@ static iree_status_t loom_serve_text_registration_retire(void* self,
 
 static void loom_serve_text_registration_destroy(void* self) {
   loom_serve_text_registration_t* registration = self;
+  iree_allocator_free(registration->host_allocator,
+                      registration->collective_options);
   iree_allocator_free(registration->host_allocator, registration);
 }
 
@@ -1000,6 +1084,15 @@ static iree_status_t loom_serve_text_registration_create(
   registration->configuration = configuration;
   registration->observer = observer;
   registration->stream = stream;
+  registration->collective_options = NULL;
+  iree_string_view_t effective_options = configuration->options;
+  iree_status_t status = loom_serve_text_collective_options(
+      options->device_group, configuration->options, host_allocator,
+      &registration->collective_options, &effective_options);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, registration);
+    return status;
+  }
   const loom_serve_text_options_t model_options = {
       .mode = configuration->kind == LOOM_SERVICE_KIND_SEQUENCE
                   ? LOOM_SERVE_TEXT_MODE_ENCODE
@@ -1024,8 +1117,7 @@ static iree_status_t loom_serve_text_registration_create(
                                     : text->cache_target_bytes,
                 .session_capacity = text->session_cache_capacity,
                 .prefix_capacity = text->prefix_cache_capacity},
-      .options = configuration->options};
-  iree_status_t status = iree_ok_status();
+      .options = effective_options};
   if (text->image.contract || text->image.prepare.size) {
     loom_service_finite_model_options_t image_options = {
         .sources = configuration->sources,
@@ -1058,6 +1150,7 @@ static iree_status_t loom_serve_text_registration_create(
         .destroy = loom_serve_text_registration_destroy};
   } else {
     loom_service_finite_component_free(registration->image);
+    iree_allocator_free(host_allocator, registration->collective_options);
     iree_allocator_free(host_allocator, registration);
   }
   return status;
