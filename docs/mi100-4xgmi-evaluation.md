@@ -420,6 +420,45 @@ the rank slices.
     board (host drift on the 105 W-capped machine), so the matched pair is
     the valid A/B.
 
+### Two-accumulator wave64 macro tiles (2026-12-24)
+
+The first wave64 dense-projection body used 16 one-accumulator waves per
+64x64 tile (1024 threads). The wave32 macro body already used two 16x16
+accumulators per wave; porting that structure to wave64 halves the threads and
+doubles the MFMA work per wave.
+
+- **Implementation** (`hrx-system/.tmp/loom` commit `96a31d7`): the wave64
+  `macro.body` now uses 8 waves/512 threads for a 64x64 tile (4 waves/256
+  threads for macro32), with two 16x16 result fragments per wave and four MFMA
+  per K panel. Staging and launch configurations use the same wave count.
+- **Validation**: `bazel test --local_test_jobs=1 --nocache_test_results
+  //lib/platforms/amdgpu/gfx908/testing:all` passes **4/4** (`projection_bc_test`
+  102, `routing_bc_test` 2, `expert_bc_test` 2, `projection_mma_bc_test` 20).
+  The 4-rank known-answer request returned the identical greedy answer on all
+  ranks.
+- **Served greedy C1 A/B** (frozen corpus
+  `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`;
+  all-reduce package `/tmp/opt_probe_w64ar2/results.json` at 04:19:38 UTC
+  versus two-accumulator macro `/tmp/opt_probe_w64macro2/results.json` at
+  05:03:16 UTC; 256 output tokens, one logical request fanned out to all four
+  ranks). These are **greedy C1 diagnostics, not recipe W1-W5 throughput
+  claims**; recipe-sampling C12 cannot run on this greedy-only `rows=1`
+  service. The runs are separate boots on the 105 W-capped host; the
+  all-reduce package is the immediately preceding committed state.
+  - **W5-shaped cold** (three 3,237–3,241-token prompts): median prompt
+    **8,560.3 -> 7,854.2 ms (-8.2%)**; median per-stream decode
+    **18.373 -> 18.567 tok/s (+1.1%)**; median ms/step **54.427 -> 53.859
+    (-1.0%)**; median fanout wall **22.484 -> 21.634 s (-3.8%)**.
+  - **17,524-token shared-prefix cold fill**: prompt time
+    **55,847.6 -> 52,237.5 ms (-6.5%)**; fanout wall
+    **56.199 -> 52.578 s (-6.4%)**.
+  - **Warmed 17.5k-prefix decode** (three distinct user turns, all ranks
+    `cache_n=17408`, `prompt_n=120–123`): median prompt
+    **618.3 -> 591.9 ms (-4.3%)**; median per-stream decode
+    **13.310 -> 13.433 tok/s (+0.9%)**; median ms/step **75.134 -> 74.446
+    (-0.9%)**; median TTFT **0.727 -> 0.706 s (-2.9%)**; median fanout wall
+    **19.878 -> 19.676 s (-1.0%)**.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
