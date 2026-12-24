@@ -284,6 +284,91 @@ with four release models (`rows=1`, `max_sessions=1`, `context_capacity=400000`,
   `routing_bc_test` (2 scenarios), and `expert_bc_test` (2 scenarios including
   `gfx908.mxfp4_small_geometry_wave64`).
 
+### Wave64 MFMA dense projection (2026-12-24)
+
+The prefill profile above showed `llm.portable.rows_mixed` consuming
+7,526.6 ms of the clean rank's 8,920.3 ms first 495-token prefill command
+buffer (84.4%, 1,896 dispatches). The portable projection composition on
+gfx908 now selects a native 64-lane CDNA1 MFMA dense projection provider
+instead of that scalar/vector fallback.
+
+- **Implementation** (`hrx-system/.tmp/loom` commit `2dc1471`): new
+  `lib/platforms/portable/mma/macro_tile_wave64.loom` stages F16 operands and
+  uses 16x16x16 F16/F32 MFMA fragments (`vector<4xf16>` A/B,
+  `vector<4xf32>` accumulators per lane); new `dense_composition_wave64` and
+  `dense_wave64` products replace the wave32 dense composition on gfx908; the
+  `amdgpu:gfx908` platform profile selects `kPortableDenseWave64` and
+  early-binds `llm.platform.projection.opaque_mma=1`. The macro32/macro64
+  launch templates cover the full composition admission domain; runtime
+  `mma.admit` still gates the path. The fused gated-MMA path remains off.
+- **Package**: rebuilt with `loom-port --platform=amdgpu:gfx908
+  --context-capacity=400000 --prefill-capacity=512 --serving-world-size=4`,
+  the existing package tokenizer and the stock
+  `mistral5/e3cf896f.jinja` chat template
+  (`--chat-template-file`, since the GGUF template is rejected by the Loom
+  template engine). Output
+  `/home/curved/models/NemoChonk-UD-Q4_K_XL/pkg-gfx908-w64-prefix400k`;
+  `model.loombc` md5 `5f00708f1ce022692aa76025df54478b`, identical on the four
+  `ep4w64-rank0..3` deployments.
+- **Targeted test gate**: `bazel test --local_test_jobs=1
+  --nocache_test_results //lib/platforms/amdgpu/gfx908/testing:all` passes
+  **4/4**: `projection_bc_test` (102), `routing_bc_test` (2),
+  `expert_bc_test` (2), and the new `projection_mma_bc_test` (**20/20**:
+  12 direct macro32/macro64 cases, 3 staged packed-activation cases, and 5
+  `@llm.projection.matrix` composition cases with `opaque_mma=1`, including
+  `m=17` and q4_k). The hardware run uses
+  `loom-test --device=amdgpu://0 --target=amdgpu:gfx908 --sanitizer=access`.
+- **Live dispatch profile** (separate boot, one 495-token prompt, 4 output
+  tokens, all four ranks fanned out): new
+  `/tmp/nemo_profile_w64_512.ireeprof` / `.stats.jsonl` (03:24 UTC) versus
+  baseline `/tmp/nemo_profile_512.ireeprof` / `.stats.jsonl` (02:56 UTC).
+  On the clean rank (session 4, first prefill command buffer):
+  - Total dispatch time **8,920.3 ms -> 1,367.2 ms**, dispatches
+    **3,339 -> 1,843**.
+  - `llm.portable.rows_mixed`: **7,526.6 ms / 1,896 dispatches -> 9.8 ms /
+    40 dispatches** (the residual is non-admitted small-row/F32 work).
+  - New `llm.portable.mma.macro64`: **417.9 ms / 360 dispatches**.
+  - Next largest on the clean prefill buffer: `llm.collective.allreduce`
+    327.4 ms (28), `grouped_mxfp4_mma_wave64` 206.5 ms (56) + 16.5 ms (100),
+    `probability_topk_wide` 139.0 ms (28), `gdp.recurrent_register`
+    115.8 ms (32), `gdp.convolution_tiled` 48.9 ms (96).
+  The all-reduce rows on the other three sessions are inflated by the
+  first-request activation/queue stagger, as in the baseline capture; use the
+  session-4 rows or aggregated statistics, not per-dispatch events from the
+  staggering ranks.
+- **Served greedy C1 diagnostic A/B** (same frozen corpus
+  `db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, shared
+  prefix `a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1`;
+  previous `/tmp/opt_probe/results.json` at 02:48:18 UTC versus
+  `/tmp/opt_probe_w64/results.json` at 03:21:37 UTC; 256 output tokens,
+  tools present, one logical request fanned out to all four ranks). These are
+  **greedy C1 diagnostics, not recipe W1-W5 throughput claims**; the
+  recipe-sampling C12 accepted arm cannot run on this greedy-only
+  `rows=1`/`max_sessions=1` service.
+  - **W5-shaped cold** (three 3,237–3,241-token prompts): median prompt
+    **64,538.8 -> 9,462.2 ms (6.82x faster)**; median per-stream decode
+    **17.923 -> 19.080 tok/s (+6.5%)**; median ms/step **55.793 -> 52.411
+    (-6.1%)**; median fanout wall **78.811 -> 22.872 s (3.45x faster)**.
+  - **17,524-token shared-prefix cold fill**: prompt time
+    **397,346.3 -> 60,662.6 ms (6.55x faster)**; prompt rate
+    **44.10 -> 288.9 tok/s**; fanout wall **397.74 -> 61.01 s**.
+  - **Warmed 17.5k-prefix decode** (three distinct user turns, all ranks
+    `cache_n=17408`, `prompt_n=120–123`): median prompt
+    **2,949.2 -> 639.3 ms (4.61x faster)**; median per-stream decode
+    **12.653 -> 13.638 tok/s (+7.8%)**; median ms/step **79.031 -> 73.323
+    (-7.2%)**; median TTFT **3.062 -> 0.755 s**; median fanout wall
+    **23.181 -> 19.440 s (-16.1%)**.
+  - Coherence on the new package: all four ranks returned the identical
+    greedy answer `[THINK]I need to respond with the number only.
+    17+25=42.[/THINK]42` (`finish_reason=stop`, 29 prompt / 20 completion
+    tokens). The first request after boot took 83.4 s including initial
+    weight activation; it is not a steady-state timing.
+- The 4-rank package was served on port 18128 with the same four
+  `ep4w64-rank0..3` models and `devices-ep4.json` used for the baseline; the
+  profile server used the same package on port 18129. The result is a single
+  matched-package A/B on the power-capped 105 W host, not a repeated
+  multi-boot statistical sample.
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
