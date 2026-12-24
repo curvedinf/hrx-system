@@ -1229,6 +1229,61 @@ throughput claims**, on the frozen corpus
     8,181.5 / 7,923.6 ms.
 - Committed as the tenth optimization (`93071f8`), completing the first 10-commit quality checkpoint.
 
+### Parallel expert-offset scan (2026-12-24)
+
+Post-checkpoint universal optimization on top of `93071f8` (the eleventh
+committed optimization; AITER `moe_sort_quant` parallel-cumsum pattern).
+Served figures are **greedy C1 diagnostics, not recipe W1-W5 throughput
+claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`.
+
+- **Implementation (`lib/kernels/experts/assignment_grouping.loom`)**:
+  replaced the serial per-thread prefix in `group_offsets` (every active
+  thread re-summed up to X-1 expert counts, O(X^2) global loads) with flat
+  `-1` zeroing loops, one coalesced padded-count load per expert into
+  workgroup LDS, a 9-stage double-buffered Hillis-Steele inclusive scan
+  (X<=512, supports 32/128/256-thread launchers), exclusive offsets from
+  `inclusive[e-1]`, and occupied total `inclusive[X-1]`. Integer sums and
+  all map contents are unchanged.
+- **Exactness**: direct old-vs-new bitwise fixture (`/tmp/route_u4/offsets_bench.loom`)
+  passed on decode (1x128xT10), prefill (512x128xT10), X=288 and X=32
+  across all five outputs (offsets, inverse, forward, tiles, occupied;
+  `/tmp/route_u4/offsets_runs/check_*.json`, 21:44:15-21:44:16 UTC).
+  Gate 4/4 (21:41:59-21:42:46 UTC).
+- **Isolated timing** (5 interleaved reps, batch 16, 21:44:21-21:44:25 UTC):
+  `group64_offsets_large` decode **25.82 -> 6.81 us (-73.6%)**; prefill
+  **36.43 -> 10.64 us (-70.8%)**.
+- **Package**: `pkg-gfx908-w64off-prefix400k`, md5
+  `2bb4e876bc5a2a9ea1eae9410c3e27e5`, rank dirs `ep4w64off-rank0..3`.
+- **3k in-situ capture** (`/tmp/route_u4/step9_3k_off.stats.jsonl`, 0
+  dropped records, content hashes identical): decode offsets
+  **26.60 -> 6.84 us/call (-74.3%; total 2.98 -> 0.77 ms over 4 steps)**;
+  full-prefill 53.22 -> 41.14 us/call (-22.7%).
+- **Both-orders fixed-idle served A/B** (`recheck_ab_both_orders.sh
+  ep4w64off ep4w64tri 240`; control = committed 10-commit package
+  `6807816a...`; 21:46:46-22:05:36 UTC; arms: new p1 `ep4w64offb`
+  21:47:55-21:50:22, control p2 `ep4w64trib` 21:51:37-21:54:10, 240 s
+  idle, control p1 `ep4w64tric` 21:59:22-22:01:48, new p2 `ep4w64offc`
+  22:03:02-22:05:35; outputs content-identical across all 4 arms on 8/8
+  requests):
+  | Arm (position) | 17.5k ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | 17.5k prompt ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64offb` | 52.230 | 19.146 | 13.921 | 43,485.9 | 475.320 | 7,100.5 | 48.620 |
+  | ctrl (2) `ep4w64trib` | 54.413 | 18.378 | 14.497 | 45,858.9 | 495.587 | 7,540.3 | 50.959 |
+  | ctrl (1) `ep4w64tric` | 52.596 | 19.013 | 14.015 | 43,318.2 | 475.309 | 7,050.0 | 48.904 |
+  | new (2) `ep4w64offc` | 53.640 | 18.643 | 14.300 | 45,760.1 | 494.320 | 7,529.2 | 50.184 |
+  - **New vs control, position 1 / position 2**: 17.5k ms/step
+    **-0.70% / -1.42%** (tok/s +0.70% / +1.44%, wall -0.67% / -1.36%);
+    W5 ms/step **-0.58% / -1.52%** (tok/s +0.59% / +1.54%); fill
+    +0.39% / -0.22%; 17.5k prompt 0.00% / -0.26%; W5 prompt +0.72% /
+    -0.15%.
+  - Position effect: control p2/p1 +3.45% ms/step (+4.20% W5 ms/step,
+    +5.87% fill); new p2/p1 +2.70% (+3.22% W5 ms/step, +5.23% fill).
+    Both orders show ~1% decode improvement, matching the expected
+    ~0.55 ms/step offset-kernel saving; prefill neutral. Accepted as the
+    eleventh committed optimization (ninth universal kernel vs two
+    Mistral5-specific ones).
+
 ### Remaining gaps
 
 - Upstream scope for the new gfx908 target remains unagreed; all changes stay
