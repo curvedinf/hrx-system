@@ -769,6 +769,27 @@ identical response content on all 8 probe requests in every run.
 
   The per-dispatch floor is about 4.5 us; kernels near it cost about 2 ms per
   step. The Q8_0 GEMV family (projections plus head) is 40% of the step.
+- **Multi-column coalesced structure: closed** (16:28-16:44 UTC, one idle MI100,
+  four interleaved repetitions, batch of 16). A first run of these kernels
+  launched a quarter of the needed workgroups (the grid helper divides by its
+  second argument) and reported spurious gains of 32-66%; those numbers are
+  void. With the launch corrected:
+  - **Order-preserving variant** (`gen_gemv_ord.py`): lane = 4 * block position
+    + element group, each block's activations loaded once, coalesced, and used
+    for 2 columns; the block loop unrolled by residue so every per-lane partial
+    sum keeps production's order, partials exchanged through workgroup memory
+    so the subgroup tree sees the same 32 values in the same lanes. It is
+    **byte-identical to production on ten shapes** (K=3072 and 768, N from 8 to
+    9216) and **slower on every one**: N=9216 **193.3 against 133.3 us (+45%)**,
+    N=4096 **99.9 against 59.7 us (+67%)**, N=3072 73.9 against 48.6 us (+52%),
+    N=256 27.6 against 13.6 us (+103%).
+  - **Unchecked variants without the ordering constraint** (2 or 4 columns per
+    wave): also slower on the production shapes, N=9216 152.5 us (+14%) and
+    153.6 us (+15%), N=4096 72.3 us (+21%) and 80.9 us (+36%); only the short
+    K=768 shape gains 9%.
+  - Halving the activation re-reads costs more than it saves once the extra
+    accumulators are paid for, and a summation-order change buys nothing. No
+    numerics decision is required.
 
 ### Remaining gaps
 
