@@ -1064,6 +1064,18 @@ with identical response content on all 8 probe requests in every arm.
   5 reps) was only 2,409.3 -> 2,319.9 us (-3.7%, ~0.2% of prefill): with
   120 CUs the slowest CU still processes 6 tokens (pair 3 waves x 2; triple
   2 waves x 3). Patch saved at `/tmp/route_u4/router_triple.patch`; reverted.
+- **Rejected row-per-workgroup `group64_scatter_large`**: replacing the
+  element-per-thread scatter with one 256-thread workgroup per assignment
+  (single active/map computation, vector<4xf32> row copy/zeroing) passed
+  direct old-vs-new bitwise checks on decode/prefill/edge shapes and gate
+  4/4, and improved isolated scatter (57.68 -> 42.49 us, -26.3% on the
+  prefill shape) and the 3k in-situ scatter (71.75 -> 29.73 us/call in the
+  112-call CB; content hashes identical). However, both-orders fixed-idle
+  served A/B against committed E4 (20:30:42-20:49:45 UTC) showed a small
+  consistent decode regression: 17.5k ms/step +0.88% / +0.68% and W5
+  ms/step +0.87% / +0.61% at position 1/2, prefill neutral, outputs
+  content-identical on 8/8 requests. Rejected; patch saved at
+  `/tmp/route_u4/scatter_row_rejected.patch`.
 - **Implementation (`lib/kernels/collective/allreduce_large.loom`)**:
   - One workgroup x 1024 threads -> 64 workgroups x 256 threads (16,384
     threads) so copies and sums run across the whole device.
@@ -1109,6 +1121,61 @@ with identical response content on all 8 probe requests in every arm.
   - All four prefill metrics improve in both orders (~1-3%), decode is
     neutral within noise, and outputs are bit-identical on every request;
     accepted as the eighth committed optimization (sixth universal kernel).
+
+### Two-phase allreduce_large and rejected local-barrier arrival (2026-12-24)
+
+Universal collective follow-up on top of `db27edc` (the ninth committed
+optimization). Served numbers are **greedy C1 diagnostics, not recipe W1-W5
+throughput claims**, on the frozen corpus
+`db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb`, with
+identical response content on all 8 probe requests in every arm.
+
+- **Implementation (`lib/kernels/collective/allreduce_large.loom`)**: for
+  vector-aligned widths, phase 1 writes each rank slice as before; barrier 1
+  publishes generation + 1; phase 2 has each rank reduce one contiguous quad
+  chunk (rank order 0..world-1 preserved; local slice from input) into its
+  own arena slice and local output; barrier 2 publishes generation + 3 (odd
+  jump keeps the double-buffer slot alternating); phase 3 copies the other
+  ranks' reduced chunks into local output. Shared-arena traffic drops from
+  4E to 3E per rank; the non-multiple-of-4 scalar path keeps the E4
+  single-barrier reduction.
+- **Exactness**: 3k smoke capture (`/tmp/route_u4/step7_3k_arq4.stats.jsonl`,
+  0 dropped records) completed with baseline content hashes
+  (`1fea7fa033172621`, `854881cb0acac7b5`). Gate 4/4 (20:55:33-20:56:23
+  UTC). Package `pkg-gfx908-w64arq4-prefix400k`, md5
+  `8c51c526bc2a590e7dd3ad1dee9f7c42`, rank dirs `ep4w64arq4-rank0..3`.
+- **In-situ 3k profile**: `allreduce_large` **4.0003 -> 3.3590 ms/call
+  (-16.0%, macro64-normalized ~-17%)**; 168-call CB total 672.1 -> 564.3 ms;
+  28-call buffers 0.5601 -> 0.4937 and 1.6840 -> 1.3431 ms.
+- **Both-orders fixed-idle served A/B** (`recheck_ab_both_orders.sh
+  ep4w64arq4 ep4w64arq3 240`; control = committed E4 package `a31efd6f...`;
+  20:56:31-21:15:30 UTC; arms: new p1 `ep4w64arq4b` 20:57:45-21:00:13,
+  control p2 `ep4w64arq3b` 21:01:26-21:03:59, 240 s idle, control p1
+  `ep4w64arq3c` 21:09:13-21:11:40, new p2 `ep4w64arq4c` 21:12:56-21:15:29;
+  outputs content-identical across all 4 arms on 8/8 requests):
+  | Arm (position) | 17.5k ms/step | 17.5k tok/s | 17.5k wall s | 17.5k fill ms | 17.5k prompt ms | W5 prompt ms | W5 ms/step |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | new (1) `ep4w64arq4b` | 52.937 | 18.890 | 14.096 | 43,537.0 | 468.888 | 7,117.4 | 49.337 |
+  | E4 (2) `ep4w64arq3b` | 54.262 | 18.429 | 14.451 | 46,015.3 | 493.149 | 7,578.6 | 50.913 |
+  | E4 (1) `ep4w64arq3c` | 52.494 | 19.050 | 13.981 | 43,508.3 | 468.489 | 7,094.0 | 48.952 |
+  | new (2) `ep4w64arq4c` | 54.205 | 18.448 | 14.437 | 45,838.5 | 487.516 | 7,541.1 | 50.756 |
+  - **New vs E4, position 1 / position 2**: 17.5k fill +0.07% / -0.38%;
+    17.5k prompt +0.09% / -1.14%; W5 prompt +0.33% / -0.49%; W5 ms/step
+    +0.79% / -0.31%; 17.5k ms/step +0.84% / -0.10%.
+  - Position effect: control p2/p1 +3.37% ms/step, +5.76% fill, +4.01% W5
+    ms/step, +6.83% W5 prompt; new p2/p1 +2.40% ms/step, +5.29% fill, +2.88%
+    W5 ms/step, +5.95% W5 prompt.
+  - The -16% kernel-level reduction is verified and bit-identical, but the
+    served wall effect is below the position noise (prefill geometric mean
+    slightly favorable, about -0.1 to -0.5%; decode neutral/noise). Accepted
+    as the ninth committed optimization on the verified kernel reduction and
+    non-regressive served result, recording that the served wall gain is not
+    resolved; seventh universal kernel vs two Mistral5-specific ones.
+- **Rejected local-barrier arrival variant**: replacing 64 per-workgroup
+  system arrival atomics with per-rank device-scope counters plus one system
+  arrival per rank made `allreduce_large` **3.3590 -> 4.7406 ms/call (+41%)**
+  in the 3k profile at similar macro64 clock (0.8817 vs 0.8837, 4,960
+  dropped records). Reverted before packaging further.
 
 ### Remaining gaps
 
