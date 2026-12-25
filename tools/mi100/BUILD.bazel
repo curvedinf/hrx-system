@@ -13,6 +13,25 @@ iree_py_library(
     srcs = ["acceptance.py"],
 )
 
+iree_py_library(
+    name = "w1_w5_gate",
+    srcs = ["w1_w5_gate.py"],
+)
+
+iree_py_binary(
+    name = "w1_w5_gate_tool",
+    srcs = ["w1_w5_gate.py"],
+    main = "w1_w5_gate.py",
+    deps = [":w1_w5_gate"],
+)
+
+iree_py_test(
+    name = "w1_w5_gate_test",
+    srcs = ["w1_w5_gate_test.py"],
+    main = "w1_w5_gate_test.py",
+    deps = [":w1_w5_gate"],
+)
+
 iree_py_binary(
     name = "mi100_acceptance",
     srcs = ["acceptance.py"],

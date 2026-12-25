@@ -118,9 +118,19 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   `proposed_tokens` and `accepted_drafts`, populated from the existing
   speculative publication path in `lifecycle.c` via
   `loom_serve_text_row_record_speculation`.
+- Added `tools/mi100/w1_w5_gate.py` and `w1_w5_gate_test.py` for the
+  recorded W1–W5 acceptance gate. It validates a recorded probe JSON's four-rank
+  agreement, W5 cold rows, W1 retained-prefix cache hits, and whether the
+  sampling policy is recipe sampling or explicitly marked greedy diagnostic.
+  It runs only on existing captures and does not submit new benchmark requests.
+-Gate evidence: `//tools/mi100:w1_w5_gate_test` PASS, and
+  `//tools/mi100:w1_w5_gate_tool -- /tmp/opt_probe_ep4w64offc/results.json
+  --allow-greedy-diagnostic` reports `accepted: True | recipe_sampling: False |
+  diagnostic_only: True`.
 - Remaining Stage 4 gaps: NemoChonk drafter/MTP execution, multi-row/multi-
-  session model admission beyond the one-resident-row contract, and the full
-  W1–W5 sample/concurrency validation matrix. These require model-package and
+  session model admission beyond the one-resident-row contract, and a
+  recipe-sampling W1–W5 run (the gate currently accepts only recorded greedy
+  diagnostics with explicit opt-in). These require model-package and
   service-control changes beyond the sampling/output path landed here.
 
 ## Validation performed (no new benchmarks)
