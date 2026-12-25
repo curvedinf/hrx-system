@@ -138,9 +138,40 @@ greedy benchmark was run.
   sampling records moved to offset 1804 to avoid per-span option collisions.
   `ordinary_prepare.loom` now emits per-row private view records and scales
   map storage for multiple rows when the recurrent-after-cache layout has
-  prefix capacity. Updated `epoch_control_test.cc` for the widened contract.
-  Live concurrent multi-row batching remains unvalidated; the recorded
-  recipe capture below is C1 four-rank fanout across distinct named sessions.
+  prefix capacity. `ordinary.prepare_draft` now receives the page-map table
+  extent so pooled draft row tables are sized for their map region, and the
+  selected-id publisher buffer is 64 bytes. Updated
+  `epoch_control_test.cc` for the widened contract.
+  - Added `lib/kernels/mistral5/rows.loom`: multi-span
+    `@mistral5.row_span`, per-row page-map origins
+    (`@mistral5.row_map_origin`), and output-slot span positions
+    (`@mistral5.selected_span_position`). Sparse attention/indexer kernels
+    resolve packed rows to their resident sequence row and position through
+    these helpers; legacy single-descriptor fixtures retain the old descriptor
+    fallback.
+  - Fixed GDP span execution: `@mistral5.gdp_mixer` passed a constant one
+    span to `@mistral5.gdp`, so multi-session epochs only processed the first
+    resident span. It now derives the span count from the metadata header via
+    `@llm.epoch.recurrent_span_count` and launches convolution/recurrent over
+    every span.
+  - Added the multi-row output path
+    (`lib/architectures/mistral5/output.loom`,
+    `lib/kernels/mistral5/output.loom`): selected-row RMSNorm, multi-row wide
+    head logits, row-wise greedy argmax and per-row sampled publication.
+  - Live multi-row validation: sequential single-session baselines and
+    three-session concurrent batches (pinned resident rows 0/1/2 across all
+    four ranks) produced identical greedy content hashes per session and
+    matched the sequential baseline. The three concurrent turn-2 sessions
+    matched their single-session hashes (`aea77b5ee3`, `0758cdd498`,
+    `5d23b6a1a6`).
+  - Operator constraint observed during live tests: this four-rank
+    client-fanout deployment runs expert-parallel collectives over packed
+    activation rows. Concurrent requests must keep the same session-to-resident
+    row mapping and ordered batch admission across all ranks; uncoordinated
+    arrival orders can assign different rows/batches per rank and corrupt
+    collective results. The live capture pins named sessions and uses router
+    admission drain/undrain so each concurrent batch is released with an
+    identical ordered held queue on all ranks.
 - Added Mistral5 greedy MTP/speculative acceptance-vector kernel
   `lib/kernels/mistral5/accept.loom` (`@mistral5.accept_greedy_vector`) and
   included it in the Mistral5 assembly. It compares draft prefixes against
@@ -240,7 +271,7 @@ greedy benchmark was run.
   `top_k=20`, `min_p=0`, `seed=7`, selecting the unambiguous highest-logit
   token. This is a deterministic kernel correctness test, not a W1–W5 serving
   capture.
-- Collected the recipe-sampling W1–W5 acceptance capture
+- Collected the C1 recipe-sampling W1–W5 acceptance capture
   (`/tmp/opt_probe_recipe/results.json`, sha256 `46bff2d144e9e770bee6776bd719d32f30d98b5187b91299dff6eb316d80fbeb`):
   - Rebuilt package `/tmp/pkg-gfx908-recipe-prefix400k6` with
     `loom-port --platform=amdgpu:gfx908 --context-capacity=400000
@@ -257,22 +288,61 @@ greedy benchmark was run.
   - W1: 17,524-token shared prefix warmed once; three measured turns across
     distinct sessions all retained `cache_n=[17408,17408,17408,17408]`, 256
     output tokens, median ms/step 63.622, median fanout wall 16.753 s.
-- Final acceptance gate: `//tools/mi100:w1_w5_gate_tool --
-  /tmp/opt_probe_recipe/results.json` reports `accepted: True |
-  recipe_sampling: True | diagnostic_only: False`, and
-  `//tools/mi100:final_acceptance_tool -- /tmp/opt_probe_recipe/results.json`
-  reports `accepted: True | recipe_sampling: True | diagnostic_only: False |
-  captures: 1`.
+- Collected the genuine concurrent multi-session recipe-sampling W1–W5
+  capture (`/tmp/opt_probe_recipe_ms/results.json`, sha256
+  `e8882318342482cac019dd5b5c088e3c4c363afdfd4043934534c514e9f53e7d`) with
+  `agents/tmp/nemochonk_recipe_multisession_probe.py` on package
+  `/tmp/pkg-final` (`model.loombc` md5 `89efa21fdfa3916448211e3bc9091cb8`,
+  `rows=3`, `max_sessions=3`, prefix cache capacity 2):
+  - Three named sessions (`ms-pin-0..2`) were pinned to identical resident
+    rows on all four ranks with sequential tiny warm-ups. For each phase,
+    router admission was drained on all models, each session's four rank
+    requests were held and verified per rank (`held_requests` 1→2→3), then
+    all ranks were undrained together.
+  - W5 cold: three concurrent ~3,237–3,241-token tool-using prompts on the
+    three pinned sessions, 256 output tokens each. Every rank agreed on content
+    and usage for all three rows; `cache_n=[0,0,0,0]` on every row. Median
+    ms/step 134.090, median TTFT 20.338 s, concurrent batch wall 54.542 s.
+  - W1: 17,524-token shared prefix warmed once (`cache_n=0`), then three
+    measured turns concurrent across the three sessions with distinct user
+    questions/seeds. All ranks agreed on content and usage; every row retained
+    `cache_n=[17408,17408,17408,17408]` with `prompt_n` 122/120/123 and
+    256 output tokens; median ms/step 140.346, median TTFT 1.310 s, concurrent
+    batch wall 37.110 s.
+  - Server `batches` counters advanced identically on all four ranks: W5
+    phase 274 batches for three 256-token streams (prefill chunks plus batched
+    decode), W1 measured phase 256 batches for three concurrent 256-token
+    streams (one batched decode epoch per step rather than three independent
+    streams requiring ≥768 epochs), supporting genuine multi-session batching.
+- Final acceptance gates:
+  - `//tools/mi100:w1_w5_gate_tool -- /tmp/opt_probe_recipe_ms/results.json`:
+    `accepted: True | recipe_sampling: True | diagnostic_only: False`.
+  - `//tools/mi100:final_acceptance_tool -- /tmp/opt_probe_recipe_ms/results.json`:
+    `accepted: True | recipe_sampling: True | diagnostic_only: False |
+    captures: 1`.
+  - `//tools/mi100:final_acceptance_tool -- /tmp/opt_probe_recipe/results.json
+    /tmp/opt_probe_recipe_ms/results.json`: `accepted: True |
+    recipe_sampling: True | diagnostic_only: False | captures: 2`.
+  - The earlier C1 capture remains recorded separately and is not claimed as
+    multi-session evidence.
 - Remaining Stage 4 gaps:
-  - The multi-span verification stage and per-span stop propagation are
-    exercised by kernel/control/contract tests, but not by a live NemoChonk
-    checkpoint draft-serving run. The paged KV map copy in `verify_prepare`
-    is also implemented without a paged=true kernel scenario; current gfx908
-    coverage uses dense (`paged=false`).
-  - The recorded recipe W1–W5 capture is C1 four-rank fanout over distinct
-    named sessions; live concurrent multi-row batching with multiple active
-    resident rows was not completed/validated. The greedy diagnostics remain
-    labelled separately in `docs/mi100-4xgmi-evaluation.md`.
+  - Live NemoChonk checkpoint draft serving is still not validated. Draft
+    kernels, control encoding/publication and preparation are covered by
+    offline gfx908/control/prepare tests. Preparing a package with
+    `draft_depth > 0` now gets past pooled draft-table sizing (the draft root
+    table allocation is sized for the page-map region), but loading fails
+    because the package does not export the `mistral5_mtp_propose` /
+    `mistral5_mtp_accept` stage roots. Attempting to export those roots also
+    hits a compiler template-selection limitation (`missing_facts`) when the
+    nested trunk launch in `@mistral5_mtp_accept` is compiled. The paged KV
+    map copy in `verify_prepare` is also implemented without a paged=true
+    kernel scenario; current gfx908 coverage uses dense (`paged=false`).
+  - The multi-session capture requires rank-aligned resident rows and ordered
+    batch admission (pinned session names plus coordinated admission release
+    in the probe). Uncoordinated concurrent client fan-out that lets ranks
+    assign rows or admit batches in different orders is not a supported
+    deployment mode for expert-parallel collectives. The greedy diagnostics
+    remain labelled separately in `docs/mi100-4xgmi-evaluation.md`.
 
 ## Validation performed
 
@@ -316,6 +386,25 @@ greedy benchmark was run.
   epoch_control_test`, `//lib/loom_port/testing:mistral5_prepare_draft_test`
   and `//lib/serving/testing:assembly_contract_test` were rerun after the
   sampling/last-policy and prepare changes: all PASS.
+- After the multi-row implementation and GDP span fix:
+  - `//lib/architectures/llama:prepare_test`,
+    `//lib/architectures/qwen2:prepare_test`,
+    `//lib/loom_port/testing:mistral5_prepare_draft_test`,
+    `//lib/serving/testing:epoch_control_test` and
+    `//lib/serving/testing:assembly_contract_test` (4 shards): PASS.
+  - `//lib/platforms/amdgpu/gfx908/testing:all` (expert 12, projection 102,
+    projection_mma 20, routing 6): 4/4 PASS.
+  - `//tools/mi100:all` tests: PASS; final acceptance gates as recorded above.
+  - Final package `/tmp/pkg-final` (`model.loombc` md5
+    `89efa21fdfa3916448211e3bc9091cb8`, `prepare.loom` md5
+    `f0f9f8d1876d64fbd5acd3dc7e0b4f76`) booted cleanly on all four gfx908
+    ranks (`kernels=712 compile_errors=0 compile_warnings=0`).
+  - A temporary `draft_depth=3` boot check with the pool-400000 package
+    passed storage validation after the draft-table fix and failed at the
+    missing `@mistral5_mtp_propose` stage-root export; see remaining gaps.
+  - `//loom/src/loom/target/arch/amdgpu:target_info_test` and
+    `//loom/src/loom/target/arch/amdgpu/planning:matrix_wait_states_test`:
+    PASS.
 
 ## Previously recorded benchmark evidence (not re-run)
 
