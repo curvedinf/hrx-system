@@ -184,14 +184,48 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
     admission, configuration, state metadata and allocation/geometry records,
     and extended `epoch_control_test` with Mistral5 source/bytecode products
     covering draft encoding, publication and proposal/acceptance dispatch.
-- Remaining Stage 4 gaps: the acceptance stage consumes target candidate
-  predictions from the residual packet, but the target model's verification
-  producer and recurrent-cache rollback/commit path for those predictions are
-  not yet implemented, so end-to-end draft serving cannot be claimed; and a
-  recipe-sampling multi-session W1–W5 run remains. The acceptance tool
-  currently accepts only recorded greedy diagnostics with explicit opt-in.
-  Full multi-row service-level concurrency validation still requires running
-  that recipe workload.
+- Added the Mistral5 target verification producer and recurrent/state
+  transaction:
+  - Factored the numerical trunk out of `@loom_port.model.execute` into the
+    shared `@loom_port.model.trunk`, reused by target execution and the
+    speculative verification stage.
+  - Bound the target weight root to the `mistral5_mtp_accept` stage during
+    preparation and addressed compact proposal anchors by resident row.
+  - Added `lib/kernels/mistral5/verify.loom`:
+    - `verify_prepare` builds the single-span verification packet, copies the
+      resident page-map slice when pooling is active, and initializes the
+      verification row table with the committed recurrent anchor and the
+      reserved shadow GDP origin.
+    - `verify_replay_plan` applies output-credit truncation and the first
+      emitted EOS stop, publishes the host-visible accepted count and token
+      bank (`results` word 0 and token bank at +64 bytes), and rewrites the
+      replay metadata and committed row origin.
+  - `@mistral5_mtp_accept` now runs target trunk pass 1 into the reserved GDP
+    shadow region, produces greedy predictions for every candidate position
+    through the shared output head, runs the acceptance-vector kernel, and
+    replays only the admitted prefix through trunk pass 2 into the committed
+    recurrent origin. The KV tail beyond the new frontier is unreachable and
+    overwritten by later positions.
+  - Control dispatch now uses `execute_6` for proposal and `execute_7` for
+    verification/acceptance, and transfers accepted counts from `results`
+    offset 0 (slot 1) and tokens from `results` offset 64 (slot 2).
+  - Extended `epoch_control_test` to assert the `execute_6`/`execute_7`
+    dispatch arities and feedback slots/lengths.
+  - Added gfx908 scenarios `gfx908.mtp_verify_transaction` (shadow preparation,
+    credit truncation, result publication and committed-origin replay) and
+    `gfx908.mtp_verify_eos_stop` (EOS prefix truncation).
+- Remaining Stage 4 gaps:
+  - Speculative epochs are validated as single-span for now, matching the
+    single-span transaction contract; packed multi-span/multi-row draft epochs
+    are not yet admitted. The verification transaction is exercised by
+    contract/kernel tests, not yet by a live NemoChonk checkpoint serving run
+    (no new benchmarks were permitted).
+  - Verification stop-token sequences are not yet propagated through Mistral5
+    `encode_epoch_stops`; acceptance truncates on output credit and EOS.
+  - A recipe-sampling multi-session W1–W5 run remains absent. The accepted
+    tool gate covers only recorded greedy diagnostics with explicit opt-in
+    (`recipe_sampling: False`), so full recipe-sampling final acceptance is
+    still open and requires that workload evidence.
 
 ## Validation performed (no new benchmarks)
 
@@ -215,11 +249,13 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   build PASS with the sampling policy linked and the sampling output path.
 - `//lib/serving/testing:epoch_control_test`: 50 tests, PASS (including new
   Mistral5 draft encode/publish/propose-accept dispatch tests for source and
-  bytecode products).
+  bytecode products; Mistral5 verification asserts `execute_6` proposal and
+  `execute_7` acceptance dispatch).
 - `//lib/loom_port/testing:mistral5_prepare_draft_test`: PASS.
 - `//lib/serving/testing:assembly_contract_test`: 4/4 shards PASS.
-- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS (projection 102,
-  routing 6, expert 7, projection_mma 20).
+- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS (expert 9 including
+  `mtp_verify_transaction` and `mtp_verify_eos_stop`, projection 102,
+  routing 6, projection_mma 20).
 - `//lib/architectures/mistral5:{implementation,prepare_library,execution}` and
   `//lib/loom_port:gguf_model_builder`: build PASS.
 - Recorded evidence only: `//tools/mi100:w1_w5_gate_test` and
