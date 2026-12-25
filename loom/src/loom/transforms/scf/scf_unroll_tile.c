@@ -1108,6 +1108,49 @@ static iree_status_t loom_scf_unroll_classify_recurrence_body_ops(
   return iree_ok_status();
 }
 
+bool loom_scf_unroll_recurrence_body_eligible(
+    loom_module_t* module, loom_op_t* loop,
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count) {
+  *out_operation_count = 0;
+  if (loop->result_count == 0) {
+    return false;
+  }
+  const loom_block_t* body_block =
+      loom_region_entry_block(loom_scf_for_body(loop));
+  loom_scf_body_t body_ops = {0};
+  const loom_op_t* unstructured_op = NULL;
+  if (!iree_status_is_ok(loom_scf_body_build(
+          module, body_block, /*capture_block=*/NULL, /*spaces=*/NULL,
+          LOOM_SCF_BODY_MODE_SCHEDULE, scratch_arena, &body_ops,
+          &unstructured_op)) ||
+      unstructured_op != NULL || body_ops.count == 0) {
+    return false;
+  }
+  *out_operation_count = body_ops.count;
+  bool has_load = false;
+  for (uint32_t i = 0; i < body_ops.count; ++i) {
+    const loom_scf_body_operation_t* operation = &body_ops.operations[i];
+    if (operation->effects & ~LOOM_SCF_BODY_EFFECT_READ) {
+      return false;
+    }
+    has_load |= operation->effects == LOOM_SCF_BODY_EFFECT_READ &&
+                operation->load_count != 0;
+  }
+  if (!has_load) {
+    return false;
+  }
+  loom_scf_unroll_tile_context_t context = {.module = module};
+  bool* independent_ops = NULL;
+  uint32_t independent_count = 0;
+  uint32_t dependent_count = 0;
+  if (!iree_status_is_ok(loom_scf_unroll_classify_recurrence_body_ops(
+          &context, loop, body_block, &body_ops, scratch_arena,
+          &independent_ops, &independent_count, &dependent_count))) {
+    return false;
+  }
+  return independent_count != 0 && dependent_count != 0;
+}
+
 static iree_status_t loom_scf_unroll_emit_schedule_fence(
     loom_scf_unroll_tile_context_t* context, loom_location_id_t location) {
   loom_op_t* fence_op = NULL;

@@ -1,0 +1,156 @@
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Policy-free innermost read-only loops with carried state and loads are
+// scheduled once with the requested auto factor. The generated main loop is
+// not revisited, so 32 trips become one 8-iteration loop with a 4x body.
+func.def @auto_unrolls_read_only_loop(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"recurrence","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":8,"step":4,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Explicit unroll policy wins over automatic selection.
+func.def @auto_respects_explicit_unroll_factor(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %factor = index.constant 2 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) unroll(%factor) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":2,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"factor","schedule":"linear","unroll_factor":2,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// A loop carrying a pipeline depth is owned by pipeline selection.
+func.def @auto_skips_pipeline_loop(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %depth = index.constant 2 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) pipeline(%depth) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Write-containing bodies are not read-only and remain structured.
+func.def @auto_skips_write_body(%input: view<64xi32>, %output: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    view.store %value, %output[%i] : i32, view<64xi32>
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Tiny loops cannot amortize recurrence scheduling and stay structured.
+func.def @auto_skips_short_trip_count(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 4 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":4,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Only innermost loops are candidates; the enclosing loop is left untouched.
+func.def @auto_unrolls_innermost_loop_only(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %inner_end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %inner = scf.for %j = [%begin to %inner_end step %step](%inner_sum = %sum : i32) -> (i32) {
+      %value = view.load %input[%j] : view<64xi32> -> i32
+      %next_inner = scalar.addi %inner_sum, %value : i32
+      scf.yield %next_inner : i32
+    }
+    scf.yield %inner : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"recurrence","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":8,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":2,"step":4,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Resultless loops have no carried state to tile with the recurrence schedule.
+func.def @auto_skips_resultless_loop(%input: view<64xi32>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    test.use %value : i32
+  }
+  func.return
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*

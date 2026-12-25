@@ -131,6 +131,15 @@ static const loom_pass_option_schema_t kScfPipelineOptionSchema[] = {
     },
 };
 
+static const loom_pass_option_schema_t kScfUnrollOptionSchema[] = {
+    {
+        .name = IREE_SVL("auto-factor"),
+        .kind = LOOM_PASS_OPTION_SCHEMA_UINT32,
+        .minimum_uint32 = 0,
+        .maximum_uint32 = 16,
+    },
+};
+
 static const loom_pass_option_enum_value_t
     kLowMaterializeAllocationDiagnosticsValues[] = {
         {.value = IREE_SVL("none")},
@@ -785,6 +794,8 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .info = loom_scf_unroll_pass_info,
         .function_run = loom_scf_unroll_run,
         .create = loom_scf_unroll_create,
+        .option_schema = kScfUnrollOptionSchema,
+        .option_schema_count = IREE_ARRAYSIZE(kScfUnrollOptionSchema),
     },
     {
         .key = IREE_SVL("vector-memory-footprint"),

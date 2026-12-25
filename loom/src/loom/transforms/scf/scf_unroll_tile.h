@@ -45,6 +45,16 @@ iree_status_t loom_scf_unroll_tile_emit(
     iree_arena_allocator_t* scratch_arena,
     loom_value_id_t* final_carried_values);
 
+// Returns true when |loop|'s verified single-block body can be materialized
+// with the recurrence tile schedule: nonzero carried state, at least one
+// ordinary read independent of the carried recurrence, dependent consumer
+// work, and no writes or ordered operations. The check is side-effect free
+// and does not emit diagnostics. |out_operation_count| receives the number of
+// scheduling units in the source body.
+bool loom_scf_unroll_recurrence_body_eligible(
+    loom_module_t* module, loom_op_t* loop,
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

@@ -21,6 +21,8 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/pass/options.h"
+#include "loom/pass/pipeline.h"
 #include "loom/pass/report.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
@@ -31,6 +33,7 @@
 #include "loom/transforms/scf/scf_unroll_tile.h"
 #include "loom/transforms/scf/scf_unroll_worklist.h"
 #include "loom/util/fact_table.h"
+#include "loom/util/walk.h"
 
 //===----------------------------------------------------------------------===//
 // Options and statistics
@@ -59,14 +62,84 @@ const loom_pass_info_t* loom_scf_unroll_pass_info(void) {
   return &loom_scf_unroll_pass_info_storage;
 }
 
+typedef struct loom_scf_unroll_pass_state_t {
+  // Implicit recurrence unroll factor for policy-free read-only loops; zero
+  // disables automatic selection.
+  uint32_t auto_factor;
+} loom_scf_unroll_pass_state_t;
+
+static iree_status_t loom_scf_unroll_parse_option(void* user_data,
+                                                  iree_string_view_t name,
+                                                  iree_string_view_t value) {
+  loom_scf_unroll_pass_state_t* state =
+      (loom_scf_unroll_pass_state_t*)user_data;
+  if (iree_string_view_equal(name, IREE_SV("auto-factor"))) {
+    if (state->auto_factor != 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "duplicate option 'auto-factor' for pass 'unroll-scf-for'");
+    }
+    IREE_RETURN_IF_ERROR(loom_pass_option_parse_uint32(
+        IREE_SV("unroll-scf-for"), name, value, &state->auto_factor));
+    if (state->auto_factor == 1 || state->auto_factor > 16) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "pass 'unroll-scf-for' option 'auto-factor' must be zero or in "
+          "[2, 16]");
+    }
+    return iree_ok_status();
+  }
+  return iree_make_status(
+      IREE_STATUS_INVALID_ARGUMENT,
+      "unknown option '%.*s' for pass 'unroll-scf-for'", (int)name.size,
+      name.data);
+}
+
 iree_status_t loom_scf_unroll_create(loom_pass_t* pass,
                                      iree_string_view_t options_string) {
-  (void)pass;
-  if (!iree_string_view_is_empty(options_string)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "pass 'unroll-scf-for' takes no options");
+  loom_scf_unroll_pass_state_t* state = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      pass->instance_arena, sizeof(*state), (void**)&state));
+  *state = (loom_scf_unroll_pass_state_t){0};
+  if (pass->decoded_options) {
+    for (uint16_t i = 0; i < pass->decoded_options->option_count; ++i) {
+      const loom_pass_decoded_option_t* option =
+          &pass->decoded_options->options[i];
+      if (!option->present) {
+        continue;
+      }
+      if (iree_string_view_equal(option->schema->name,
+                                 IREE_SV("auto-factor"))) {
+        state->auto_factor = option->uint32_value;
+        if (state->auto_factor == 1 || state->auto_factor > 16) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "pass 'unroll-scf-for' option 'auto-factor' must be zero or in "
+              "[2, 16]");
+        }
+        continue;
+      }
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "unknown decoded option '%.*s' for pass 'unroll-scf-for'",
+          (int)option->schema->name.size, option->schema->name.data);
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_pass_options_parse(
+        pass->info->name, options_string,
+        (loom_pass_option_parse_callback_t){
+            .fn = loom_scf_unroll_parse_option,
+            .user_data = state,
+        }));
   }
+  pass->state = state;
   return iree_ok_status();
+}
+
+static uint32_t loom_scf_unroll_auto_factor(loom_pass_t* pass) {
+  const loom_scf_unroll_pass_state_t* state =
+      (const loom_scf_unroll_pass_state_t*)pass->state;
+  return state != NULL ? state->auto_factor : 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -86,6 +159,8 @@ typedef struct loom_scf_unroll_context_t {
   loom_value_fact_table_t* fact_table;
   // True when the caller requested pass report detail rows.
   bool reports_enabled;
+  // Implicit recurrence factor for eligible policy-free loops; zero disables.
+  uint32_t auto_factor;
 } loom_scf_unroll_context_t;
 
 typedef enum loom_scf_unroll_trip_count_state_e {
@@ -373,8 +448,9 @@ static iree_status_t loom_scf_unroll_append_report_detail(
 
 static iree_status_t loom_scf_unroll_append_partial_report_detail(
     const loom_scf_unroll_context_t* context, loom_op_t* op,
-    int64_t unroll_factor, loom_scf_for_unroll_schedule_t schedule,
-    int64_t step, loom_scf_unroll_trip_count_state_t trip_count_state,
+    iree_string_view_t policy, int64_t unroll_factor,
+    loom_scf_for_unroll_schedule_t schedule, int64_t step,
+    loom_scf_unroll_trip_count_state_t trip_count_state,
     const loom_scf_unroll_trip_count_t* trip_count,
     loom_scf_unroll_partial_unroll_flags_t flags) {
   if (!context->reports_enabled) {
@@ -387,8 +463,8 @@ static iree_status_t loom_scf_unroll_append_partial_report_detail(
       IREE_SV("outcome"), IREE_SV("stripmined"));
   fields[field_count++] = loom_pass_report_detail_string_field(
       IREE_SV("op"), loom_op_name(context->module, op));
-  fields[field_count++] = loom_pass_report_detail_string_field(
-      IREE_SV("policy"), IREE_SV("factor"));
+  fields[field_count++] =
+      loom_pass_report_detail_string_field(IREE_SV("policy"), policy);
   fields[field_count++] = loom_pass_report_detail_string_field(
       IREE_SV("schedule"), loom_scf_unroll_schedule_name(schedule));
   fields[field_count++] = loom_pass_report_detail_int64_field(
@@ -1653,22 +1729,125 @@ iree_status_t loom_scf_unroll_emit_full(loom_pass_t* pass,
   return loom_scf_unroll_full_linear(&context, op, yield, &domain, remap);
 }
 
+static bool loom_scf_unroll_scaled_step_fits(
+    const loom_scf_unroll_context_t* context, loom_op_t* op, int64_t step,
+    int64_t factor) {
+  int64_t scaled_step = 0;
+  const loom_scalar_type_t scalar_type = loom_type_element_type(
+      loom_module_value_type(context->module, loom_scf_for_lower_bound(op)));
+  if (!iree_checked_mul_i64(step, factor, &scaled_step)) {
+    return false;
+  }
+  const loom_value_facts_t scaled_facts =
+      loom_value_facts_exact_i64(scaled_step);
+  return scalar_type == LOOM_SCALAR_TYPE_OFFSET
+             ? loom_index_value_facts_fit_unsigned_target_carrier(
+                   &context->fact_table->context, scalar_type, scaled_facts)
+             : loom_index_value_facts_fit_signed_target_carrier(
+                   &context->fact_table->context, scalar_type, scaled_facts);
+}
+
+// Returns true when the facts prove every loop execution performs at most
+// |maximum| iterations. Unknown or overflow-prone ranges conservatively return
+// false so automatic scheduling only rejects loops it can prove short.
+static bool loom_scf_unroll_loop_trip_count_at_most(
+    const loom_value_fact_table_t* facts, loom_op_t* op, int64_t step,
+    int64_t maximum) {
+  if (step <= 0 || maximum < 0) {
+    return false;
+  }
+  const loom_value_facts_t lower =
+      loom_value_fact_table_lookup(facts, loom_scf_for_lower_bound(op));
+  const loom_value_facts_t upper =
+      loom_value_fact_table_lookup(facts, loom_scf_for_upper_bound(op));
+  if (loom_value_facts_is_float(lower) || loom_value_facts_is_float(upper)) {
+    return false;
+  }
+  if (upper.range_hi <= lower.range_lo) {
+    return true;
+  }
+  if (lower.range_lo == INT64_MIN || upper.range_hi == INT64_MAX) {
+    return false;
+  }
+  int64_t span = 0;
+  if (!iree_checked_sub_i64(upper.range_hi, lower.range_lo, &span) ||
+      span <= 0) {
+    return false;
+  }
+  // ceil(span / step) <= maximum without forming span + step - 1.
+  return (span - 1) / step < maximum;
+}
+
+// Policy-free innermost read-only loops with carried values can amortize their
+// memory latency across several iterations through the existing recurrence
+// tile schedule. Keep the selection conservative: explicit schedules always
+// win, small/unknown-effect bodies stay untouched, and code growth is bounded.
+static bool loom_scf_unroll_auto_candidate_eligible(
+    const loom_scf_unroll_context_t* context, loom_op_t* op,
+    iree_arena_allocator_t* scratch_arena) {
+  const uint32_t factor = context->auto_factor;
+  if (factor < 2 || op->result_count == 0 ||
+      op->flags & LOOM_OP_FLAG_DEAD ||
+      loom_scf_unroll_policy_present(op) ||
+      loom_scf_for_pipeline_depth_is_present(op)) {
+    return false;
+  }
+  loom_op_t* yield = NULL;
+  if (!loom_scf_unroll_shape_is_supported(op, &yield)) {
+    return false;
+  }
+  int64_t step = 0;
+  if (!loom_scf_unroll_exact_i64(context->fact_table, loom_scf_for_step(op),
+                                 &step) ||
+      step <= 0) {
+    return false;
+  }
+  loom_scf_unroll_trip_count_t domain = {0};
+  const loom_scf_unroll_trip_count_state_t domain_state =
+      loom_scf_unroll_resolve_trip_count(context, op, &domain);
+  if (domain_state == LOOM_SCF_UNROLL_TRIP_COUNT_EXACT &&
+      domain.count <= factor) {
+    return false;
+  }
+  if (loom_scf_unroll_loop_trip_count_at_most(context->fact_table, op, step,
+                                              factor)) {
+    return false;
+  }
+  if (!loom_scf_unroll_scaled_step_fits(context, op, step, factor)) {
+    return false;
+  }
+  uint32_t operation_count = 0;
+  if (!loom_scf_unroll_recurrence_body_eligible(
+          context->module, op, scratch_arena, &operation_count) ||
+      operation_count > 64 ||
+      (uint64_t)operation_count * factor > 256) {
+    return false;
+  }
+  return true;
+}
+
 static iree_status_t loom_scf_unroll_try_unroll(
-    loom_scf_unroll_context_t* context, loom_op_t* op, bool* out_changed) {
+    loom_scf_unroll_context_t* context, loom_op_t* op, bool allow_auto,
+    bool* out_changed) {
   *out_changed = false;
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
-  if (!loom_scf_unroll_policy_present(op)) {
+  const bool has_policy = loom_scf_unroll_policy_present(op);
+  if (!has_policy && !allow_auto) {
     return loom_scf_unroll_append_policy_absent_report_detail(context, op);
   }
   if (loom_scf_for_pipeline_depth_is_present(op)) {
+    if (!has_policy) {
+      return iree_ok_status();
+    }
     return loom_scf_unroll_emit_policy_error(
         context, op, IREE_SV("pipeline"), 0,
         IREE_SV("consumed by pipeline-scf-for before unroll-scf-for"));
   }
 
-  bool has_unroll_factor = loom_scf_for_unroll_factor_is_present(op);
+  const bool explicit_factor = loom_scf_for_unroll_factor_is_present(op);
+  bool has_unroll_factor = explicit_factor;
   bool has_unroll_policy = loom_scf_for_has_unroll_policy(op);
   bool has_unroll_schedule = loom_scf_for_has_unroll_schedule(op);
   if (has_unroll_factor && has_unroll_policy) {
@@ -1686,11 +1865,27 @@ static iree_status_t loom_scf_unroll_try_unroll(
   if (has_unroll_schedule) {
     unroll_schedule = loom_scf_for_unroll_schedule(op);
   }
+  const bool implicit_auto =
+      allow_auto && !explicit_factor && !has_unroll_policy &&
+      !has_unroll_schedule;
+  if (implicit_auto) {
+    if (context->auto_factor < 2) {
+      return iree_ok_status();
+    }
+    has_unroll_factor = true;
+    unroll_schedule = LOOM_SCF_FOR_UNROLL_SCHEDULE_RECURRENCE;
+  }
   const bool uses_scheduled_tile =
       unroll_schedule != LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
+  const iree_string_view_t policy_name =
+      implicit_auto ? IREE_SV("auto")
+                    : (explicit_factor ? IREE_SV("factor") : IREE_SV("bare"));
 
   loom_op_t* yield = NULL;
   if (!loom_scf_unroll_shape_is_supported(op, &yield)) {
+    if (implicit_auto) {
+      return iree_ok_status();
+    }
     return loom_scf_unroll_emit_policy_error(
         context, op, IREE_SV("unroll"), 0,
         IREE_SV("single-block scf.for with matching scf.yield"));
@@ -1698,7 +1893,10 @@ static iree_status_t loom_scf_unroll_try_unroll(
 
   int64_t unroll_factor = 0;
   uint32_t unroll_factor_u32 = 0;
-  if (has_unroll_factor) {
+  if (implicit_auto) {
+    unroll_factor = (int64_t)context->auto_factor;
+    unroll_factor_u32 = context->auto_factor;
+  } else if (has_unroll_factor) {
     loom_value_id_t unroll_factor_value = loom_scf_for_unroll_factor(op);
     if (!loom_scf_unroll_exact_i64(context->fact_table, unroll_factor_value,
                                    &unroll_factor)) {
@@ -1734,11 +1932,17 @@ static iree_status_t loom_scf_unroll_try_unroll(
     }
     if (!loom_scf_unroll_exact_i64(context->fact_table, loom_scf_for_step(op),
                                    &step)) {
+      if (implicit_auto) {
+        return iree_ok_status();
+      }
       return loom_scf_unroll_emit_policy_error(
           context, op, IREE_SV("step"), 0,
           IREE_SV("positive exact static step"));
     }
     if (step <= 0) {
+      if (implicit_auto) {
+        return iree_ok_status();
+      }
       return loom_scf_unroll_emit_policy_error(
           context, op, IREE_SV("step"), step,
           IREE_SV("positive exact static step"));
@@ -1747,20 +1951,11 @@ static iree_status_t loom_scf_unroll_try_unroll(
   if (has_unroll_factor &&
       (trip_count_state != LOOM_SCF_UNROLL_TRIP_COUNT_EXACT ||
        unroll_factor_u32 != trip_count.count)) {
-    int64_t scaled_step = 0;
-    const loom_scalar_type_t scalar_type = loom_type_element_type(
-        loom_module_value_type(context->module, loom_scf_for_lower_bound(op)));
-    const bool product_fits =
-        iree_checked_mul_i64(step, unroll_factor, &scaled_step);
-    const loom_value_facts_t scaled_facts =
-        loom_value_facts_exact_i64(scaled_step);
-    const bool carrier_fits =
-        scalar_type == LOOM_SCALAR_TYPE_OFFSET
-            ? loom_index_value_facts_fit_unsigned_target_carrier(
-                  &context->fact_table->context, scalar_type, scaled_facts)
-            : loom_index_value_facts_fit_signed_target_carrier(
-                  &context->fact_table->context, scalar_type, scaled_facts);
-    if (!product_fits || !carrier_fits) {
+    if (!loom_scf_unroll_scaled_step_fits(context, op, step,
+                                          unroll_factor)) {
+      if (implicit_auto) {
+        return iree_ok_status();
+      }
       return loom_scf_unroll_emit_policy_error(
           context, op, IREE_SV("unroll_factor"), unroll_factor,
           IREE_SV("step * unroll factor representable in the address carrier"));
@@ -1769,16 +1964,18 @@ static iree_status_t loom_scf_unroll_try_unroll(
   if (trip_count_state != LOOM_SCF_UNROLL_TRIP_COUNT_EXACT) {
     if (uses_scheduled_tile) {
       IREE_RETURN_IF_ERROR(loom_scf_unroll_append_partial_report_detail(
-          context, op, unroll_factor, unroll_schedule, step, trip_count_state,
-          &trip_count, LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_TAIL_LOOP));
+          context, op, policy_name, unroll_factor, unroll_schedule, step,
+          trip_count_state, &trip_count,
+          LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_TAIL_LOOP));
       return loom_scf_unroll_partial_unroll_scheduled(
           context, op, yield, step, unroll_factor_u32,
           /*trip_count=*/NULL, /*tail_loop_required=*/true, unroll_schedule,
           out_changed);
     }
     IREE_RETURN_IF_ERROR(loom_scf_unroll_append_partial_report_detail(
-        context, op, unroll_factor, unroll_schedule, step, trip_count_state,
-        &trip_count, LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_GUARD_TAIL));
+        context, op, policy_name, unroll_factor, unroll_schedule, step,
+        trip_count_state, &trip_count,
+        LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_GUARD_TAIL));
     return loom_scf_unroll_partial_unroll(
         context, op, yield, step, unroll_factor_u32,
         LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_GUARD_TAIL, out_changed);
@@ -1793,8 +1990,8 @@ static iree_status_t loom_scf_unroll_try_unroll(
                           ? 0
                           : LOOM_SCF_UNROLL_PARTIAL_UNROLL_FLAG_TAIL_LOOP;
       IREE_RETURN_IF_ERROR(loom_scf_unroll_append_partial_report_detail(
-          context, op, unroll_factor, unroll_schedule, trip_count.step,
-          trip_count_state, &trip_count, partial_flags));
+          context, op, policy_name, unroll_factor, unroll_schedule,
+          trip_count.step, trip_count_state, &trip_count, partial_flags));
       return loom_scf_unroll_partial_unroll_scheduled(
           context, op, yield, trip_count.step, unroll_factor_u32, &trip_count,
           iree_any_bit_set(partial_flags,
@@ -1802,15 +1999,15 @@ static iree_status_t loom_scf_unroll_try_unroll(
           unroll_schedule, out_changed);
     }
     IREE_RETURN_IF_ERROR(loom_scf_unroll_append_partial_report_detail(
-        context, op, unroll_factor, unroll_schedule, trip_count.step,
-        trip_count_state, &trip_count, partial_flags));
+        context, op, policy_name, unroll_factor, unroll_schedule,
+        trip_count.step, trip_count_state, &trip_count, partial_flags));
     return loom_scf_unroll_partial_unroll(context, op, yield, trip_count.step,
                                           unroll_factor_u32, partial_flags,
                                           out_changed);
   }
   IREE_RETURN_IF_ERROR(loom_scf_unroll_append_report_detail(
-      context, op, has_unroll_factor ? IREE_SV("factor") : IREE_SV("bare"),
-      unroll_schedule, has_unroll_factor ? unroll_factor : -1, &trip_count));
+      context, op, policy_name, unroll_schedule,
+      has_unroll_factor ? unroll_factor : -1, &trip_count));
 
   if (uses_scheduled_tile) {
     return loom_scf_unroll_full_unroll_scheduled(context, op, &trip_count,
@@ -1888,6 +2085,130 @@ static iree_status_t loom_scf_unroll_prepare_descendants(
   return status;
 }
 
+typedef struct loom_scf_unroll_auto_loop_t {
+  // Source loop handle, retained for this function snapshot.
+  loom_op_t* op;
+  // A nested source loop exists anywhere inside this loop's body.
+  bool has_child_loop;
+} loom_scf_unroll_auto_loop_t;
+
+typedef struct loom_scf_unroll_auto_active_t {
+  // Enclosing candidate ordinal.
+  uint32_t ordinal;
+  // Walker nesting depth of that enclosing loop.
+  uint32_t depth;
+} loom_scf_unroll_auto_active_t;
+
+typedef struct loom_scf_unroll_auto_collector_t {
+  // Module being traversed.
+  loom_module_t* module;
+  // Scratch arena owning candidates and active ancestry.
+  iree_arena_allocator_t* arena;
+  // Collected loops in source preorder.
+  loom_scf_unroll_auto_loop_t* loops;
+  iree_host_size_t loop_count;
+  iree_host_size_t loop_capacity;
+  // Active enclosing loop ordinals paired with walker depths.
+  loom_scf_unroll_auto_active_t* active;
+  iree_host_size_t active_count;
+  iree_host_size_t active_capacity;
+} loom_scf_unroll_auto_collector_t;
+
+static iree_status_t loom_scf_unroll_auto_collect(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  *out_result = LOOM_WALK_CONTINUE;
+  loom_scf_unroll_auto_collector_t* collector = user_data;
+  while (collector->active_count > 0 &&
+         collector->active[collector->active_count - 1].depth >=
+             context->depth) {
+    --collector->active_count;
+  }
+  if (!loom_scf_for_isa(op)) {
+    return iree_ok_status();
+  }
+  if (collector->active_count > 0) {
+    collector->loops[collector->active[collector->active_count - 1].ordinal]
+        .has_child_loop = true;
+  }
+  if (collector->loop_count == collector->loop_capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        collector->arena, collector->loop_count,
+        collector->loop_count + 1, sizeof(*collector->loops),
+        &collector->loop_capacity, (void**)&collector->loops));
+  }
+  const uint32_t ordinal = (uint32_t)collector->loop_count++;
+  collector->loops[ordinal] =
+      (loom_scf_unroll_auto_loop_t){.op = op, .has_child_loop = false};
+  if (collector->active_count == collector->active_capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        collector->arena, collector->active_count,
+        collector->active_count + 1, sizeof(*collector->active),
+        &collector->active_capacity, (void**)&collector->active));
+  }
+  collector->active[collector->active_count++] =
+      (loom_scf_unroll_auto_active_t){.ordinal = ordinal,
+                                      .depth = context->depth};
+  return iree_ok_status();
+}
+
+// Auto selection runs once over the original function snapshot. Only
+// innermost policy-free loops are candidates, so rewriting one loop cannot
+// invalidate another candidate and generated main/tail loops are not revisited.
+static iree_status_t loom_scf_unroll_auto_phase(
+    loom_scf_unroll_context_t* context, loom_func_like_t function,
+    iree_arena_allocator_t* arena, bool* out_changed) {
+  *out_changed = false;
+  if (context->auto_factor < 2) {
+    return iree_ok_status();
+  }
+  loom_scf_unroll_auto_collector_t collector = {
+      .module = context->module,
+      .arena = arena,
+  };
+  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
+  IREE_RETURN_IF_ERROR(loom_walk_function(
+      context->module, function, LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){.fn = loom_scf_unroll_auto_collect,
+                             .user_data = &collector},
+      &walk_result));
+  bool has_candidate = false;
+  for (iree_host_size_t i = 0; i < collector.loop_count; ++i) {
+    const loom_scf_unroll_auto_loop_t* loop = &collector.loops[i];
+    if (!loop->has_child_loop &&
+        !loom_scf_unroll_policy_present(loop->op) &&
+        !loom_scf_for_pipeline_depth_is_present(loop->op)) {
+      has_candidate = true;
+      break;
+    }
+  }
+  if (!has_candidate) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_pass_value_facts_acquire(
+      context->pass, context->module,
+      loom_pass_value_fact_scope_conditioned_function_for_target(
+          function, loom_target_function_version_target_facts(
+                        context->pass->function_version)),
+      &context->fact_table));
+  for (iree_host_size_t i = 0;
+       i < collector.loop_count &&
+       !loom_pass_has_error_diagnostics(context->pass) &&
+       !iree_any_bit_set(collector.loops[i].op->flags, LOOM_OP_FLAG_DEAD);
+       ++i) {
+    loom_op_t* op = collector.loops[i].op;
+    if (collector.loops[i].has_child_loop ||
+        !loom_scf_unroll_auto_candidate_eligible(context, op, arena)) {
+      continue;
+    }
+    bool changed = false;
+    IREE_RETURN_IF_ERROR(loom_scf_unroll_try_unroll(
+        context, op, /*allow_auto=*/true, &changed));
+    *out_changed = *out_changed || changed;
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_scf_unroll_process_function_once(
     loom_scf_unroll_context_t* context, loom_func_like_t function,
     iree_arena_allocator_t* arena, bool* out_changed) {
@@ -1924,8 +2245,8 @@ static iree_status_t loom_scf_unroll_process_function_once(
        i < worklist.count && !loom_pass_has_error_diagnostics(context->pass);
        ++i) {
     bool changed = false;
-    IREE_RETURN_IF_ERROR(
-        loom_scf_unroll_try_unroll(context, worklist.items[i].op, &changed));
+    IREE_RETURN_IF_ERROR(loom_scf_unroll_try_unroll(
+        context, worklist.items[i].op, /*allow_auto=*/false, &changed));
     *out_changed = *out_changed || changed;
   }
   return iree_ok_status();
@@ -1950,6 +2271,7 @@ iree_status_t loom_scf_unroll_run(loom_pass_t* pass, loom_module_t* module,
       .module = module,
       .rewriter = &rewriter,
       .reports_enabled = loom_pass_report_is_enabled(pass),
+      .auto_factor = loom_scf_unroll_auto_factor(pass),
   };
 
   iree_status_t status = iree_ok_status();
@@ -1957,12 +2279,23 @@ iree_status_t loom_scf_unroll_run(loom_pass_t* pass, loom_module_t* module,
   iree_arena_initialize(pass->arena->block_pool, &scratch_arena);
   bool changed = true;
   bool any_changed = false;
+  bool auto_pending = context.auto_factor >= 2;
   while (iree_status_is_ok(status) && changed &&
          !loom_pass_has_error_diagnostics(pass)) {
     changed = false;
     iree_arena_reset(&scratch_arena);
-    status = loom_scf_unroll_process_function_once(&context, function,
-                                                   &scratch_arena, &changed);
+    if (auto_pending) {
+      auto_pending = false;
+      status = loom_scf_unroll_auto_phase(&context, function, &scratch_arena,
+                                          &changed);
+      if (iree_status_is_ok(status) && !changed) {
+        status = loom_scf_unroll_process_function_once(
+            &context, function, &scratch_arena, &changed);
+      }
+    } else {
+      status = loom_scf_unroll_process_function_once(
+          &context, function, &scratch_arena, &changed);
+    }
     if (changed) {
       any_changed = true;
       loom_pass_value_fact_owner_invalidate(pass->value_facts);

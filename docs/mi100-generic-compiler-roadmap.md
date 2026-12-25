@@ -579,3 +579,77 @@ alternating pre-item-9 and item-9 compiler binaries):
     were below all three pre-item-9 samples. The reliable resource evidence is
     the removed instructions/code/barrier per fused pair; the timing gain is
     modest and workload-dependent.
+
+## Round 2 — Automatic loop scheduling follow-ups
+
+Date: 2026-12-25
+
+Status: implemented; gates passing.
+
+These are generic SCF pass adjustments; no model package, quantization
+format, or target architecture was changed.
+
+### Auto-pipeline small-trip gate
+
+- `loom/src/loom/transforms/scf/scf_pipeline.c`: automatic
+  `pipeline-scf-for{auto-depth=D}` now rejects policy-free loops whose facts
+  prove every possible trip count is at most `D`. This avoids generating
+  prologue/drain and guarded-loop overhead for loops too short to amortize a
+  pipeline queue. Ranged bounds are handled conservatively; unknown, floating,
+  overflow-prone, or unbounded trip counts still fail open to the existing
+  auto selection path. Explicit `pipeline(...)` policies are untouched.
+- Tests: two new cases in
+  `loom/src/loom/transforms/scf/test/scf_pipeline_auto.loom-test` (short exact
+  two-trip loop and ranged two-trip loop) verify both stay structured under
+  `pipeline-scf-for{auto-depth=2}`.
+
+### Auto-unroll recurrence selection
+
+- `loom/src/loom/transforms/scf/scf_unroll.c`: added `unroll-scf-for`
+  option `auto-factor` (0 or [2,16]). When enabled, a one-time pre-phase
+  snapshots the function's loops and schedules only innermost, policy-free,
+  single-block loops with carried results, at least one load, dependent
+  consumer work, read-only effects (no writes or ordered operations), body
+  scheduling units <= 64, proven trip count > factor, and a scaled step that
+  fits the index carrier. Scheduled selection reuses the existing recurrence
+  tile schedule at the auto factor. Because candidates are collected once from
+  the pre-pass function, generated main/tail loops are not revisited and code
+  growth is bounded (materialized operations <= 256 per loop).
+- `loom/src/loom/transforms/scf/scf_unroll_tile.{h,c}`: added
+  `loom_scf_unroll_recurrence_body_eligible`, a side-effect-free body preflight
+  using the same schedule classifier as recurrence tiling.
+- `loom/src/loom/pass/builtin_registry.c`: registered the `auto-factor` option
+  schema and creator parsing; `loom/src/loom/target/pipeline.c` invokes
+  `unroll-scf-for{auto-factor=4}` in the target source loop unrolling stage.
+- Tests:
+  - New `loom/src/loom/transforms/scf/test/scf_unroll_auto.loom-test` covers
+    automatic recurrence scheduling, single-pass (non-repeated) unrolling,
+    explicit unroll precedence, pipeline policy skip, write-body skip, short
+    trip-count skip, innermost-only selection, and resultless loop skip.
+  - Updated `divergent_loop_carry` and `memory_global` source-low goldens:
+    eligible read-only accumulation loops now select 4x recurrence scheduling
+    (with tail loops when the static trip count is not divisible).
+
+Isolated microbenchmark notes (current compiler binary vs the pre-round
+`/tmp/lb_depth2` compiler wrapper, gfx908, one benchmark at a time):
+- `attend_selected`: 401 -> 232.8 us (-42%), 730 instructions, VGPR 28,
+  90% occupancy.
+- `gemv_q8_0`: 64.2 -> 57.9 us (short exact-trip loop no longer auto-pipelined;
+  minimal body does not benefit from recurrence tiling).
+- `grouped active64` fixture: ~82 -> ~78 us (-5-6%).
+- `sparse_qk` decode fixture: 81.0 -> 56.4 us (-30%).
+- `sparse_qk` prefill fixture: 1251.8 -> 1021.9 us (-18%).
+- Routing triple fixture: 2496.5 -> 2302.1 us (-8%).
+- `wide_row` and `macro64` fixtures were unchanged by auto-unroll in these
+  isolated runs.
+
+Caveats: these are isolated fixture measurements on an idle MI100 whose
+`rocm-smi` clocks show 300 MHz sclk / 1200 MHz mclk until load ramps; treat
+the percentages as relative codegen evidence rather than served end-to-end
+claims until the aggregated served model benchmark is rerun.
+
+Targeted verification:
+- `//loom/src/loom/transforms/scf/test:all` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (467 pass,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS

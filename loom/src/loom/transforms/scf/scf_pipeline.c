@@ -317,6 +317,36 @@ static iree_status_t loom_scf_pipeline_collect_loop(
 // recomputing the entire function for each loop would make this pass quadratic
 // even when clearing depth-one policies. Body plans still follow postorder so
 // parents see their children's reconstructed bodies.
+// Returns true when every possible trip count of a positive-step counted loop
+// is at most |maximum|. Ranged bounds are allowed; unbounded or overflowing
+// ranges conservatively return false. Automatic scheduling uses this to avoid
+// prologue/drain and guarded-branch overhead on tiny loops whose body cannot
+// amortize a queue.
+static bool loom_scf_pipeline_trip_count_at_most(
+    const loom_value_facts_t* lower_bound,
+    const loom_value_facts_t* upper_bound, int64_t step, int64_t maximum) {
+  if (step <= 0 || maximum < 0 ||
+      loom_value_facts_is_float(*lower_bound) ||
+      loom_value_facts_is_float(*upper_bound)) {
+    return false;
+  }
+  if (upper_bound->range_hi <= lower_bound->range_lo) {
+    return true;
+  }
+  if (lower_bound->range_lo == INT64_MIN ||
+      upper_bound->range_hi == INT64_MAX) {
+    return false;
+  }
+  int64_t span = 0;
+  if (!iree_checked_sub_i64(upper_bound->range_hi, lower_bound->range_lo,
+                            &span) ||
+      span <= 0) {
+    return false;
+  }
+  // ceil(span / step) <= maximum without forming span + step - 1.
+  return (span - 1) / step < maximum;
+}
+
 static bool loom_scf_pipeline_resolve_loop_plan_facts(
     loom_module_t* module, loom_value_fact_table_t* facts,
     loom_scf_pipeline_loop_t* loop, int64_t depth, bool auto_pipeline) {
@@ -334,16 +364,12 @@ static bool loom_scf_pipeline_resolve_loop_plan_facts(
           loom_value_facts_uniform_scope(loop->plan.pipeline.lower_bound),
           loom_value_facts_uniform_scope(upper_bound)),
   };
-  if (auto_pipeline &&
-      loom_value_facts_is_exact(loop->plan.pipeline.lower_bound)) {
-    int64_t lower = 0;
-    int64_t upper = 0;
+  if (auto_pipeline) {
     int64_t step = 0;
-    if (loom_value_facts_as_exact_i64(loop->plan.pipeline.lower_bound,
-                                      &lower) &&
-        loom_value_facts_as_exact_i64(upper_bound, &upper) &&
-        loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) &&
-        step > 0 && upper <= lower) {
+    if (loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) &&
+        step > 0 &&
+        loom_scf_pipeline_trip_count_at_most(
+            &loop->plan.pipeline.lower_bound, &upper_bound, step, depth)) {
       return false;
     }
   }
