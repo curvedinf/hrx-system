@@ -160,12 +160,38 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   immediate mismatch row). The commands are present in the Mistral5 assembly;
   service-side speculative control selection still needs to be enabled in the
   package configuration.
-- Remaining Stage 4 gaps: package control still uses the ordinary non-
-  speculative epoch path until speculative assembly/control selection is
-  enabled, and a recipe-sampling multi-session W1–W5 run remains; the acceptance
-  tool currently accepts only recorded greedy diagnostics with explicit
-  opt-in. Full multi-row service-level concurrency validation still requires
-  running that recipe workload.
+- Wired Mistral5 draft control into the package execution product:
+  - `ordinary_control.loom` gained default-disabled speculation hooks for
+    epoch encoding, publication and epoch dispatch so ordinary architectures
+    remain on the unchanged path.
+  - `lib/architectures/mistral5/control_speculation.loom` enables draft
+    packages when the prepared control state carries a nonzero depth at offset
+    68 (with the propose stage id at offset 64): it encodes compact per-row
+    anchors, dispatches `@mistral5_mtp_propose` and `@mistral5_mtp_accept`
+    through `runner.execute_6`, transfers accepted counts/token bank through
+    feedback slots 1/2, and publishes per-span progress with accepted counts,
+    output tokens and proposal counts.
+  - `lib/architectures/mistral5/speculative.loom` adds the package stage roots
+    `@mistral5_mtp_propose` and `@mistral5_mtp_accept`, configured by
+    `@mistral5.mtp.depth`, launching the landed proposal and acceptance-vector
+    kernels.
+  - Mistral5 preparation admits `0 <= draft_depth <= 15` (bounded by
+    prefill capacity), declares the two draft stages with depth configuration,
+    stores draft metadata in reserved sampling words (preserved by
+    `sampling.loom` `bind_request`), and allocates committed/results/cache/
+    table roots for the draft stage buffers.
+  - Added `//lib/loom_port/testing:mistral5_prepare_draft_test` verifying stage
+    admission, configuration, state metadata and allocation/geometry records,
+    and extended `epoch_control_test` with Mistral5 source/bytecode products
+    covering draft encoding, publication and proposal/acceptance dispatch.
+- Remaining Stage 4 gaps: the acceptance stage consumes target candidate
+  predictions from the residual packet, but the target model's verification
+  producer and recurrent-cache rollback/commit path for those predictions are
+  not yet implemented, so end-to-end draft serving cannot be claimed; and a
+  recipe-sampling multi-session W1–W5 run remains. The acceptance tool
+  currently accepts only recorded greedy diagnostics with explicit opt-in.
+  Full multi-row service-level concurrency validation still requires running
+  that recipe workload.
 
 ## Validation performed (no new benchmarks)
 
@@ -187,6 +213,19 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   projection_mma 20).
 - `//lib/serving:compiled_assets` and `//lib/loom_port:gguf_model_builder`:
   build PASS with the sampling policy linked and the sampling output path.
+- `//lib/serving/testing:epoch_control_test`: 50 tests, PASS (including new
+  Mistral5 draft encode/publish/propose-accept dispatch tests for source and
+  bytecode products).
+- `//lib/loom_port/testing:mistral5_prepare_draft_test`: PASS.
+- `//lib/serving/testing:assembly_contract_test`: 4/4 shards PASS.
+- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS (projection 102,
+  routing 6, expert 7, projection_mma 20).
+- `//lib/architectures/mistral5:{implementation,prepare_library,execution}` and
+  `//lib/loom_port:gguf_model_builder`: build PASS.
+- Recorded evidence only: `//tools/mi100:w1_w5_gate_test` and
+  `//tools/mi100:final_acceptance_test` PASS; the existing capture still
+  reports `accepted: True | recipe_sampling: False | diagnostic_only: True`
+  with explicit `--allow-greedy-diagnostic`.
 
 ## Previously recorded benchmark evidence (not re-run)
 
