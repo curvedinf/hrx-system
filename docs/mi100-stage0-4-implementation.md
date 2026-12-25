@@ -152,11 +152,20 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   and included it in the Mistral5 assembly alongside the acceptance-vector
   kernel. Added `gfx908.mtp_propose_repeat` correctness scenario verifying
   anchor expansion into draft-depth candidate slots.
-- Remaining Stage 4 gaps: the proposal stage command is not yet selected by the
-  Mistral5 package control program, and a recipe-sampling multi-session W1–W5
-  run remains; the acceptance tool currently accepts only recorded greedy
-  diagnostics with explicit opt-in. Full multi-row service-level concurrency
-  validation still requires running that recipe workload.
+- Wired public Mistral5 proposal/verification command seams in
+  `lib/architectures/mistral5/drafter.loom`: `@loom_port.model.propose` launches
+  the proposal kernel and `@loom_port.model.verify_accept` launches the greedy
+  acceptance-vector kernel. Added `gfx908.mtp_propose_accept_pipeline` scenario
+  executing proposal followed by acceptance on device (full match row and
+  immediate mismatch row). The commands are present in the Mistral5 assembly;
+  service-side speculative control selection still needs to be enabled in the
+  package configuration.
+- Remaining Stage 4 gaps: package control still uses the ordinary non-
+  speculative epoch path until speculative assembly/control selection is
+  enabled, and a recipe-sampling multi-session W1–W5 run remains; the acceptance
+  tool currently accepts only recorded greedy diagnostics with explicit
+  opt-in. Full multi-row service-level concurrency validation still requires
+  running that recipe workload.
 
 ## Validation performed (no new benchmarks)
 
