@@ -147,8 +147,13 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   `//tools/mi100:final_acceptance_test` PASS and the existing greedy capture
   reports `accepted: True | recipe_sampling: False | diagnostic_only: True |
   captures: 1` with explicit diagnostic opt-in.
-- Remaining Stage 4 gaps: NemoChonk drafter proposal execution is not yet wired
-  into the package control program, and a recipe-sampling multi-session W1–W5
+- Added `lib/kernels/mistral5/propose.loom` implementing the deterministic
+  anchor-repeat drafter proposal stage body `@mistral5.propose_repeat_anchor`
+  and included it in the Mistral5 assembly alongside the acceptance-vector
+  kernel. Added `gfx908.mtp_propose_repeat` correctness scenario verifying
+  anchor expansion into draft-depth candidate slots.
+- Remaining Stage 4 gaps: the proposal stage command is not yet selected by the
+  Mistral5 package control program, and a recipe-sampling multi-session W1–W5
   run remains; the acceptance tool currently accepts only recorded greedy
   diagnostics with explicit opt-in. Full multi-row service-level concurrency
   validation still requires running that recipe workload.
