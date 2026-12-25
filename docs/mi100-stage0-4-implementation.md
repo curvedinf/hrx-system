@@ -133,10 +133,18 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   bounded row validation, multi-row state encoding, span-count validation,
   and metadata sampling records moved to offset 1804 to avoid per-span option
   collisions. Updated `epoch_control_test.cc` for the widened contract.
-- Remaining Stage 4 gaps: NemoChonk drafter/MTP execution and a recipe-sampling
-  multi-session W1–W5 run (the gate currently accepts only recorded greedy
-  diagnostics with explicit opt-in). Full multi-row service-level concurrency
-  validation still requires running that recipe workload.
+- Added Mistral5 greedy MTP/speculative acceptance-vector kernel
+  `lib/kernels/mistral5/accept.loom` (`@mistral5.accept_greedy_vector`) and
+  included it in the Mistral5 assembly. It compares draft prefixes against
+  target candidate vectors per row, publishes per-row accepted counts and
+  offsets, and emits accepted draft tokens plus the target replacement token.
+  Added `gfx908.mtp_accept_vector` correctness scenario covering zero matches,
+  partial matches and full matches.
+- Remaining Stage 4 gaps: NemoChonk drafter proposal execution is not yet wired
+  into the package control program, and a recipe-sampling multi-session W1–W5
+  run remains; the gate currently accepts only recorded greedy diagnostics with
+  explicit opt-in. Full multi-row service-level concurrency validation still
+  requires running that recipe workload.
 
 ## Validation performed (no new benchmarks)
 
