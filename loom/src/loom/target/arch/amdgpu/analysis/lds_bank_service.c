@@ -59,6 +59,41 @@ loom_amdgpu_lds_bank_service_model_lookup(
   return NULL;
 }
 
+bool loom_amdgpu_lds_bank_service_model_set_geometry(
+    loom_amdgpu_lds_bank_service_model_set_ordinal_t model_set_ordinal,
+    loom_amdgpu_lds_bank_service_geometry_t* out_geometry) {
+  *out_geometry = (loom_amdgpu_lds_bank_service_geometry_t){0};
+  if (model_set_ordinal ==
+      LOOM_AMDGPU_LDS_BANK_SERVICE_MODEL_SET_ORDINAL_NONE) {
+    return false;
+  }
+  IREE_ASSERT(model_set_ordinal <
+              IREE_ARRAYSIZE(kAmdgpuLdsBankServiceModelSets));
+  const loom_amdgpu_lds_bank_service_model_set_t* model_set =
+      &kAmdgpuLdsBankServiceModelSets[model_set_ordinal];
+  if (model_set->count == 0) {
+    return false;
+  }
+  const loom_amdgpu_lds_bank_service_model_t* first =
+      &model_set->bindings[0].model;
+  for (iree_host_size_t i = 1; i < model_set->count; ++i) {
+    const loom_amdgpu_lds_bank_service_model_t* model =
+        &model_set->bindings[i].model;
+    if (model->bank_count != first->bank_count ||
+        model->bank_word_byte_count != first->bank_word_byte_count) {
+      return false;
+    }
+  }
+  if (first->bank_count == 0 || first->bank_word_byte_count == 0) {
+    return false;
+  }
+  *out_geometry = (loom_amdgpu_lds_bank_service_geometry_t){
+      .bank_count = first->bank_count,
+      .bank_word_byte_count = first->bank_word_byte_count,
+  };
+  return true;
+}
+
 iree_string_view_t loom_amdgpu_lds_bank_service_evidence_class_name(
     loom_amdgpu_lds_bank_service_evidence_class_t evidence_class) {
   switch (evidence_class) {

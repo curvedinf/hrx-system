@@ -17,6 +17,7 @@
 #include "loom/ops/cfg/ops.h"
 #include "loom/ops/ref/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/util/cfg_graph.h"
 
 struct loom_low_lower_structural_boundary_t {
   // Next receiving signature in source traversal order.
@@ -241,10 +242,69 @@ static iree_status_t loom_low_lower_structural_plan_types(
 iree_status_t loom_low_lower_structural_plan_block(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_block_t* source_block) {
-  return loom_low_lower_structural_plan_types(
+  const bool retain_bindings =
+      source_block->parent_region == loom_func_like_body(context->source_function);
+  IREE_RETURN_IF_ERROR(loom_low_lower_structural_plan_types(
       context, source_op, source_block->arg_ids, source_block->arg_count,
-      source_block->parent_region ==
-          loom_func_like_body(context->source_function));
+      retain_bindings));
+  if (!retain_bindings || context->policy->join_result_type == NULL ||
+      source_block->arg_count == 0 ||
+      context->result->error_count != 0 ||
+      loom_low_lower_context_diagnostic_limit_reached(context)) {
+    return iree_ok_status();
+  }
+  const loom_value_fact_cfg_region_t* cfg = loom_low_lower_context_cfg(context);
+  const iree_host_size_t block_index =
+      loom_cfg_graph_block_index(&cfg->graph, source_block);
+  if (block_index == 0 || block_index == IREE_HOST_SIZE_MAX ||
+      block_index > UINT16_MAX) {
+    return iree_ok_status();
+  }
+  const loom_region_t* body = loom_func_like_body(context->source_function);
+  const loom_cfg_block_index_span_t predecessors =
+      loom_cfg_graph_predecessors(&cfg->graph, (uint16_t)block_index);
+  for (uint16_t arg_index = 0; arg_index < source_block->arg_count;
+       ++arg_index) {
+    const loom_value_id_t arg_id = source_block->arg_ids[arg_index];
+    if (!loom_low_lower_value_binding_type_is_planned(context, arg_id) ||
+        !loom_type_is_vector(
+            loom_module_value_type(context->module, arg_id))) {
+      continue;
+    }
+    loom_type_t state_type =
+        loom_low_lower_value_binding_type(context, arg_id);
+    for (iree_host_size_t p = 0; p < predecessors.count; ++p) {
+      const loom_block_t* predecessor =
+          loom_region_const_block(body, predecessors.values[p]);
+      const loom_op_t* terminator =
+          predecessor != NULL ? predecessor->last_op : NULL;
+      const loom_value_id_t* incoming = NULL;
+      uint16_t incoming_count = 0;
+      if (terminator == NULL ||
+          !loom_cfg_terminator_payload_for_successor(
+              terminator, source_block, &incoming, &incoming_count) ||
+          arg_index >= incoming_count) {
+        continue;
+      }
+      loom_type_t incoming_type = loom_type_none();
+      IREE_RETURN_IF_ERROR(loom_low_lower_map_value(
+          context, terminator, incoming[arg_index], &incoming_type));
+      if (loom_type_equal(state_type, incoming_type)) {
+        continue;
+      }
+      const loom_type_t source_type = loom_module_value_type(
+          context->module, incoming[arg_index]);
+      const loom_type_t joined =
+          context->policy->join_result_type(source_type, state_type,
+                                            incoming_type);
+      if (loom_type_kind(joined) != LOOM_TYPE_NONE) {
+        state_type = joined;
+      }
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_low_lower_plan_value_type(context, arg_id, state_type));
+  }
+  return iree_ok_status();
 }
 
 loom_type_t loom_low_lower_structural_block_argument_type(
@@ -356,6 +416,13 @@ iree_status_t loom_low_lower_structural_plan_op(
         body->arg_ids[0], body->arg_ids[0], body->arg_ids[0]};
     IREE_RETURN_IF_ERROR(loom_low_lower_structural_plan_boundary(
         context, source_op, 0, bound_receivers, 3));
+    const loom_block_t* body_block =
+        loom_region_const_entry_block(loom_scf_for_body(source_op));
+    loom_op_t* yield = body_block != NULL ? body_block->last_op : NULL;
+    loom_value_slice_t yielded =
+        yield != NULL && loom_scf_yield_isa(yield)
+            ? loom_scf_yield_values(yield)
+            : (loom_value_slice_t){0};
     for (uint16_t i = 0; i < iter_args.count; ++i) {
       loom_type_t state_type = loom_type_none();
       IREE_RETURN_IF_ERROR(loom_low_lower_map_value(
@@ -363,6 +430,10 @@ iree_status_t loom_low_lower_structural_plan_op(
       IREE_RETURN_IF_ERROR(loom_low_lower_structural_join_type(
           context, source_op, loom_op_const_results(source_op)[i],
           &state_type));
+      if (i < yielded.count) {
+        IREE_RETURN_IF_ERROR(loom_low_lower_structural_join_type(
+            context, source_op, yielded.values[i], &state_type));
+      }
       if (context->result->error_count != 0) {
         return iree_ok_status();
       }

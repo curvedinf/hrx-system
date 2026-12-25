@@ -536,6 +536,23 @@ iree_status_t loom_target_residency_query(
     iree_host_size_t direct_resource_unit_count, iree_arena_allocator_t* arena,
     loom_target_residency_query_t* out_query);
 
+// Plans per-direct-resource upper bounds that recover the next higher residency
+// tier without changing the launch geometry.
+//
+// |direct_resource_units| and |out_max_units| are dense by direct resource ID
+// and contain |direct_resource_unit_count| entries. Entries that do not need
+// tightening remain UINT32_MAX. The plan reduces every limiting direct resource
+// and greedily sheds derived-resource contributions from their member classes.
+// The caller retries allocation with the resulting limits; a failed or spilling
+// allocation is simply rejected and the original frame retained. Returns
+// OK with |out_has_plan| false when no higher tier is attainable within the
+// view's ceiling.
+iree_status_t loom_target_residency_plan_next_better_limits(
+    loom_target_residency_view_t view,
+    const uint32_t* direct_resource_units,
+    iree_host_size_t direct_resource_unit_count, iree_arena_allocator_t* arena,
+    uint32_t* out_max_units, bool* out_has_plan);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

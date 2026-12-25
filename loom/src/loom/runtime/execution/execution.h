@@ -171,6 +171,36 @@ iree_status_t loom_runtime_execution_dispatch(
     iree_hal_executable_function_t function, iree_hal_dispatch_config_t config,
     iree_hal_buffer_ref_list_t bindings, uint64_t* out_value);
 
+// One dispatch entry in an ordered batch submission. The entry describes a
+// buffer-only executable function; constants may be empty. Bindings borrow
+// backing storage through the call and are captured by the recording.
+typedef struct loom_runtime_execution_dispatch_request_t {
+  // Executable belonging to this execution's dispatch queue family.
+  iree_hal_executable_t* executable;
+  // Executable-local entry resolved from |executable|.
+  iree_hal_executable_function_t function;
+  // Static dispatch geometry for |function|.
+  iree_hal_dispatch_config_t config;
+  // Optional ABI constants, borrowed and captured by the recording.
+  iree_const_byte_span_t constants;
+  // Buffer bindings in HAL binding-slot order.
+  iree_hal_buffer_ref_list_t bindings;
+} loom_runtime_execution_dispatch_request_t;
+
+// Enqueues an ordered sequence of direct dispatches as one command-batch
+// submission on the work timeline. The runtime records one one-shot command
+// buffer containing each dispatch in array order, with an acquire visibility
+// edge at entry, a full dispatch-domain visibility barrier between consecutive
+// dispatches, and a release edge at exit. The complete batch publishes one
+// accepted work value on success. A one-entry batch may take the direct queue
+// dispatch path. A synchronous rejection publishes no accepted timeline value;
+// no command buffer or dispatch is left partially recorded. |out_value| receives
+// the accepted work value and must be non-null.
+iree_status_t loom_runtime_execution_dispatch_batch(
+    loom_runtime_execution_t* execution, iree_host_size_t dispatch_count,
+    const loom_runtime_execution_dispatch_request_t* dispatches,
+    uint64_t* out_value);
+
 // Enqueues one transfer batch on the work timeline. UPDATE captures its source
 // before return. Small control batches also capture UPLOAD sources. Callers
 // supplying UPLOAD keep the source readable through completion to admit bulk

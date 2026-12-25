@@ -36,27 +36,65 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %output_view = resource<hal_binding> {extent = 256, index = 2, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %loop_begin = s_mov_b32 0
   %loop_step = s_mov_b32 1
-  %39 = v_lshlrev_b32_src0_inline %lane, 2
-  %upper_bound = global_load_b32_saddr %39, %upper_bound_view
-  %41 = v_mov_b32_copy %loop_begin
-  %42 = v_mov_b32 0
-  %44 = s_mov_b64_exec_read
-  low.br ^_bb1(%41: reg<amdgpu.vgpr>, %42: reg<amdgpu.vgpr>)
-^_bb1(%position: reg<amdgpu.vgpr>, %running_count: reg<amdgpu.vgpr>):
-  %43 = v_cmp_lt_i32 %position, %upper_bound
-  %45, %46 = s_and_saveexec_b64 %43
-  low.cond_br %46, ^_bb2, ^_bb3 : reg<amdgpu.scc>
-^_bb2:
-  %47 = v_lshlrev_b32_src0_inline %position, 2
-  %value = global_load_b32_saddr %47, %value_view
-  %next_count = v_add_u32 %running_count, %value
-  %50 = v_add_u32 %loop_step, %position
-  low.br ^_bb1(%50: reg<amdgpu.vgpr>, %next_count: reg<amdgpu.vgpr>)
+  %82 = v_lshlrev_b32_src0_inline %lane, 2
+  %upper_bound = global_load_b32_saddr %82, %upper_bound_view
+  %84 = v_cmp_lt_i32_src0_inline %upper_bound {lhs = 1}
+  %85, %86 = s_and_saveexec_b64 %84
+  low.cond_br %86, ^_bb1, ^_bb9 : reg<amdgpu.scc>
+^_bb1:
+  %90 = v_mov_b32 0
+  %value$91 = global_load_b32_saddr %90, %value_view
+  %92 = v_mov_b32_copy %loop_step
+  %95 = s_mov_b64_exec_read
+  low.br ^_bb2(%92: reg<amdgpu.vgpr>, %90: reg<amdgpu.vgpr>, %value$91: reg<amdgpu.vgpr>)
+^_bb2(%bounded_position: reg<amdgpu.vgpr>, %63: reg<amdgpu.vgpr>, %64: reg<amdgpu.vgpr>):
+  %94 = v_cmp_lt_i32 %bounded_position, %upper_bound
+  %96, %97 = s_and_saveexec_b64 %94
+  low.cond_br %97, ^_bb3, ^_bb11 : reg<amdgpu.scc>
 ^_bb3:
-  s_mov_b64_exec %44
-  %51 = v_lshlrev_b32_src0_inline %lane, 2
-  global_store_b32_saddr %51, %running_count, %output_view
+  %98 = v_lshlrev_b32_src0_inline %bounded_position, 2
+  %value$99 = global_load_b32_saddr %98, %value_view
+  %next_count$100 = v_add_u32 %63, %64
+  %101 = v_add_u32 %loop_step, %bounded_position
+  low.br ^_bb2(%101: reg<amdgpu.vgpr>, %next_count$100: reg<amdgpu.vgpr>, %value$99: reg<amdgpu.vgpr>)
+^_bb8(%count$68: reg<amdgpu.vgpr>):
+  %89 = s_andn2_b64_exec %85, %84
+  low.cond_br %89, ^_bb4, ^_bb10 : reg<amdgpu.scc>
+^_bb4:
+  %103 = v_mov_b32_copy %loop_begin
+  %104 = v_mov_b32 0
+  %106 = s_mov_b64_exec_read
+  low.br ^_bb5(%103: reg<amdgpu.vgpr>, %104: reg<amdgpu.vgpr>)
+^_bb5(%65: reg<amdgpu.vgpr>, %66: reg<amdgpu.vgpr>):
+  %105 = v_cmp_lt_i32 %65, %upper_bound
+  %107, %108 = s_and_saveexec_b64 %105
+  low.cond_br %108, ^_bb6, ^_bb12 : reg<amdgpu.scc>
+^_bb6:
+  %109 = v_mov_b32 0
+  %value$110 = global_load_b32_saddr %109, %value_view
+  %next_count$111 = v_add_u32 %66, %value$110
+  %112 = v_mov_b32_copy %loop_step
+  low.br ^_bb5(%112: reg<amdgpu.vgpr>, %next_count$111: reg<amdgpu.vgpr>)
+^_bb7(%count$67: reg<amdgpu.vgpr>):
+  %113 = v_lshlrev_b32_src0_inline %lane, 2
+  global_store_b32_saddr %113, %count$67, %output_view
   return
+^_bb9:
+  s_mov_b64_exec %85
+  %87 = v_mov_b32 0
+  low.br ^_bb8(%87: reg<amdgpu.vgpr>)
+^_bb10:
+  s_mov_b64_exec %85
+  low.br ^_bb7(%count$68: reg<amdgpu.vgpr>)
+^_bb11:
+  s_mov_b64_exec %95
+  %next_count$102 = v_add_u32 %63, %64
+  low.br ^_bb8(%next_count$102: reg<amdgpu.vgpr>)
+^_bb12:
+  s_mov_b64_exec %106
+  s_mov_b64_exec %85
+  %88 = v_cndmask_b32 %66, %count$68, %84
+  low.br ^_bb7(%88: reg<amdgpu.vgpr>)
 }
 
 // ====

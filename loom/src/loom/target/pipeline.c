@@ -110,6 +110,22 @@ static iree_status_t loom_target_pipeline_build_run_with_string_option(
       loom_make_named_attr_slice(&option_attr, 1), &run_op);
 }
 
+static iree_status_t loom_target_pipeline_build_run_with_uint32_option(
+    loom_builder_t* builder, iree_string_view_t key, iree_string_view_t name,
+    uint32_t value) {
+  loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+  IREE_RETURN_IF_ERROR(
+      loom_module_intern_string(builder->module, name, &name_id));
+  const loom_named_attr_t option_attr = {
+      .name_id = name_id,
+      .value = loom_attr_i64((int64_t)value),
+  };
+  loom_op_t* run_op = NULL;
+  return loom_pass_ir_build_run(
+      builder, LOOM_PASS_RUN_BUILD_FLAG_HAS_OPTIONS, key,
+      loom_make_named_attr_slice(&option_attr, 1), &run_op);
+}
+
 static iree_status_t loom_target_pipeline_build_inline_callables(
     loom_builder_t* builder, iree_string_view_t stage) {
   loom_named_attr_t option_attrs[2] = {0};
@@ -476,11 +492,19 @@ loom_target_pipeline_build_source_safe_normalization_after_legalize(
       &if_changed_op);
 }
 
-static iree_status_t loom_target_pipeline_build_source_loop_pipelining(
+static iree_status_t loom_target_pipeline_build_source_loop_fusion(
     loom_builder_t* builder, void* user_data) {
   (void)user_data;
   IREE_RETURN_IF_ERROR(
-      loom_target_pipeline_build_run(builder, IREE_SV("pipeline-scf-for")));
+      loom_target_pipeline_build_run(builder, IREE_SV("loop-fusion")));
+  return loom_target_pipeline_build_cleanup_if_changed(builder);
+}
+
+static iree_status_t loom_target_pipeline_build_source_loop_pipelining(
+    loom_builder_t* builder, void* user_data) {
+  (void)user_data;
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run_with_uint32_option(
+      builder, IREE_SV("pipeline-scf-for"), IREE_SV("auto-depth"), 2));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup_if_changed(builder));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("decompose-scf-layout-transports")));
@@ -843,6 +867,8 @@ static iree_status_t loom_target_pipeline_build_worker_body(
   // both lexical and named workers.
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup(builder));
   IREE_RETURN_IF_ERROR(
+      loom_target_pipeline_build_source_loop_fusion(builder, user_data));
+  IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_source_loop_pipelining(builder, user_data));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_source_loop_unrolling(builder, user_data));
@@ -1066,6 +1092,9 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
       builder, IREE_SV("source"),
       loom_target_pipeline_build_source_safe_normalization_after_legalize,
       user_data, &for_op));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
+      builder, IREE_SV("source"),
+      loom_target_pipeline_build_source_loop_fusion, user_data, &for_op));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
       builder, IREE_SV("source"),
       loom_target_pipeline_build_source_loop_pipelining, user_data, &for_op));

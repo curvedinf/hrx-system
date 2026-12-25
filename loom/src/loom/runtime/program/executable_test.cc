@@ -170,6 +170,72 @@ TEST_P(ExecutableTest, DirectInputsShareCodeAndPreserveLaunchGeometry) {
   CheckImageReuse(true);
 }
 
+TEST_P(ExecutableTest, DispatchBatchPreservesOrderedVisibility) {
+  const loomc_config_binding_t bindings[] = {
+      {loomc_make_cstring_view("increment.groups"),
+       loomc_make_cstring_view("2")},
+  };
+  const loomc_config_options_t config = {
+      bindings, 1, {}, LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED};
+  loom_runtime_test_compilation_t job;
+  job.jit = jit_;
+  job.direct_dispatch = true;
+  job.root = IREE_SV("increment_groups");
+  job.config = &config;
+  job.Start(
+      loom_runtime_host_executor(loom_runtime_device_host(device_owner_)));
+  loom_runtime_jit_stage_t* stage = nullptr;
+  IREE_ASSERT_OK(job.Await(&stage));
+  loom_runtime_dispatch_t* dispatch = loom_runtime_jit_stage_dispatch(stage);
+  loom_runtime_dispatch_retain(dispatch);
+  loom_runtime_jit_stage_free(stage);
+
+  if (!buffer_) {
+    IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+        loom_runtime_pool_storage(storage_owner_),
+        iree_hal_make_pool_reservation_request(sizeof(input_), 0),
+        iree_infinite_timeout(), &buffer_));
+  }
+  const iree_hal_transfer_region_t upload_region = {sizeof(input_), 1, 1};
+  const iree_hal_transfer_operation_t upload = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload = {input_.data(), buffer_, 0, &upload_region},
+  };
+  uint64_t completion = 0;
+  IREE_ASSERT_OK(
+      loom_runtime_execution_transfer(execution_, 1, &upload, &completion));
+  const iree_hal_buffer_binding_t binding = {buffer_, 0, sizeof(input_)};
+  const loom_runtime_dispatch_batch_entry_t entries[] = {
+      {dispatch, {1, &binding}},
+      {dispatch, {1, &binding}},
+      {dispatch, {1, &binding}},
+      {dispatch, {1, &binding}},
+  };
+  IREE_ASSERT_OK(loom_runtime_dispatch_batch_issue(entries, 4, execution_,
+                                                   host_allocator_,
+                                                   &completion));
+  // Invalid arity rejects synchronously without advancing the timeline.
+  const loom_runtime_dispatch_batch_entry_t invalid_entry = {
+      dispatch, {0, nullptr}};
+  uint64_t rejected_value = 0;
+  EXPECT_TRUE(iree_status_is_invalid_argument(
+      loom_runtime_dispatch_batch_issue(&invalid_entry, 1, execution_,
+                                        host_allocator_, &rejected_value)));
+  const iree_hal_transfer_region_t download_region = {sizeof(output_), 1, 1};
+  const iree_hal_transfer_operation_t download = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download = {buffer_, 0, output_.data(), &download_region},
+  };
+  IREE_ASSERT_OK(
+      loom_runtime_execution_feedback(execution_, 1, &download, &completion));
+  IREE_ASSERT_OK(
+      loom_runtime_execution_feedback_wait(execution_, completion));
+  for (size_t i = 0; i < output_.size(); ++i) {
+    EXPECT_EQ(output_[i], i < 2 ? 128 : 100) << i;
+  }
+  loom_runtime_dispatch_release(dispatch);
+}
+
 TEST_P(ExecutableTest, FailedImageLoadsAreNotRetainedAndCanRetireCache) {
   auto* host = loom_runtime_device_host(device_owner_);
   iree_host_size_t provider_count = 0;

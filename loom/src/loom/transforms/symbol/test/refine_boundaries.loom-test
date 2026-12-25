@@ -1583,17 +1583,24 @@ func.def public @unknown_first(%input: index) -> (index, index) {
 }
 
 // ----
-func.def noinline @remainder(%value: index) -> (index) {
+func.def noinline @remainder() {
+  func.return
+}
+
+func.def noinline @remainder_spec0(%value: index) -> (index) {
   %alignment = index.constant 16 : index
   %result = index.rem %value, %alignment : index
   func.return %result : index
 }
 
+func.def noinline @remainder_spec1() {
+  func.return
+}
+
 func.def public @unknown_first(%input: index) -> (index, index) {
-  %unknown_result = func.call pure @remainder(%input) : (index) -> (index)
-  %aligned = index.constant 32 : index
-  %known_result = func.call pure @remainder(%aligned) : (index) -> (index)
-  func.return %unknown_result, %known_result : index, index
+  %unknown_result = func.call pure @remainder_spec0(%input) : (index) -> (index)
+  %20 = index.constant 0 : index
+  func.return %unknown_result, %20 : index, index
 }
 
 // ====
@@ -1614,17 +1621,24 @@ func.def public @known_first(%input: index) -> (index, index) {
 }
 
 // ----
-func.def noinline @remainder(%value: index) -> (index) {
+func.def noinline @remainder() {
+  func.return
+}
+
+func.def noinline @remainder_spec0() {
+  func.return
+}
+
+func.def noinline @remainder_spec1(%value: index) -> (index) {
   %alignment = index.constant 16 : index
   %result = index.rem %value, %alignment : index
   func.return %result : index
 }
 
 func.def public @known_first(%input: index) -> (index, index) {
-  %aligned = index.constant 32 : index
-  %known_result = func.call pure @remainder(%aligned) : (index) -> (index)
-  %unknown_result = func.call pure @remainder(%input) : (index) -> (index)
-  func.return %unknown_result, %known_result : index, index
+  %20 = index.constant 0 : index
+  %unknown_result = func.call pure @remainder_spec1(%input) : (index) -> (index)
+  func.return %unknown_result, %20 : index, index
 }
 
 // ====
@@ -1784,19 +1798,26 @@ func.def public @unknown_float(%value: f32) -> (i1) {
 }
 
 // ----
-func.def noinline @classify_unknown(%value: f32) -> (i1) {
+func.def noinline @classify_unknown() {
+  func.return
+}
+
+func.def noinline @classify_unknown_spec0() {
+  func.return
+}
+
+func.def noinline @classify_unknown_spec1(%value: f32) -> (i1) {
   %finite = scalar.isfinitef %value : f32
   func.return %finite : i1
 }
 
 func.def public @known_float() -> (i1) {
-  %value = scalar.constant 1.0 : f32
-  %finite = func.call pure @classify_unknown(%value) : (f32) -> (i1)
-  func.return %finite : i1
+  %17 = scalar.constant true : i1
+  func.return %17 : i1
 }
 
 func.def public @unknown_float(%value: f32) -> (i1) {
-  %finite = func.call pure @classify_unknown(%value) : (f32) -> (i1)
+  %finite = func.call pure @classify_unknown_spec1(%value) : (f32) -> (i1)
   func.return %finite : i1
 }
 
@@ -1905,4 +1926,94 @@ func.def @publish_second(%ignored: buffer) {
 func.def public @publish(%input: buffer) {
   func.call @publish_second(%input) : (buffer)
   func.return
+}
+
+// ====
+
+// RUN: pass refine-boundaries
+
+// Private call sites with conflicting exact scalar arguments fork the callee,
+// and each specialization folds its now-constant control flow.
+func.def noinline @choose_feature(%enabled: i1, %value: i32) -> (i32) {
+  %result = scf.if %enabled -> (i32) {
+    %doubled = scalar.addi %value, %value : i32
+    scf.yield %doubled : i32
+  } else {
+    %three = scalar.constant 3 : i32
+    %tripled = scalar.muli %value, %three : i32
+    scf.yield %tripled : i32
+  }
+  func.return %result : i32
+}
+
+func.def public @dispatch_feature(%value: i32) -> (i32, i32) {
+  %on = scalar.constant true : i1
+  %off = scalar.constant false : i1
+  %enabled = func.call @choose_feature(%on, %value) : (i1, i32) -> (i32)
+  %disabled = func.call @choose_feature(%off, %value) : (i1, i32) -> (i32)
+  func.return %enabled, %disabled : i32, i32
+}
+
+// ----
+func.def noinline @choose_feature() {
+  func.return
+}
+
+func.def noinline @choose_feature_spec0(%value: i32) -> (i32) {
+  %doubled = scalar.addi %value, %value : i32
+  func.return %doubled : i32
+}
+
+func.def noinline @choose_feature_spec1(%value: i32) -> (i32) {
+  %three = scalar.constant 3 : i32
+  %tripled = scalar.muli %value, %three : i32
+  func.return %tripled : i32
+}
+
+func.def public @dispatch_feature(%value: i32) -> (i32, i32) {
+  %enabled = func.call pure @choose_feature_spec0(%value) : (i32) -> (i32)
+  %disabled = func.call pure @choose_feature_spec1(%value) : (i32) -> (i32)
+  func.return %enabled, %disabled : i32, i32
+}
+
+// ====
+
+// RUN: pass refine-boundaries{mode=encodings},canonicalize,symbol-dce
+
+func.def noinline @choose_encapsulated(%enabled: i1, %value: i32) -> (i32) {
+  %result = scf.if %enabled -> (i32) {
+    %doubled = scalar.addi %value, %value : i32
+    scf.yield %doubled : i32
+  } else {
+    %three = scalar.constant 3 : i32
+    %tripled = scalar.muli %value, %three : i32
+    scf.yield %tripled : i32
+  }
+  func.return %result : i32
+}
+
+func.def public @dispatch_encapsulated(%value: i32) -> (i32, i32) {
+  %on = scalar.constant true : i1
+  %off = scalar.constant false : i1
+  %enabled = func.call @choose_encapsulated(%on, %value) : (i1, i32) -> (i32)
+  %disabled = func.call @choose_encapsulated(%off, %value) : (i1, i32) -> (i32)
+  func.return %enabled, %disabled : i32, i32
+}
+
+// ----
+func.def noinline @choose_encapsulated_spec0(%value: i32) -> (i32) {
+  %doubled = scalar.addi %value, %value : i32
+  func.return %doubled : i32
+}
+
+func.def noinline @choose_encapsulated_spec1(%value: i32) -> (i32) {
+  %three = scalar.constant 3 : i32
+  %tripled = scalar.muli %value, %three : i32
+  func.return %tripled : i32
+}
+
+func.def public @dispatch_encapsulated(%value: i32) -> (i32, i32) {
+  %enabled = func.call pure @choose_encapsulated_spec0(%value) : (i32) -> (i32)
+  %disabled = func.call pure @choose_encapsulated_spec1(%value) : (i32) -> (i32)
+  func.return %enabled, %disabled : i32, i32
 }

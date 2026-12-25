@@ -43,93 +43,79 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %bias_view = resource<hal_binding> {extent = 2, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 8, index = 2, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %30 = v_lshlrev_b32_src0_inline %tid, 2
-  %value = global_load_dword_saddr %30, %input_view : reg<amdgpu.vgpr>
-  %32 = v_and_b32_src0_inline %tid, 63
-  %33 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
-  %34 = storage_address %33 : low.storage<workgroup> -> reg<amdgpu.vgpr>
-  %35 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
-  %36 = v_add_f32_dpp %35, %35 {dpp_ctrl = 78}
-  %37 = v_add_f32_dpp %36, %36 {dpp_ctrl = 321}
-  %38 = v_add_f32_dpp %37, %37 {dpp_ctrl = 320}
-  %39 = v_xor_b32_src0_inline %32, 16
-  %40 = v_lshlrev_b32_src0_inline %39, 2
-  %41 = ds_bpermute_b32 %40, %38
-  %42 = v_add_f32 %38, %41
-  %43 = v_xor_b32_src0_inline %32, 32
-  %44 = v_lshlrev_b32_src0_inline %43, 2
-  %45 = ds_bpermute_b32 %44, %42
-  %46 = v_add_f32 %42, %45
-  %47 = v_lshrrev_b32_src0_inline %tid, 6
-  %48 = v_lshlrev_b32_src0_inline %47, 2
-  %49 = v_mov_b32 1
-  %50 = v_cmp_lt_u32 %32, %49
-  %51, %52 = s_and_saveexec_b64 %50
-  %53 = v_add_u32 %34, %48
-  ds_write_b32 %53, %46
-  s_mov_b64_exec %51
+  %33 = storage {byte_alignment = 4, byte_length = 16} : low.storage<workgroup>
+  %34 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_dword_saddr %34, %input_view : reg<amdgpu.vgpr>
+  %36 = v_and_b32_src0_inline %tid, 63
+  %37 = storage_address %33 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %38 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %39 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %40 = v_add_f32_dpp %38, %38 {dpp_ctrl = 78}
+  %41 = v_add_f32_dpp %39, %39 {dpp_ctrl = 78}
+  %42 = v_add_f32_dpp %40, %40 {dpp_ctrl = 321}
+  %43 = v_add_f32_dpp %41, %41 {dpp_ctrl = 321}
+  %44 = v_add_f32_dpp %42, %42 {dpp_ctrl = 320}
+  %45 = v_add_f32_dpp %43, %43 {dpp_ctrl = 320}
+  %46 = v_xor_b32_src0_inline %36, 16
+  %47 = v_lshlrev_b32_src0_inline %46, 2
+  %48 = v_xor_b32_src0_inline %36, 32
+  %49 = v_lshlrev_b32_src0_inline %48, 2
+  %50 = ds_bpermute_b32 %47, %44
+  %51 = v_add_f32 %44, %50
+  %52 = ds_bpermute_b32 %49, %51
+  %53 = v_add_f32 %51, %52
+  %54 = ds_bpermute_b32 %47, %45
+  %55 = v_add_f32 %45, %54
+  %56 = ds_bpermute_b32 %49, %55
+  %57 = v_add_f32 %55, %56
+  %58 = v_lshrrev_b32_src0_inline %tid, 6
+  %59 = v_lshlrev_b32_src0_inline %58, 2
+  %60 = v_mov_b32 1
+  %61 = v_cmp_lt_u32 %36, %60
+  %62, %63 = s_and_saveexec_b64 %61
+  %64 = v_add_u32 %37, %59
+  ds_write_b32 %64, %53
+  %66 = v_add_u32_src0_inline %64, 8
+  ds_write_b32 %66, %57
+  s_mov_b64_exec %62
   s_barrier
-  %54 = v_mov_b32 2
-  %55 = v_cmp_lt_u32 %32, %54
-  %56, %57 = s_and_saveexec_b64 %55
-  %58 = v_lshlrev_b32_src0_inline %32, 2
-  %59 = v_add_u32 %34, %58
-  %60 = ds_read_b32 %59
-  %61 = v_add_f32_dpp %60, %60 {dpp_ctrl = 177}
-  s_mov_b64_exec %56
-  %62 = v_mov_b32 0
-  %sum0 = ds_bpermute_b32 %62, %61
+  %67 = v_mov_b32 2
+  %68 = v_cmp_lt_u32 %tid, %67
+  %69, %70 = s_and_saveexec_b64 %68
+  %71 = v_lshlrev_b32_src0_inline %36, 2
+  %72 = v_add_u32 %37, %71
+  %73 = ds_read_b32 %72
+  %75 = v_add_u32_src0_inline %72, 8
+  %76 = ds_read_b32 %75
+  %77 = v_add_f32_dpp %73, %73 {dpp_ctrl = 177}
+  %78 = v_add_f32_dpp %76, %76 {dpp_ctrl = 177}
+  %79, %80 = s_and_saveexec_b64 %61
+  %81 = v_add_u32 %37, %71
+  ds_write_b32 %81, %77
+  %83 = v_add_u32_src0_inline %81, 8
+  ds_write_b32 %83, %78
+  s_mov_b64_exec %79
+  s_mov_b64_exec %69
   s_barrier
-  %64 = v_and_b32_src0_inline %tid, 63
-  %65 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
-  %66 = storage_address %65 : low.storage<workgroup> -> reg<amdgpu.vgpr>
-  %67 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
-  %68 = v_add_f32_dpp %67, %67 {dpp_ctrl = 78}
-  %69 = v_add_f32_dpp %68, %68 {dpp_ctrl = 321}
-  %70 = v_add_f32_dpp %69, %69 {dpp_ctrl = 320}
-  %71 = v_xor_b32_src0_inline %64, 16
-  %72 = v_lshlrev_b32_src0_inline %71, 2
-  %73 = ds_bpermute_b32 %72, %70
-  %74 = v_add_f32 %70, %73
-  %75 = v_xor_b32_src0_inline %64, 32
-  %76 = v_lshlrev_b32_src0_inline %75, 2
-  %77 = ds_bpermute_b32 %76, %74
-  %78 = v_add_f32 %74, %77
-  %79 = v_lshrrev_b32_src0_inline %tid, 6
-  %80 = v_lshlrev_b32_src0_inline %79, 2
-  %81 = v_mov_b32 1
-  %82 = v_cmp_lt_u32 %64, %81
-  %83, %84 = s_and_saveexec_b64 %82
-  %85 = v_add_u32 %66, %80
-  ds_write_b32 %85, %78
-  s_mov_b64_exec %83
+  %sum0 = ds_read_b32 %37
+  %85 = v_add_u32_src0_inline %37, 8
+  %sum1 = ds_read_b32 %85
   s_barrier
-  %86 = v_mov_b32 2
-  %87 = v_cmp_lt_u32 %64, %86
-  %88, %89 = s_and_saveexec_b64 %87
-  %90 = v_lshlrev_b32_src0_inline %64, 2
-  %91 = v_add_u32 %66, %90
-  %92 = ds_read_b32 %91
-  %93 = v_add_f32_dpp %92, %92 {dpp_ctrl = 177}
-  s_mov_b64_exec %88
-  %94 = v_mov_b32 0
-  %sum1 = ds_bpermute_b32 %94, %93
-  s_barrier
-  %96 = v_mov_b32 0
-  %bias_bf16 = global_load_d16_b16_saddr %96, %bias_view : reg<amdgpu.vgpr>
+  %87 = v_mov_b32 0
+  %bias_bf16 = global_load_d16_b16_saddr %87, %bias_view : reg<amdgpu.vgpr>
   %bias_f32 = v_lshlrev_b32_src0_16_low16 %bias_bf16
   %result0 = v_add_f32 %sum0, %bias_f32
   %result1 = v_add_f32 %sum1, %bias_f32
   %is_lane0 = v_cmp_eq_i32_src1_inline %tid {rhs = 0}
-  %102, %103 = s_and_saveexec_b64 %is_lane0
-  low.cond_br %103, ^_bb1, ^_bb2 : reg<amdgpu.scc>
+  %93, %94 = s_and_saveexec_b64 %is_lane0
+  low.cond_br %94, ^_bb1, ^_bb2 : reg<amdgpu.scc>
 ^_bb1:
-  %104 = v_mov_b32 0
-  global_store_dword_saddr %104, %result0, %output_view
-  global_store_dword_saddr %104, %result1, %output_view {offset = 4}
+  %95 = concat(%result0, %result1) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %96 = v_mov_b32 0
+  global_store_dwordx2_saddr %96, %95, %output_view
   low.br ^_bb2
 ^_bb2:
-  s_mov_b64_exec %102
+  s_mov_b64_exec %93
   return
 }
 

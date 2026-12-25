@@ -39,7 +39,7 @@ loom_cc_library(
     hdrs = ["combine_patterns.h"],
     deps = [
         ":atomic",
-        ":load_coalescing",
+        ":memory_coalescing",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/rewrite:pattern_registry",
         "//loom/src/loom/transforms/cleanup:patterns",
@@ -111,11 +111,13 @@ loom_cc_library(
 )
 
 loom_cc_library(
-    name = "load_coalescing",
-    srcs = ["load_coalescing.c"],
-    hdrs = ["load_coalescing.h"],
+    name = "memory_coalescing",
+    srcs = ["memory_coalescing.c"],
+    hdrs = ["memory_coalescing.h"],
     deps = [
         "//loom/src/loom/analysis:symbolic_expr",
+        "//loom/src/loom/ir:headers",
+        "//loom/src/loom/ir:types",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/rewrite:rewriter",

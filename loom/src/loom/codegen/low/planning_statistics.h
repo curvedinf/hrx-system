@@ -49,6 +49,10 @@ typedef struct loom_low_planning_repair_statistics_t {
   uint64_t pair_replication_rejection_count;
   // Number of spill-materialization batches applied.
   uint64_t spill_materialization_batch_count;
+  // Number of regression-budget allocation trials run to recover occupancy.
+  uint64_t residency_tightening_attempt_count;
+  // Number of residency-tightening trials accepted into the final frame.
+  uint64_t residency_tightening_accept_count;
 } loom_low_planning_repair_statistics_t;
 
 // Allocation economics across one target-low planning invocation.

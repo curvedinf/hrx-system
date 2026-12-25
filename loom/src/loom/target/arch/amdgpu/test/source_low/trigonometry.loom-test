@@ -21,22 +21,21 @@ kernel.def @sine_zero_sign() {
 low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @sine_zero_sign() asm {
   %source_view = resource<hal_binding> {extent = 4, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %destination = resource<hal_binding> {extent = 12, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %34 = s_mov_b32 0
-  %input = s_load_dword %source_view, %34
-  %36 = v_sin_f32 %input
-  %37 = v_mov_b32 0
-  %38 = v_mov_b32_copy %input
-  %39 = v_bfi_b32_src0_lit %37, %38, 2147483647
-  %41 = v_and_b32_lit %36, 2147483647
-  %42 = v_cmp_eq_i32_src1_inline %41 {rhs = 0}
-  %sine = v_cndmask_b32 %36, %39, %42
-  %44 = v_cos_f32 %input
-  %45 = v_and_b32_lit %44, 2147483647
-  %46 = v_cmp_eq_i32_src1_inline %45 {rhs = 0}
-  %cosine = v_cndmask_b32_src1_inline %44, %46 {true_value = 0}
-  global_store_b32_saddr %37, %sine, %destination
-  global_store_b32_saddr %37, %36, %destination {offset = 4}
-  global_store_b32_saddr %37, %cosine, %destination {offset = 8}
+  %35 = s_mov_b32 0
+  %input = s_load_dword %source_view, %35
+  %37 = v_sin_f32 %input
+  %38 = v_mov_b32 0
+  %39 = v_mov_b32_copy %input
+  %40 = v_bfi_b32_src0_lit %38, %39, 2147483647
+  %42 = v_and_b32_lit %37, 2147483647
+  %43 = v_cmp_eq_i32_src1_inline %42 {rhs = 0}
+  %sine = v_cndmask_b32 %37, %40, %43
+  %45 = v_cos_f32 %input
+  %46 = v_and_b32_lit %45, 2147483647
+  %47 = v_cmp_eq_i32_src1_inline %46 {rhs = 0}
+  %cosine = v_cndmask_b32_src1_inline %45, %47 {true_value = 0}
+  %49 = concat(%sine, %37, %cosine) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x3>
+  global_store_b96_saddr %38, %49, %destination
   return
 }
 

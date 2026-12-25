@@ -1,0 +1,99 @@
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx908> @target
+
+// Adjacent compatible workgroup reductions share one multi-payload collective.
+// For a 128-thread gfx908 workgroup (two wave64 subgroups), both payloads share
+// the packed workgroup arena reservation and the cross-wave barriers instead of
+// emitting two independent cross-wave reductions.
+kernel.def target(@target) @workgroup_reduce_pair_fused() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tid = kernel.workitem.id<x> : index
+  %second_half = index.constant 128 : index
+  %second_index = index.add %tid, %second_half : index
+  %output_second = index.constant 1 : index
+  %leader = index.constant 0 : index
+  %input_view = buffer.view %input[%base] : buffer -> view<256xf32>
+  %output_view = buffer.view %output[%base] : buffer -> view<2xf32>
+  %first = view.load %input_view[%tid] : view<256xf32> -> f32
+  %second = view.load %input_view[%second_index] : view<256xf32> -> f32
+  %sum_first = kernel.workgroup.reduce<addf> %first : f32
+  %sum_second = kernel.workgroup.reduce<addf> %second : f32
+  %is_leader = index.cmp eq, %tid, %leader : index
+  scf.if %is_leader {
+    view.store %sum_first, %output_view[%leader] : f32, view<2xf32>
+    view.store %sum_second, %output_view[%output_second] : f32, view<2xf32>
+  }
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(128, 1, 1) workgroup_count(1, 1, 1) @workgroup_reduce_pair_fused() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 8, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %23 = storage {byte_alignment = 4, byte_length = 16} : low.storage<workgroup>
+  %24 = v_lshlrev_b32_src0_inline %tid, 2
+  %first = global_load_dword_saddr %24, %input_view
+  %second = global_load_dword_saddr %24, %input_view {offset = 512}
+  %28 = v_and_b32_src0_inline %tid, 63
+  %29 = storage_address %23 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %30 = v_add_f32_dpp %first, %first {dpp_ctrl = 177}
+  %31 = v_add_f32_dpp %second, %second {dpp_ctrl = 177}
+  %32 = v_add_f32_dpp %30, %30 {dpp_ctrl = 78}
+  %33 = v_add_f32_dpp %31, %31 {dpp_ctrl = 78}
+  %34 = v_add_f32_dpp %32, %32 {dpp_ctrl = 321}
+  %35 = v_add_f32_dpp %33, %33 {dpp_ctrl = 321}
+  %36 = v_add_f32_dpp %34, %34 {dpp_ctrl = 320}
+  %37 = v_add_f32_dpp %35, %35 {dpp_ctrl = 320}
+  %38 = v_xor_b32_src0_inline %28, 16
+  %39 = v_lshlrev_b32_src0_inline %38, 2
+  %40 = v_xor_b32_src0_inline %28, 32
+  %41 = v_lshlrev_b32_src0_inline %40, 2
+  %42 = ds_bpermute_b32 %39, %36
+  %43 = v_add_f32 %36, %42
+  %44 = ds_bpermute_b32 %41, %43
+  %45 = v_add_f32 %43, %44
+  %46 = ds_bpermute_b32 %39, %37
+  %47 = v_add_f32 %37, %46
+  %48 = ds_bpermute_b32 %41, %47
+  %49 = v_add_f32 %47, %48
+  %50 = v_lshrrev_b32_src0_inline %tid, 6
+  %51 = v_lshlrev_b32_src0_inline %50, 2
+  %52 = v_mov_b32 1
+  %53 = v_cmp_lt_u32 %28, %52
+  %54, %55 = s_and_saveexec_b64 %53
+  %56 = v_add_u32 %29, %51
+  ds_write_b32 %56, %45
+  %58 = v_add_u32_src0_inline %56, 8
+  ds_write_b32 %58, %49
+  s_mov_b64_exec %54
+  s_barrier
+  %59 = v_mov_b32 2
+  %60 = v_cmp_lt_u32 %tid, %59
+  %61, %62 = s_and_saveexec_b64 %60
+  %63 = v_lshlrev_b32_src0_inline %28, 2
+  %64 = v_add_u32 %29, %63
+  %65 = ds_read_b32 %64
+  %67 = v_add_u32_src0_inline %64, 8
+  %68 = ds_read_b32 %67
+  %sum_first = v_add_f32_dpp %65, %65 {dpp_ctrl = 177}
+  %sum_second = v_add_f32_dpp %68, %68 {dpp_ctrl = 177}
+  s_mov_b64_exec %61
+  s_barrier
+  %is_leader = v_cmp_eq_i32_src1_inline %tid {rhs = 0}
+  %72, %73 = s_and_saveexec_b64 %is_leader
+  low.cond_br %73, ^_bb1, ^_bb2 : reg<amdgpu.scc>
+^_bb1:
+  %74 = concat(%sum_first, %sum_second) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %75 = v_mov_b32 0
+  global_store_dwordx2_saddr %75, %74, %output_view
+  low.br ^_bb2
+^_bb2:
+  s_mov_b64_exec %72
+  return
+}

@@ -1,0 +1,174 @@
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_pipeline_global_read(%input: buffer, %begin: index, %end: index, %initial: f32) -> (f32) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : f32) -> (f32) {
+    %value = view.load %source[%i] : view<64xf32> -> f32
+    %next = scalar.addf %sum, %value : f32
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
+// ----
+func.def @auto_pipeline_global_read(%input: buffer, %begin: index, %end: index, %initial: f32) -> (f32) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %14 = index.constant 9223372036854775806 : index
+  %15 = index.cmp sle, %begin, %14 : index
+  %16 = index.min %begin, %14 : index
+  %17 = index.constant 1 : index
+  %18 = index.add %16, %17 : index
+  %19 = index.cmp slt, %18, %end : index
+  %20 = scalar.andi %15, %19 : i1
+  %result = scf.if %20 -> (f32) {
+    %22 = index.assume %begin [lt(%begin, %end)] : index
+    %value = view.load %source[%22] : view<64xf32> -> f32
+    %27, %28 = scf.for %24 = [%18 to %end step %step](%25 = %initial : f32, %26 = %value : f32) -> (f32, f32) {
+      %value = view.load %source[%24] : view<64xf32> -> f32
+      %next = scalar.addf %25, %26 : f32
+      scf.yield %next, %value : f32, f32
+    }
+    %next = scalar.addf %27, %28 : f32
+    scf.yield %next : f32
+  } else {
+    %34 = scf.for %32 = [%begin to %end step %step](%33 = %initial : f32) -> (f32) {
+      %value = view.load %source[%32] : view<64xf32> -> f32
+      %next = scalar.addf %33, %value : f32
+      scf.yield %next : f32
+    }
+    scf.yield %34 : f32
+  }
+  func.return %result : f32
+}
+
+// ====
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_skips_loop_without_read_ahead(%initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %next = scalar.addi %sum, %initial : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ====
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_skips_explicit_unroll(%input: buffer, %initial: f32) -> (f32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %factor = index.constant 2 : index
+  %origin = index.constant 0 : offset
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : f32) -> (f32) unroll(%factor) {
+    %value = view.load %source[%i] : view<64xf32> -> f32
+    %next = scalar.addf %sum, %value : f32
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
+// ====
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_pipelines_enclosing_loop_when_inner_loop_is_rejected(%input: buffer, %begin: index, %end: index, %initial: f32) -> (f32) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %inner_end = index.constant 4 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : f32) -> (f32) {
+    %value = view.load %source[%i] : view<64xf32> -> f32
+    %inner = scf.for %j = [%begin to %inner_end step %step](%lane_sum = %value : f32) -> (f32) {
+      %next_inner = scalar.addf %lane_sum, %value : f32
+      scf.yield %next_inner : f32
+    }
+    %next = scalar.addf %sum, %inner : f32
+    scf.yield %next : f32
+  }
+  func.return %result : f32
+}
+
+// ----
+func.def @auto_pipelines_enclosing_loop_when_inner_loop_is_rejected(%input: buffer, %begin: index, %end: index, %initial: f32) -> (f32) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %inner_end = index.constant 4 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %19 = index.constant 9223372036854775806 : index
+  %20 = index.cmp sle, %begin, %19 : index
+  %21 = index.min %begin, %19 : index
+  %22 = index.constant 1 : index
+  %23 = index.add %21, %22 : index
+  %24 = index.cmp slt, %23, %end : index
+  %25 = scalar.andi %20, %24 : i1
+  %result = scf.if %25 -> (f32) {
+    %27 = index.assume %begin [lt(%begin, %end)] : index
+    %value = view.load %source[%27] : view<64xf32> -> f32
+    %32, %33 = scf.for %29 = [%23 to %end step %step](%30 = %initial : f32, %31 = %value : f32) -> (f32, f32) {
+      %value = view.load %source[%29] : view<64xf32> -> f32
+      %inner = scf.for %j = [%begin to %inner_end step %step](%lane_sum = %31 : f32) -> (f32) {
+        %next_inner = scalar.addf %lane_sum, %31 : f32
+        scf.yield %next_inner : f32
+      }
+      %next = scalar.addf %30, %inner : f32
+      scf.yield %next, %value : f32, f32
+    }
+    %inner = scf.for %j = [%begin to %inner_end step %step](%lane_sum = %33 : f32) -> (f32) {
+      %next_inner = scalar.addf %lane_sum, %33 : f32
+      scf.yield %next_inner : f32
+    }
+    %next = scalar.addf %32, %inner : f32
+    scf.yield %next : f32
+  } else {
+    %47 = scf.for %45 = [%begin to %end step %step](%46 = %initial : f32) -> (f32) {
+      %value = view.load %source[%45] : view<64xf32> -> f32
+      %inner = scf.for %j = [%begin to %inner_end step %step](%lane_sum = %value : f32) -> (f32) {
+        %next_inner = scalar.addf %lane_sum, %value : f32
+        scf.yield %next_inner : f32
+      }
+      %next = scalar.addf %46, %inner : f32
+      scf.yield %next : f32
+    }
+    scf.yield %47 : f32
+  }
+  func.return %result : f32
+}
+
+// ====
+// RUN: pass-report pipeline-scf-for{auto-depth=2}
+
+func.def @auto_skips_nested_loop_when_inner_loop_is_selected(%input: buffer, %initial: f32) -> (f32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %inner_end = index.constant 4 : index
+  %step = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : f32) -> (f32) {
+    %inner = scf.for %j = [%begin to %inner_end step %step](%inner_sum = %sum : f32) -> (f32) {
+      %value = view.load %source[%j] : view<64xf32> -> f32
+      %next = scalar.addf %inner_sum, %value : f32
+      scf.yield %next : f32
+    }
+    scf.yield %inner : f32
+  }
+  func.return %result : f32
+}
+
+// ----
+{"invocations":[{"pass":"pipeline-scf-for","kind":"func","anchor":"func","pipeline":"__command_line","symbol":"auto_skips_nested_loop_when_inner_loop_is_selected","instruction_index":1,"duration_ns":0,"changed":true,"status":{"code":0,"name":"OK"},"statistics":{"loops-pipelined":1,"policies-cleared":0},"details":[{"category":"scf-pipeline","loop":0,"outcome":"pipelined","schedule":"read_ahead","depth":2,"queue_records":1,"values_per_record":1,"read_count":1},{"category":"scf-pipeline-stage","loop":0,"position":0,"op":"view.load","stage":"producer","iteration_lookahead":1},{"category":"scf-pipeline-stage","loop":0,"position":1,"op":"scalar.addf","stage":"consumer","iteration_lookahead":0},{"category":"value-facts","acquisition_count":1,"cache_hit_count":0,"recomputation_count":1,"preparation_count":0,"invalidation_count":2,"scope_clear_count":1,"computed_value_count":17,"cleared_value_count":17}]}]}

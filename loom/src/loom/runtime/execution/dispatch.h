@@ -37,6 +37,14 @@ bool loom_runtime_dispatch_is_shared(const loom_runtime_dispatch_t* dispatch);
 uint16_t loom_runtime_dispatch_binding_count(
     const loom_runtime_dispatch_t* dispatch);
 
+// One direct dispatch entry in an ordered runtime batch.
+typedef struct loom_runtime_dispatch_batch_entry_t {
+  // Prepared immutable direct stage. Borrowed for the duration of the call.
+  const loom_runtime_dispatch_t* dispatch;
+  // Logical argument bindings in authored signature order.
+  iree_hal_buffer_binding_table_t bindings;
+} loom_runtime_dispatch_batch_entry_t;
+
 // Submits on the model's ordinary work timeline. bindings has exactly the
 // prepared arity; scratch has that many entries and is private to the current
 // invocation. HAL captures scratch and retains resources before returning.
@@ -45,6 +53,17 @@ iree_status_t loom_runtime_dispatch_issue(
     loom_runtime_execution_t* execution,
     iree_hal_buffer_binding_table_t bindings, iree_hal_buffer_ref_t* scratch,
     uint64_t* out_value);
+
+// Submits an ordered batch of prepared direct stages as one command-buffer
+// execution on the model work timeline. Each entry's logical bindings map
+// through that dispatch's reflected argument-to-binding map; arity mismatches
+// reject before submission. |scratch_allocator| supplies temporary binding-ref
+// storage that does not survive this call. The batch returns one accepted work
+// value representing completion of the complete ordered sequence.
+iree_status_t loom_runtime_dispatch_batch_issue(
+    const loom_runtime_dispatch_batch_entry_t* entries,
+    iree_host_size_t entry_count, loom_runtime_execution_t* execution,
+    iree_allocator_t scratch_allocator, uint64_t* out_value);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -25,38 +25,39 @@ kernel.def @uniform_offsets() {
 }
 
 // ----
-low.func.def noinline target<amdgpu.gfx11.generic.core> @advance(%value: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>) asm {
+low.func.def noinline target<amdgpu.gfx11.generic.core> @advance_spec0() -> (reg<amdgpu.sgpr>) asm {
+  %next = s_mov_b32 24
+  return %next
+}
+
+low.func.def noinline target<amdgpu.gfx11.generic.core> @advance_spec1(%value: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>) asm {
   %increment = s_mov_b32 8
-  %23 = s_mov_b32 0
-  %25 = slice %value[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %26 = slice %value[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %29, %30 = s_add_co_u32 %25, %increment
-  %31, %32 = s_addc_u32 %26, %23, %30
-  %next = concat(%29, %31) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %55 = s_mov_b32 0
+  %57 = slice %value[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %58 = slice %value[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %61, %62 = s_add_co_u32 %57, %increment
+  %63, %64 = s_addc_u32 %58, %55, %62
+  %next = concat(%61, %63) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
   return %next
 }
 
 low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 2, direct_arg_count = 1, direct_arg_names = {arg0 = "wide"}, direct_arg_offsets = [8], direct_arg_parameter_indices = [1], direct_arg_sizes = [8], parameter_count = 2, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @uniform_offsets(%wide: reg<amdgpu.sgpr x2>) where [range(%wide, 0, 8589934591)] asm {
   %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %output_view = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %small = s_mov_b32 16
-  %38 = s_mov_b32 0
-  %39 = concat(%small, %38) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %first_bits = low.func.call pure @advance(%39) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
-  %second_bits = low.func.call pure @advance(%wide) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
-  %42 = slice %first_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %43 = v_mov_b32_copy %42
-  %44 = slice %first_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %45 = v_mov_b32_copy %44
-  %46 = concat(%43, %45) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %47 = v_lshlrev_b32_src0_inline %row, 4
-  global_store_b64_saddr %47, %46, %output_view
-  %48 = slice %second_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %49 = v_mov_b32_copy %48
-  %50 = slice %second_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %51 = v_mov_b32_copy %50
-  %52 = concat(%49, %51) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b64_saddr %47, %52, %output_view {offset = 8}
+  %first = low.func.call pure @advance_spec0() : () -> (reg<amdgpu.sgpr>)
+  %second_bits = low.func.call pure @advance_spec1(%wide) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
+  %36 = s_mov_b32 0
+  %39 = v_mov_b32_copy %first
+  %41 = v_mov_b32_copy %36
+  %42 = concat(%39, %41) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %43 = slice %second_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %44 = v_mov_b32_copy %43
+  %45 = slice %second_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %46 = v_mov_b32_copy %45
+  %47 = concat(%44, %46) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %48 = concat(%42, %47) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %49 = v_lshlrev_b32_src0_inline %row, 4
+  global_store_b128_saddr %49, %48, %output_view
   return
 }
 
@@ -88,38 +89,39 @@ kernel.def @uniform_indices() {
 }
 
 // ----
-low.func.def noinline target<amdgpu.gfx11.generic.core> @advance(%value: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>) asm {
+low.func.def noinline target<amdgpu.gfx11.generic.core> @advance_spec0() -> (reg<amdgpu.sgpr>) asm {
+  %next = s_mov_b32 24
+  return %next
+}
+
+low.func.def noinline target<amdgpu.gfx11.generic.core> @advance_spec1(%value: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>) asm {
   %increment = s_mov_b32 8
-  %23 = s_mov_b32 0
-  %25 = slice %value[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %26 = slice %value[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %29, %30 = s_add_co_u32 %25, %increment
-  %31, %32 = s_addc_u32 %26, %23, %30
-  %next = concat(%29, %31) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %55 = s_mov_b32 0
+  %57 = slice %value[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %58 = slice %value[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %61, %62 = s_add_co_u32 %57, %increment
+  %63, %64 = s_addc_u32 %58, %55, %62
+  %next = concat(%61, %63) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
   return %next
 }
 
 low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 2, direct_arg_count = 1, direct_arg_names = {arg0 = "wide"}, direct_arg_offsets = [8], direct_arg_parameter_indices = [1], direct_arg_sizes = [8], parameter_count = 2, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @uniform_indices(%wide: reg<amdgpu.sgpr x2>) where [range(%wide, 0, 8589934591)] asm {
   %row = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %output_view = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %small = s_mov_b32 16
-  %38 = s_mov_b32 0
-  %39 = concat(%small, %38) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %first_bits = low.func.call pure @advance(%39) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
-  %second_bits = low.func.call pure @advance(%wide) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
-  %42 = slice %first_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %43 = v_mov_b32_copy %42
-  %44 = slice %first_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %45 = v_mov_b32_copy %44
-  %46 = concat(%43, %45) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %47 = v_lshlrev_b32_src0_inline %row, 4
-  global_store_b64_saddr %47, %46, %output_view
-  %48 = slice %second_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %49 = v_mov_b32_copy %48
-  %50 = slice %second_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %51 = v_mov_b32_copy %50
-  %52 = concat(%49, %51) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b64_saddr %47, %52, %output_view {offset = 8}
+  %first = low.func.call pure @advance_spec0() : () -> (reg<amdgpu.sgpr>)
+  %second_bits = low.func.call pure @advance_spec1(%wide) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.sgpr x2>)
+  %36 = s_mov_b32 0
+  %39 = v_mov_b32_copy %first
+  %41 = v_mov_b32_copy %36
+  %42 = concat(%39, %41) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %43 = slice %second_bits[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %44 = v_mov_b32_copy %43
+  %45 = slice %second_bits[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %46 = v_mov_b32_copy %45
+  %47 = concat(%44, %46) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %48 = concat(%42, %47) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %49 = v_lshlrev_b32_src0_inline %row, 4
+  global_store_b128_saddr %49, %48, %output_view
   return
 }
 
@@ -176,9 +178,9 @@ low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 2,
   %45 = v_mov_b32_copy %44
   %46 = concat(%43, %45) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   %second_bits = low.func.call pure @advance(%46) : (reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>)
-  %48 = v_lshlrev_b32_src0_inline %small, 4
-  global_store_b64_saddr %48, %first_bits, %output_view
-  global_store_b64_saddr %48, %second_bits, %output_view {offset = 8}
+  %48 = concat(%first_bits, %second_bits) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %49 = v_lshlrev_b32_src0_inline %small, 4
+  global_store_b128_saddr %49, %48, %output_view
   return
 }
 
@@ -234,9 +236,9 @@ low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 2,
   %44 = v_mov_b32_copy %43
   %45 = concat(%42, %44) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   %second_bits = low.func.call pure @advance(%45) : (reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>)
-  %47 = v_lshlrev_b32_src0_inline %small, 4
-  global_store_b64_saddr %47, %first_bits, %output_view
-  global_store_b64_saddr %47, %second_bits, %output_view {offset = 8}
+  %47 = concat(%first_bits, %second_bits) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %48 = v_lshlrev_b32_src0_inline %small, 4
+  global_store_b128_saddr %48, %47, %output_view
   return
 }
 

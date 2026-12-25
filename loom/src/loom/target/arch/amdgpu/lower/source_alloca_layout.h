@@ -52,6 +52,23 @@ iree_status_t loom_amdgpu_source_alloca_layout_record_lower_alloca(
     loom_low_lower_context_t* context, const loom_op_t* alloca_op,
     uint64_t byte_length);
 
+// Reserves one compiler-owned lifetime-long range in the packed workgroup
+// arena before entry setup emits its storage root. |owner_op| identifies the
+// source operation whose lowering later resolves this range. The range never
+// overlaps a source workgroup allocation or earlier reservation, may occupy
+// alignment holes between them, and inherits target LDS bank-word alignment.
+// Returns OUT_OF_RANGE when the arena extent cannot be represented.
+iree_status_t loom_amdgpu_source_alloca_layout_reserve_workgroup(
+    loom_low_lower_context_t* context, const loom_op_t* owner_op,
+    uint64_t byte_length, uint64_t byte_alignment);
+
+// Resolves the emitted workgroup arena root and packed byte offset retained
+// for one compiler-owned reservation. Returns false when |owner_op| has no
+// retained reservation or entry setup has not emitted the arena root yet.
+bool loom_amdgpu_source_alloca_layout_lookup_workgroup_reservation(
+    const loom_low_lower_context_t* context, const loom_op_t* owner_op,
+    loom_value_id_t* out_storage_value_id, int64_t* out_byte_offset);
+
 // Emits one physical low-storage arena for each populated memory space. Source
 // allocation plans are complete before entry setup, so each arena carries the
 // final packed extent and strongest required base alignment.
@@ -93,6 +110,14 @@ bool loom_amdgpu_source_alloca_layout_lookup_byte_offset(
     const loom_amdgpu_source_alloca_layout_t* layout,
     loom_value_fact_memory_space_t memory_space, loom_value_id_t root_value_id,
     uint64_t* out_byte_offset);
+
+// Resolves the effective packed base alignment for a source buffer.alloca root
+// after target bank constraints, or the source-declared alignment when no
+// tighter layout applies. Returns false when no placed root matches.
+bool loom_amdgpu_source_alloca_layout_lookup_alignment(
+    const loom_amdgpu_source_alloca_layout_t* layout,
+    loom_value_fact_memory_space_t memory_space, loom_value_id_t root_value_id,
+    uint64_t* out_byte_alignment);
 
 // Resolves the emitted low-storage arena and packed byte offset for a planned
 // source allocation. Entry setup must have emitted the arena before this is

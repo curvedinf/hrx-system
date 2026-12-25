@@ -19,6 +19,8 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/pass/options.h"
+#include "loom/pass/pipeline.h"
 #include "loom/pass/report.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
@@ -54,11 +56,88 @@ const loom_pass_info_t* loom_scf_pipeline_pass_info(void) {
   return &loom_scf_pipeline_pass_info_storage;
 }
 
+typedef struct loom_scf_pipeline_pass_state_t {
+  // Implicit read-ahead depth for eligible policy-free loops; zero disables.
+  uint32_t auto_depth;
+} loom_scf_pipeline_pass_state_t;
+
+static iree_status_t loom_scf_pipeline_parse_option(void* user_data,
+                                                    iree_string_view_t name,
+                                                    iree_string_view_t value) {
+  loom_scf_pipeline_pass_state_t* state =
+      (loom_scf_pipeline_pass_state_t*)user_data;
+  if (iree_string_view_equal(name, IREE_SV("auto-depth"))) {
+    if (state->auto_depth != 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "duplicate option 'auto-depth' for pass 'pipeline-scf-for'");
+    }
+    IREE_RETURN_IF_ERROR(loom_pass_option_parse_uint32(
+        IREE_SV("pipeline-scf-for"), name, value, &state->auto_depth));
+    if (state->auto_depth == 1 || state->auto_depth > 16) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "pass 'pipeline-scf-for' option 'auto-depth' must be zero or in "
+          "[2, 16]");
+    }
+    return iree_ok_status();
+  }
+  return iree_make_status(
+      IREE_STATUS_INVALID_ARGUMENT,
+      "unknown option '%.*s' for pass 'pipeline-scf-for'",
+      (int)name.size, name.data);
+}
+
+iree_status_t loom_scf_pipeline_create(loom_pass_t* pass,
+                                       iree_string_view_t options_string) {
+  loom_scf_pipeline_pass_state_t* state = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      pass->instance_arena, sizeof(*state), (void**)&state));
+  *state = (loom_scf_pipeline_pass_state_t){0};
+  if (pass->decoded_options) {
+    for (uint16_t i = 0; i < pass->decoded_options->option_count; ++i) {
+      const loom_pass_decoded_option_t* option =
+          &pass->decoded_options->options[i];
+      if (!option->present) {
+        continue;
+      }
+      if (iree_string_view_equal(option->schema->name,
+                                 IREE_SV("auto-depth"))) {
+        state->auto_depth = option->uint32_value;
+        if (state->auto_depth == 1 || state->auto_depth > 16) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "pass 'pipeline-scf-for' option 'auto-depth' must be zero or in "
+              "[2, 16]");
+        }
+        continue;
+      }
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "unknown decoded option '%.*s' for pass 'pipeline-scf-for'",
+          (int)option->schema->name.size, option->schema->name.data);
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_pass_options_parse(
+        pass->info->name, options_string,
+        (loom_pass_option_parse_callback_t){
+            .fn = loom_scf_pipeline_parse_option,
+            .user_data = state,
+        }));
+  }
+  pass->state = state;
+  return iree_ok_status();
+}
+
+static uint32_t loom_scf_pipeline_auto_depth(loom_pass_t* pass) {
+  const loom_scf_pipeline_pass_state_t* state =
+      (const loom_scf_pipeline_pass_state_t*)pass->state;
+  return state != NULL ? state->auto_depth : 0;
+}
+
 typedef struct loom_scf_pipeline_context_t {
   // Retained space classification, owned for the complete function rewrite.
   loom_scf_memory_t* spaces;
-  // Selected original accesses for the serial path of the current loop.
-  loom_scf_body_t* body;
   // Current invocation and its diagnostics/statistics/report sinks.
   loom_pass_t* pass;
   // Source and destination module.
@@ -79,6 +158,12 @@ enum loom_scf_pipeline_loop_flag_bits_e {
   LOOM_SCF_PIPELINE_LOOP_PREPARE = 1u << 2,
   // Cloned startup indices require explicit branch-local domain refinements.
   LOOM_SCF_PIPELINE_LOOP_REFINE_STARTUP_DOMAIN = 1u << 3,
+  // Policy-free read-ahead candidate selected by auto-depth.
+  LOOM_SCF_PIPELINE_LOOP_AUTO = 1u << 4,
+  // Loop has an explicit policy or an ancestor with one.
+  LOOM_SCF_PIPELINE_LOOP_PINNED = 1u << 5,
+  // Selected parent has at least one selected nested loop.
+  LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD = 1u << 6,
 };
 
 typedef struct loom_scf_pipeline_loop_t {
@@ -115,6 +200,8 @@ typedef struct loom_scf_pipeline_loop_t {
 } loom_scf_pipeline_loop_t;
 
 typedef struct loom_scf_pipeline_loop_list_t {
+  // Owning pass supplying decoded options.
+  loom_pass_t* pass;
   // Module supplying the memory-access interface during policy discovery.
   loom_module_t* module;
   // Most recently entered selected loop, or UINT32_MAX.
@@ -180,7 +267,15 @@ static iree_status_t loom_scf_pipeline_collect_loop(
   const bool unroll = loom_scf_for_unroll_factor_is_present(op) ||
                       loom_scf_for_has_unroll_policy(op) ||
                       loom_scf_for_has_unroll_schedule(op);
-  if (!pipeline && !(list->active != UINT32_MAX && unroll)) {
+  const bool parent_pinned =
+      list->active != UINT32_MAX &&
+      iree_any_bit_set(list->values[list->active].flags,
+                       LOOM_SCF_PIPELINE_LOOP_PINNED);
+  const bool auto_candidate =
+      loom_scf_pipeline_auto_depth(list->pass) > 1 && !pipeline && !unroll &&
+      !parent_pinned;
+  if (!pipeline && !auto_candidate &&
+      !(list->active != UINT32_MAX && unroll)) {
     return iree_ok_status();
   }
   if (list->count == list->capacity) {
@@ -191,14 +286,29 @@ static iree_status_t loom_scf_pipeline_collect_loop(
   // Every selected loop owns a distinct induction value, so its ordinal fits
   // the module's uint32 value identity domain.
   const uint32_t index = (uint32_t)list->count++;
+  loom_scf_pipeline_loop_flags_t flags = 0;
+  if (pipeline || parent_pinned) {
+    flags |= LOOM_SCF_PIPELINE_LOOP_PINNED;
+  }
+  if (auto_candidate) {
+    flags |= LOOM_SCF_PIPELINE_LOOP_AUTO;
+  }
+  if (unroll) {
+    flags |= LOOM_SCF_PIPELINE_LOOP_PINNED;
+  }
   list->values[index] = (loom_scf_pipeline_loop_t){
       .source = op,
       .parent = list->active,
       .next = UINT32_MAX,
       .nesting_depth = context->depth,
+      .flags = flags,
   };
+  if (list->active != UINT32_MAX) {
+    list->values[list->active].flags |=
+        LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;
+  }
   list->active = index;
-  list->pipeline_count += pipeline;
+  list->pipeline_count += (pipeline || auto_candidate);
   return iree_ok_status();
 }
 
@@ -207,6 +317,69 @@ static iree_status_t loom_scf_pipeline_collect_loop(
 // recomputing the entire function for each loop would make this pass quadratic
 // even when clearing depth-one policies. Body plans still follow postorder so
 // parents see their children's reconstructed bodies.
+static bool loom_scf_pipeline_resolve_loop_plan_facts(
+    loom_module_t* module, loom_value_fact_table_t* facts,
+    loom_scf_pipeline_loop_t* loop, int64_t depth, bool auto_pipeline) {
+  loop->plan.pipeline.step =
+      loom_value_fact_table_lookup(facts, loom_scf_for_step(loop->source));
+  loop->plan.pipeline.lower_bound = loom_value_fact_table_lookup(
+      facts, loom_scf_for_lower_bound(loop->source));
+  const loom_value_facts_t upper_bound = loom_value_fact_table_lookup(
+      facts, loom_scf_for_upper_bound(loop->source));
+  loop->participation = (loom_scf_pipeline_participation_t){
+      .exact_bounds =
+          loom_value_facts_is_exact(loop->plan.pipeline.lower_bound) &&
+          loom_value_facts_is_exact(upper_bound),
+      .uniform_scope = iree_min(
+          loom_value_facts_uniform_scope(loop->plan.pipeline.lower_bound),
+          loom_value_facts_uniform_scope(upper_bound)),
+  };
+  if (auto_pipeline &&
+      loom_value_facts_is_exact(loop->plan.pipeline.lower_bound)) {
+    int64_t lower = 0;
+    int64_t upper = 0;
+    int64_t step = 0;
+    if (loom_value_facts_as_exact_i64(loop->plan.pipeline.lower_bound,
+                                      &lower) &&
+        loom_value_facts_as_exact_i64(upper_bound, &upper) &&
+        loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) &&
+        step > 0 && upper <= lower) {
+      return false;
+    }
+  }
+  if (!loom_value_facts_is_exact(loop->plan.pipeline.lower_bound) &&
+      depth > 1) {
+    int64_t step = 0;
+    int64_t last_startup_offset = 0;
+    int64_t last_startup = 0;
+    if (!loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) ||
+        step <= 0 ||
+        !iree_checked_mul_i64(depth - 2, step, &last_startup_offset) ||
+        !iree_checked_add_i64(loop->plan.pipeline.lower_bound.range_hi,
+                              last_startup_offset, &last_startup) ||
+        last_startup >= upper_bound.range_lo) {
+      loop->flags |= LOOM_SCF_PIPELINE_LOOP_REFINE_STARTUP_DOMAIN;
+    }
+  }
+  const loom_scalar_type_t scalar_type = loom_type_element_type(
+      loom_module_value_type(module, loom_scf_for_lower_bound(loop->source)));
+  const int32_t bitwidth =
+      loom_index_target_carrier_bitwidth(&facts->context, scalar_type);
+  loop->plan.pipeline.maximum_value = INT64_MAX;
+  if (bitwidth > 0 && bitwidth < 64) {
+    const uint64_t maximum = (UINT64_C(1) << bitwidth) - 1;
+    loop->plan.pipeline.maximum_value = scalar_type == LOOM_SCALAR_TYPE_OFFSET
+                                            ? (int64_t)maximum
+                                            : (int64_t)(maximum >> 1);
+  }
+  // Only scalar ranges, distribution, and exactness are consumed. Table-local
+  // extension identities do not cross the invalidation boundary.
+  loop->plan.pipeline.depth.extension_id = 0;
+  loop->plan.pipeline.step.extension_id = 0;
+  loop->plan.pipeline.lower_bound.extension_id = 0;
+  return true;
+}
+
 static iree_status_t loom_scf_pipeline_resolve_facts(
     loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
     loom_scf_pipeline_loop_list_t* loops) {
@@ -249,6 +422,14 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
       parent->flags |= loop->flags & LOOM_SCF_PIPELINE_LOOP_READ_AHEAD;
     }
   }
+  // Selected-child flags are recomputed from the actual schedule decisions
+  // below so a rejected candidate never suppresses its enclosing loop.
+  for (iree_host_size_t i = 0; i < loops->count; ++i) {
+    loops->values[i].flags &= ~LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;
+  }
+  // Explicit policies resolve in preorder because their preparation scope
+  // propagates to descendants. Auto candidates resolve in postorder after
+  // their children so only a selected descendant suppresses the parent.
   for (iree_host_size_t i = 0; i < loops->count; ++i) {
     loom_scf_pipeline_loop_t* loop = &loops->values[i];
     const bool enclosing =
@@ -259,13 +440,6 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
       loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
     }
     if (!loom_scf_for_pipeline_depth_is_present(loop->source)) {
-      if (enclosing &&
-          iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_READ_AHEAD) &&
-          loop->consumer_effects &&
-          loom_scf_unroll_plan_full(pass, module, facts, loop->source,
-                                    &loop->plan.unroll)) {
-        loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE;
-      }
       continue;
     }
     loop->plan.pipeline.depth = loom_value_fact_table_lookup(
@@ -275,50 +449,66 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
         depth > 1) {
       loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
     }
-    loop->plan.pipeline.step =
-        loom_value_fact_table_lookup(facts, loom_scf_for_step(loop->source));
-    loop->plan.pipeline.lower_bound = loom_value_fact_table_lookup(
-        facts, loom_scf_for_lower_bound(loop->source));
-    const loom_value_facts_t upper_bound = loom_value_fact_table_lookup(
-        facts, loom_scf_for_upper_bound(loop->source));
-    loop->participation = (loom_scf_pipeline_participation_t){
-        .exact_bounds =
-            loom_value_facts_is_exact(loop->plan.pipeline.lower_bound) &&
-            loom_value_facts_is_exact(upper_bound),
-        .uniform_scope = iree_min(
-            loom_value_facts_uniform_scope(loop->plan.pipeline.lower_bound),
-            loom_value_facts_uniform_scope(upper_bound)),
-    };
-    if (!loom_value_facts_is_exact(loop->plan.pipeline.lower_bound) &&
-        depth > 1) {
-      int64_t step = 0;
-      int64_t last_startup_offset = 0;
-      int64_t last_startup = 0;
-      if (!loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) ||
-          step <= 0 ||
-          !iree_checked_mul_i64(depth - 2, step, &last_startup_offset) ||
-          !iree_checked_add_i64(loop->plan.pipeline.lower_bound.range_hi,
-                                last_startup_offset, &last_startup) ||
-          last_startup >= upper_bound.range_lo) {
-        loop->flags |= LOOM_SCF_PIPELINE_LOOP_REFINE_STARTUP_DOMAIN;
+    (void)loom_scf_pipeline_resolve_loop_plan_facts(module, facts, loop, depth,
+                                                    false);
+  }
+  const uint32_t auto_depth = loom_scf_pipeline_auto_depth(pass);
+  for (iree_host_size_t i = loops->first; i != UINT32_MAX;
+       i = loops->values[i].next) {
+    loom_scf_pipeline_loop_t* loop = &loops->values[i];
+    if (loom_scf_for_pipeline_depth_is_present(loop->source)) {
+      if (loop->parent != UINT32_MAX) {
+        loops->values[loop->parent].flags |=
+            LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;
       }
+      continue;
     }
-    const loom_scalar_type_t scalar_type = loom_type_element_type(
-        loom_module_value_type(module, loom_scf_for_lower_bound(loop->source)));
-    const int32_t bitwidth =
-        loom_index_target_carrier_bitwidth(&facts->context, scalar_type);
-    loop->plan.pipeline.maximum_value = INT64_MAX;
-    if (bitwidth > 0 && bitwidth < 64) {
-      const uint64_t maximum = (UINT64_C(1) << bitwidth) - 1;
-      loop->plan.pipeline.maximum_value = scalar_type == LOOM_SCALAR_TYPE_OFFSET
-                                              ? (int64_t)maximum
-                                              : (int64_t)(maximum >> 1);
+    if (!iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_AUTO)) {
+      continue;
     }
-    // Only scalar ranges, distribution, and exactness are consumed. Table-local
-    // extension identities do not cross the invalidation boundary.
-    loop->plan.pipeline.depth.extension_id = 0;
-    loop->plan.pipeline.step.extension_id = 0;
-    loop->plan.pipeline.lower_bound.extension_id = 0;
+    if (!iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_READ_AHEAD) ||
+        iree_any_bit_set(loop->flags,
+                         LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD) ||
+        auto_depth <= 1) {
+      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
+      continue;
+    }
+    loop->plan.pipeline.depth = loom_value_facts_exact_i64(auto_depth);
+    if (!loom_scf_pipeline_resolve_loop_plan_facts(
+            module, facts, loop, (int64_t)auto_depth, true)) {
+      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
+      continue;
+    }
+    if (auto_depth > 1) {
+      loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
+    }
+    if (loop->parent != UINT32_MAX) {
+      loops->values[loop->parent].flags |=
+          LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;
+    }
+  }
+  // Preparation candidates inside any selected pipeline scope (explicit or
+  // inferred) resolve after the inferred parent flags are final.
+  for (iree_host_size_t i = 0; i < loops->count; ++i) {
+    loom_scf_pipeline_loop_t* loop = &loops->values[i];
+    const bool enclosing =
+        loop->parent != UINT32_MAX &&
+        iree_any_bit_set(loops->values[loop->parent].flags,
+                         LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS);
+    if (enclosing) {
+      loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
+    }
+    if (loom_scf_for_pipeline_depth_is_present(loop->source) ||
+        iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_AUTO)) {
+      continue;
+    }
+    if (enclosing &&
+        iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_READ_AHEAD) &&
+        loop->consumer_effects &&
+        loom_scf_unroll_plan_full(pass, module, facts, loop->source,
+                                  &loop->plan.unroll)) {
+      loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE;
+    }
   }
   loom_pass_value_fact_owner_invalidate(pass->value_facts);
   return iree_ok_status();
@@ -588,8 +778,8 @@ static iree_status_t loom_scf_pipeline_build_loop(
 }
 
 static iree_status_t loom_scf_pipeline_emit_serial(
-    loom_scf_pipeline_context_t* context, const loom_op_t* source,
-    loom_op_t** out_loop) {
+    loom_scf_pipeline_context_t* context, const loom_scf_body_t* body,
+    const loom_op_t* source, loom_op_t** out_loop) {
   loom_value_slice_t initial = loom_scf_for_iter_args(source);
   IREE_RETURN_IF_ERROR(loom_scf_pipeline_build_loop(
       context, source, loom_scf_for_lower_bound(source), initial.values,
@@ -605,8 +795,8 @@ static iree_status_t loom_scf_pipeline_emit_serial(
                                                 source_block->arg_count));
   loom_builder_ip_t saved_ip = loom_builder_enter_region(
       &context->rewriter->builder, *out_loop, target_body);
-  remap.op_projection.entries = context->body->accesses.operations;
-  remap.op_projection.count = context->body->accesses.count;
+  remap.op_projection.entries = body->accesses.operations;
+  remap.op_projection.count = body->accesses.count;
   remap.op_projection.cursor = 0;
   iree_status_t status = loom_ir_clone_block_ops(&context->rewriter->builder,
                                                  source_block, &remap, NULL);
@@ -1159,7 +1349,7 @@ static iree_status_t loom_scf_pipeline_reconstruct(
   loom_op_t* replacement = NULL;
   if (depth == 1) {
     IREE_RETURN_IF_ERROR(
-        loom_scf_pipeline_emit_serial(context, source, &replacement));
+        loom_scf_pipeline_emit_serial(context, &plan->body, source, &replacement));
   } else {
     loom_value_id_t main_lower = LOOM_VALUE_ID_INVALID;
     loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
@@ -1195,7 +1385,7 @@ static iree_status_t loom_scf_pipeline_reconstruct(
                                          loom_scf_if_else_region(replacement));
     loom_op_t* serial = NULL;
     IREE_RETURN_IF_ERROR(
-        loom_scf_pipeline_emit_serial(context, source, &serial));
+        loom_scf_pipeline_emit_serial(context, &plan->body, source, &serial));
     loom_op_t* yield = NULL;
     IREE_RETURN_IF_ERROR(
         loom_scf_yield_build(builder, loom_op_const_results(serial),
@@ -1213,14 +1403,17 @@ static iree_status_t loom_scf_pipeline_reconstruct(
 
 static iree_status_t loom_scf_pipeline_process_loop(
     loom_scf_pipeline_context_t* context, const loom_scf_pipeline_loop_t* loop,
-    iree_host_size_t loop_ordinal) {
+    iree_host_size_t loop_ordinal, bool auto_pipeline) {
   loom_op_t* source = loop->source;
+  const bool silent = auto_pipeline;
   int64_t depth = 0;
   if (!loom_value_facts_as_exact_i64(loop->plan.pipeline.depth, &depth)) {
+    if (silent) return iree_ok_status();
     return loom_scf_pipeline_reject(context->pass, source, 0,
                                     IREE_SV("a compile-time exact depth"));
   }
   if (depth < 1 || depth > UINT16_MAX) {
+    if (silent) return iree_ok_status();
     return loom_scf_pipeline_reject(context->pass, source, depth,
                                     IREE_SV("a depth in [1, 65535]"));
   }
@@ -1232,17 +1425,20 @@ static iree_status_t loom_scf_pipeline_process_loop(
     // ties. Ordinary SSA recurrences retain their value flow through yields;
     // consuming ownership contracts require an explicit capture boundary.
     if (source->tied_result_count != 0) {
+      if (silent) return iree_ok_status();
       return loom_scf_pipeline_reject(
           context->pass, source, depth,
           IREE_SV("loop results without consuming operand storage ties"));
     }
     if (!loom_value_facts_as_exact_i64(loop->plan.pipeline.step, &step) ||
         step <= 0) {
+      if (silent) return iree_ok_status();
       return loom_scf_pipeline_reject(context->pass, source, depth,
                                       IREE_SV("a positive exact static step"));
     }
     if ((uint64_t)(depth - 1) >
         (uint64_t)loop->plan.pipeline.maximum_value / (uint64_t)step) {
+      if (silent) return iree_ok_status();
       return loom_scf_pipeline_reject(
           context->pass, source, depth,
           IREE_SV("(depth - 1) * step representable in the address carrier"));
@@ -1253,6 +1449,7 @@ static iree_status_t loom_scf_pipeline_process_loop(
         loop->participation, context->spaces, context->arena, &plan,
         &rejection));
     if (rejection.op) {
+      if (silent) return iree_ok_status();
       return loom_scf_pipeline_reject(context->pass, rejection.op, depth,
                                       rejection.constraint);
     }
@@ -1260,6 +1457,7 @@ static iree_status_t loom_scf_pipeline_process_loop(
     // SCF stores operand and block-argument counts in uint16. Reserve the
     // bounds and optional unroll factor in addition to the carried tuple.
     if (state_count > UINT16_MAX - 4) {
+      if (silent) return iree_ok_status();
       return loom_scf_pipeline_reject(
           context->pass, source, depth,
           IREE_SV("pipeline state and bounds fitting the SCF operand limit"));
@@ -1273,7 +1471,6 @@ static iree_status_t loom_scf_pipeline_process_loop(
         LOOM_SCF_BODY_MODE_PROJECT_MEMORY, context->arena, &plan.body,
         &unstructured_op));
   }
-  context->body = &plan.body;
   IREE_RETURN_IF_ERROR(
       loom_scf_pipeline_report(context, loop_ordinal, (uint32_t)depth, &plan));
   IREE_RETURN_IF_ERROR(loom_scf_pipeline_reconstruct(
@@ -1342,6 +1539,7 @@ iree_status_t loom_scf_pipeline_run(loom_pass_t* pass, loom_module_t* module,
   }
   loom_scf_memory_t spaces = {.arena = pass->arena};
   loom_scf_pipeline_loop_list_t loops = {
+      .pass = pass,
       .arena = pass->arena,
       .spaces = &spaces,
       .module = module,
@@ -1381,8 +1579,11 @@ iree_status_t loom_scf_pipeline_run(loom_pass_t* pass, loom_module_t* module,
     iree_arena_reset(&scratch_arena);
     const loom_scf_pipeline_loop_t* loop = &loops.values[i];
     if (loom_scf_for_pipeline_depth_is_present(loop->source)) {
-      status =
-          loom_scf_pipeline_process_loop(&context, loop, pipeline_ordinal++);
+      status = loom_scf_pipeline_process_loop(&context, loop,
+                                              pipeline_ordinal++, false);
+    } else if (iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_AUTO)) {
+      status = loom_scf_pipeline_process_loop(&context, loop,
+                                              pipeline_ordinal++, true);
     } else if (iree_any_bit_set(loop->flags, LOOM_SCF_PIPELINE_LOOP_PREPARE)) {
       status = loom_scf_pipeline_prepare_loop(&context, loop);
     }

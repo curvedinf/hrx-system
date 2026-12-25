@@ -238,7 +238,7 @@ func.def @lds_signed_half(%condition: i1, %initial: vector<1xi16>, %old: vector<
 
 // ----
 low.func.def target<amdgpu.rdna3_5.core> abi(hal_kernel) @lds_signed_half(%condition: reg<amdgpu.sgpr x2>, %initial: reg<amdgpu.vgpr>, %old: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %15 = storage {byte_alignment = 2, byte_length = 2} : low.storage<workgroup>
+  %15 = storage {byte_alignment = 4, byte_length = 2} : low.storage<workgroup>
   %17 = v_mov_b32 0
   ds_write_b16 %17, %initial
   %19 = v_bfe_i32_offset_width_inline %old {offset = 0, width = 16}
@@ -267,7 +267,7 @@ func.def @lds_signed_byte(%condition: i1, %initial: vector<1xi8>, %old: vector<1
 
 // ----
 low.func.def target<amdgpu.rdna3_5.core> abi(hal_kernel) @lds_signed_byte(%condition: reg<amdgpu.sgpr x2>, %initial: reg<amdgpu.vgpr>, %old: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %15 = storage {byte_alignment = 1, byte_length = 1} : low.storage<workgroup>
+  %15 = storage {byte_alignment = 4, byte_length = 1} : low.storage<workgroup>
   %17 = v_mov_b32 0
   ds_write_b8 %17, %initial
   %19 = v_bfe_i32_offset_width_inline %old {offset = 0, width = 8}

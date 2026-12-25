@@ -202,8 +202,8 @@ _AMDGPU_CONTRACT_DESCRIPTOR_OVERLAY_BUILDERS: dict[
     "amdgpu.v_cvt_i32_f32": _v_cvt_i32_f32_overlay,
     "amdgpu.v_cvt_f32_u32": _v_cvt_f32_u32_overlay,
     "amdgpu.v_cvt_u32_f32": _v_cvt_u32_f32_overlay,
-    "amdgpu.v_dot2_f32_f16": _v_dot2_f32_f16_overlay,
-    "amdgpu.v_dot2_f32_bf16": _v_dot2_f32_bf16_overlay,
+    **_contract_overlay_builders_from_overlays(_v_dot2_f32_f16_overlays()),
+    **_contract_overlay_builders_from_overlays(_v_dot2_f32_bf16_overlays()),
     **_contract_overlay_builders_from_overlays(
         _v_integer_dot_overlays(signedness_modifiers=True)
     ),

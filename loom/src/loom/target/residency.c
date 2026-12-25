@@ -6,6 +6,7 @@
 
 #include "loom/target/residency.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "iree/base/internal/math.h"
@@ -238,6 +239,133 @@ uint32_t loom_target_residency_evaluate_tier_with_direct_resource_override(
   };
   return loom_target_residency_evaluate_tier_impl(view, direct_resource_units,
                                                   &override, 1);
+}
+
+iree_status_t loom_target_residency_plan_next_better_limits(
+    loom_target_residency_view_t view,
+    const uint32_t* direct_resource_units,
+    iree_host_size_t direct_resource_unit_count, iree_arena_allocator_t* arena,
+    uint32_t* out_max_units, bool* out_has_plan) {
+  IREE_ASSERT_ARGUMENT(out_has_plan);
+  *out_has_plan = false;
+  for (iree_host_size_t i = 0; i < direct_resource_unit_count; ++i) {
+    out_max_units[i] = UINT32_MAX;
+  }
+  if (loom_target_residency_model_is_empty(view.model)) {
+    return iree_ok_status();
+  }
+  const loom_target_residency_model_t* model = view.model;
+  const iree_host_size_t resource_count =
+      model->direct_resources.resource_count;
+  if (direct_resource_unit_count != resource_count) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "residency planning expected %" PRIhsz " direct resources but got %" PRIhsz,
+        resource_count, direct_resource_unit_count);
+  }
+  if (resource_count == 0) {
+    return iree_ok_status();
+  }
+  const uint32_t current_tier = loom_target_residency_evaluate_tier(
+      view, direct_resource_units, direct_resource_unit_count);
+  if (current_tier >= view.tier_limit) {
+    return iree_ok_status();
+  }
+  uint64_t* query_units = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, resource_count, sizeof(*query_units), (void**)&query_units));
+  for (iree_host_size_t i = 0; i < resource_count; ++i) {
+    query_units[i] = direct_resource_units[i];
+  }
+  loom_target_residency_query_t query;
+  IREE_RETURN_IF_ERROR(loom_target_residency_query(
+      model, query_units, resource_count, arena, &query));
+  if (!query.model_available || !query.has_next_better_tier ||
+      query.next_better_tier > view.tier_limit) {
+    return iree_ok_status();
+  }
+  uint32_t* raw_limits = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, resource_count, sizeof(*raw_limits), (void**)&raw_limits));
+  memcpy(raw_limits, direct_resource_units,
+         resource_count * sizeof(*raw_limits));
+  // Reduction values are attached to the resources attaining the current
+  // worst tier. Tightening any other resource cannot improve the whole-model
+  // tier and would only constrain allocation without changing occupancy.
+  for (uint32_t i = 0; i < (uint32_t)query.resource_count; ++i) {
+    const loom_target_residency_resource_evaluation_t* resource =
+        &query.resources[i];
+    if (!iree_any_bit_set(
+            resource->flags,
+            LOOM_TARGET_RESIDENCY_RESOURCE_EVALUATION_FLAG_LIMITING) ||
+        resource->reduction_units_to_next_better_tier == 0) {
+      continue;
+    }
+    uint64_t remaining = resource->reduction_units_to_next_better_tier;
+    if (resource->kind == LOOM_TARGET_RESIDENCY_RESOURCE_KIND_DIRECT) {
+      const uint16_t id = resource->resource_id;
+      if (id >= resource_count || remaining > direct_resource_units[id]) {
+        continue;
+      }
+      const uint32_t limit =
+          direct_resource_units[id] - (uint32_t)remaining;
+      out_max_units[id] = iree_min(out_max_units[id], limit);
+      *out_has_plan = true;
+      continue;
+    }
+    const loom_target_residency_derived_resource_t* derived =
+        &model->derived_resources.resources[resource->resource_id];
+    // Work from fresh original footprints, not limits imposed by an earlier
+    // resource, so two limiting resources never double-charge one reduction.
+    // Shed one allocation quantum at a time from the largest remaining
+    // contributor; this preserves the widest allocation envelope instead of
+    // emptying the first member in source order.
+    memcpy(raw_limits, direct_resource_units,
+           resource_count * sizeof(*raw_limits));
+    while (remaining != 0) {
+      uint16_t best_member = UINT16_MAX;
+      uint64_t best_rounded = 0;
+      uint32_t best_granularity = 1;
+      for (uint16_t m = 0; m < derived->member_count; ++m) {
+        const loom_target_residency_derived_member_t* member =
+            &model->derived_resources.members[derived->member_start + m];
+        const uint16_t direct_id = member->direct_resource_id;
+        if (direct_id >= resource_count) {
+          continue;
+        }
+        const uint32_t granularity =
+            member->contribution_granularity != 0
+                ? member->contribution_granularity
+                : derived->allocation_granularity;
+        const uint64_t rounded = loom_target_residency_round_resource_units(
+            raw_limits[direct_id], granularity);
+        if (rounded > best_rounded) {
+          best_member = m;
+          best_rounded = rounded;
+          best_granularity = granularity;
+        }
+      }
+      if (best_member == UINT16_MAX || best_rounded == 0) {
+        break;
+      }
+      const loom_target_residency_derived_member_t* member =
+          &model->derived_resources.members[derived->member_start +
+                                           best_member];
+      const uint16_t direct_id = member->direct_resource_id;
+      const uint64_t shed =
+          iree_min(remaining, (uint64_t)best_granularity);
+      const uint64_t next_rounded = best_rounded - shed;
+      const uint32_t limit = next_rounded < UINT32_MAX
+                                 ? (uint32_t)next_rounded
+                                 : UINT32_MAX;
+      raw_limits[direct_id] = iree_min(raw_limits[direct_id], limit);
+      out_max_units[direct_id] =
+          iree_min(out_max_units[direct_id], raw_limits[direct_id]);
+      remaining -= shed;
+      *out_has_plan = true;
+    }
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_target_residency_validate_cliff_chain(

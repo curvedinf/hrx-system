@@ -1,0 +1,149 @@
+// RUN: pass combine
+
+kernel.def @merge_adjacent_reduce(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %sum_a = kernel.workgroup.reduce<addf> %a : f32
+  %sum_b = kernel.workgroup.reduce<addf> %b : f32
+  test.use %sum_a, %sum_b : f32, f32
+  kernel.return
+}
+
+// ----
+kernel.def @merge_adjacent_reduce(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %sum_a, %sum_b = kernel.workgroup.reduce<addf> %a, %b : f32, f32
+  test.use %sum_a, %sum_b : f32, f32
+  kernel.return
+}
+
+// ====
+
+kernel.def @merge_three_mixed_payloads(%a: f32, %b: vector<2xf32>, %c: vector<3xf32>) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: vector<2xf32>, %c: vector<3xf32>) {
+  %sum_a = kernel.workgroup.reduce<addf> %a : f32
+  %sum_b = kernel.workgroup.reduce<addf> %b : vector<2xf32>
+  %sum_c = kernel.workgroup.reduce<addf> %c : vector<3xf32>
+  test.use %sum_a, %sum_b, %sum_c : f32, vector<2xf32>, vector<3xf32>
+  kernel.return
+}
+
+// ----
+kernel.def @merge_three_mixed_payloads(%a: f32, %b: vector<2xf32>, %c: vector<3xf32>) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: vector<2xf32>, %c: vector<3xf32>) {
+  %sum_a, %sum_b, %sum_c = kernel.workgroup.reduce<addf> %a, %b, %c : f32, vector<2xf32>, vector<3xf32>
+  test.use %sum_a, %sum_b, %sum_c : f32, vector<2xf32>, vector<3xf32>
+  kernel.return
+}
+
+// ====
+
+kernel.def @merge_adjacent_addi(%a: i32, %b: vector<2xi32>) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: i32, %b: vector<2xi32>) {
+  %sum_a = kernel.workgroup.reduce<addi> %a : i32
+  %sum_b = kernel.workgroup.reduce<addi> %b : vector<2xi32>
+  test.use %sum_a, %sum_b : i32, vector<2xi32>
+  kernel.return
+}
+
+// ----
+kernel.def @merge_adjacent_addi(%a: i32, %b: vector<2xi32>) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: i32, %b: vector<2xi32>) {
+  %sum_a, %sum_b = kernel.workgroup.reduce<addi> %a, %b : i32, vector<2xi32>
+  test.use %sum_a, %sum_b : i32, vector<2xi32>
+  kernel.return
+}
+
+// ====
+
+kernel.def @keep_different_kinds_separate(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %sum = kernel.workgroup.reduce<addf> %a : f32
+  %maximum = kernel.workgroup.reduce<maximumf> %b : f32
+  test.use %sum, %maximum : f32, f32
+  kernel.return
+}
+
+// ====
+
+kernel.def @keep_different_math_separate(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %native = kernel.workgroup.reduce<addf> %a : f32
+  %preserved = kernel.workgroup.reduce<addf, preserve> %b : f32
+  test.use %native, %preserved : f32, f32
+  kernel.return
+}
+
+// ====
+
+kernel.def @keep_dependent_reduce_separate(%a: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32) {
+  %first = kernel.workgroup.reduce<addf> %a : f32
+  %second = kernel.workgroup.reduce<addf> %first : f32
+  test.use %first, %second : f32, f32
+  kernel.return
+}
+
+// ====
+
+kernel.def @keep_non_adjacent_reduce_separate(%a: f32, %b: f32, %scale: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32, %scale: f32) {
+  %sum = kernel.workgroup.reduce<addf> %a : f32
+  %scaled = scalar.mulf %sum, %scale : f32
+  %other = kernel.workgroup.reduce<addf> %b : f32
+  test.use %scaled, %other : f32, f32
+  kernel.return
+}
+
+// ====
+
+kernel.def @merge_adjacent_preserve_reductions(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %preserved_a = kernel.workgroup.reduce<addf, preserve> %a : f32
+  %preserved_b = kernel.workgroup.reduce<addf, preserve> %b : f32
+  test.use %preserved_a, %preserved_b : f32, f32
+  kernel.return
+}
+
+// ----
+kernel.def @merge_adjacent_preserve_reductions(%a: f32, %b: f32) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%a: f32, %b: f32) {
+  %preserved_a, %preserved_b = kernel.workgroup.reduce<addf, preserve> %a, %b : f32, f32
+  test.use %preserved_a, %preserved_b : f32, f32
+  kernel.return
+}

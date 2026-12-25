@@ -103,6 +103,38 @@ TEST(AmdgpuLdsBankServiceTest, RegisteredB128ModelsMatchReferenceProfiles) {
   }
 }
 
+TEST(AmdgpuLdsBankServiceTest, ModelSetGeometryMatchesSelectedRows) {
+  struct Case {
+    // Processor whose selected model set is queried.
+    iree_string_view_t processor_name;
+    // Expected number of independent LDS banks.
+    uint8_t bank_count;
+    // Expected bank-word byte width.
+    uint8_t bank_word_byte_count;
+  };
+  static constexpr Case kCases[] = {
+      {IREE_SVL("gfx908"), 32, 4},
+      {IREE_SVL("gfx1100"), 32, 4},
+      {IREE_SVL("gfx1250"), 32, 4},
+  };
+  for (const Case& test_case : kCases) {
+    const loom_amdgpu_processor_info_t* processor =
+        loom_amdgpu_target_info_find_processor(test_case.processor_name);
+    ASSERT_NE(processor, nullptr);
+    loom_amdgpu_lds_bank_service_geometry_t geometry = {};
+    ASSERT_TRUE(loom_amdgpu_lds_bank_service_model_set_geometry(
+        processor->properties.features.lds_bank_service_model_set_ordinal,
+        &geometry));
+    EXPECT_EQ(geometry.bank_count, test_case.bank_count);
+    EXPECT_EQ(geometry.bank_word_byte_count, test_case.bank_word_byte_count);
+  }
+  loom_amdgpu_lds_bank_service_geometry_t missing = {};
+  EXPECT_FALSE(loom_amdgpu_lds_bank_service_model_set_geometry(
+      LOOM_AMDGPU_LDS_BANK_SERVICE_MODEL_SET_ORDINAL_NONE, &missing));
+  EXPECT_EQ(missing.bank_count, 0u);
+  EXPECT_EQ(missing.bank_word_byte_count, 0u);
+}
+
 TEST(AmdgpuLdsBankServiceTest, LookupRequiresModelAndDescriptorBinding) {
   EXPECT_EQ(loom_amdgpu_lds_bank_service_model_lookup(
                 LOOM_AMDGPU_LDS_BANK_SERVICE_MODEL_SET_ORDINAL_NONE,

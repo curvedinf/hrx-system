@@ -1,0 +1,482 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/transforms/view/memory_coalescing.h"
+
+#include "loom/ir/module.h"
+#include "loom/ir/scalar_type.h"
+#include "loom/ops/vector/memory.h"
+#include "loom/ops/vector/ops.h"
+#include "loom/ops/view/ops.h"
+
+// Source coalescing bounds one combined access to a 128-bit footprint. Wider
+// authored vectors remain available; this pass only builds compact packets
+// from scalar source accesses.
+#define LOOM_VIEW_MEMORY_COALESCE_MAX_LANES 16
+
+typedef struct loom_view_memory_coalescing_axis_index_t {
+  // Static logical index on this axis when value_id is invalid.
+  int64_t static_index;
+  // Dynamic logical index value on this axis, or invalid for static axes.
+  loom_value_id_t value_id;
+} loom_view_memory_coalescing_axis_index_t;
+
+static bool loom_view_memory_coalescing_cache_policy_matches(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_vector_memory_cache_policy_t* expected_policy) {
+  loom_vector_memory_cache_policy_t policy = {0};
+  if (!loom_vector_memory_cache_policy_from_op(module, op, &policy)) {
+    return false;
+  }
+  return policy.build_flags == expected_policy->build_flags &&
+         policy.cache_scope == expected_policy->cache_scope &&
+         policy.cache_temporal == expected_policy->cache_temporal;
+}
+
+static bool loom_view_memory_coalescing_memory_flags_allowed(
+    loom_memory_access_flags_t memory_flags) {
+  return !iree_any_bit_set(memory_flags,
+                           ~(LOOM_MEMORY_ACCESS_FLAG_ROOT_IN_BOUNDS |
+                             LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT));
+}
+
+static bool loom_view_memory_coalescing_lanes_for_type(
+    loom_type_t scalar_type, uint32_t* out_max_lanes) {
+  *out_max_lanes = 0;
+  if (!loom_type_is_scalar(scalar_type)) {
+    return false;
+  }
+  const loom_scalar_type_t element_type =
+      loom_type_element_type(scalar_type);
+  if (!loom_scalar_type_set_contains(
+          LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT,
+          element_type)) {
+    return false;
+  }
+  const int32_t bit_count = loom_scalar_type_bitwidth(element_type);
+  if (bit_count == 8) {
+    *out_max_lanes = 16;
+  } else if (bit_count == 16) {
+    *out_max_lanes = 8;
+  } else if (bit_count == 32) {
+    *out_max_lanes = 4;
+  } else if (bit_count == 64) {
+    *out_max_lanes = 2;
+  }
+  return *out_max_lanes > 0;
+}
+
+static void loom_view_memory_coalescing_axis_indices(
+    loom_attribute_t static_indices, loom_value_slice_t dynamic_indices,
+    uint8_t view_rank, loom_view_memory_coalescing_axis_index_t* out_indices) {
+  uint16_t dynamic_index_ordinal = 0;
+  for (uint8_t axis = 0; axis < view_rank; ++axis) {
+    int64_t static_index = static_indices.i64_array[axis];
+    if (static_index != INT64_MIN) {
+      out_indices[axis] = (loom_view_memory_coalescing_axis_index_t){
+          .static_index = static_index,
+          .value_id = LOOM_VALUE_ID_INVALID,
+      };
+      continue;
+    }
+    out_indices[axis] = (loom_view_memory_coalescing_axis_index_t){
+        .static_index = 0,
+        .value_id = dynamic_indices.values[dynamic_index_ordinal++],
+    };
+  }
+}
+
+static iree_status_t loom_view_memory_coalescing_axis_index_difference(
+    loom_symbolic_expr_context_t* expression_context,
+    const loom_view_memory_coalescing_axis_index_t* left,
+    const loom_view_memory_coalescing_axis_index_t* right,
+    int64_t* out_difference, bool* out_exact) {
+  *out_difference = 0;
+  *out_exact = false;
+  if (left->value_id == LOOM_VALUE_ID_INVALID &&
+      right->value_id == LOOM_VALUE_ID_INVALID) {
+    if (!iree_checked_sub_i64(left->static_index, right->static_index,
+                              out_difference)) {
+      return iree_ok_status();
+    }
+    *out_exact = true;
+    return iree_ok_status();
+  }
+
+  loom_symbolic_expr_t left_expression = {0};
+  if (left->value_id == LOOM_VALUE_ID_INVALID) {
+    loom_symbolic_expr_constant(left->static_index, &left_expression);
+  } else {
+    IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
+        expression_context, left->value_id, &left_expression));
+  }
+
+  loom_symbolic_expr_t right_expression = {0};
+  if (right->value_id == LOOM_VALUE_ID_INVALID) {
+    loom_symbolic_expr_constant(right->static_index, &right_expression);
+  } else {
+    IREE_RETURN_IF_ERROR(loom_symbolic_expr_from_value(
+        expression_context, right->value_id, &right_expression));
+  }
+
+  loom_symbolic_expr_t difference = {0};
+  IREE_RETURN_IF_ERROR(loom_symbolic_expr_sub(
+      expression_context, &left_expression, &right_expression, &difference));
+  if (!loom_symbolic_expr_is_constant(&difference)) {
+    return iree_ok_status();
+  }
+  *out_difference = difference.constant;
+  *out_exact = true;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_view_memory_coalescing_indices_adjacent(
+    loom_symbolic_expr_context_t* expression_context,
+    loom_attribute_t left_static_indices, loom_value_slice_t left_indices,
+    loom_attribute_t right_static_indices, loom_value_slice_t right_indices,
+    uint8_t view_rank, bool* out_adjacent) {
+  *out_adjacent = false;
+  loom_view_memory_coalescing_axis_index_t left_axis_indices[LOOM_TYPE_MAX_RANK];
+  loom_view_memory_coalescing_axis_index_t
+      right_axis_indices[LOOM_TYPE_MAX_RANK];
+  loom_view_memory_coalescing_axis_indices(left_static_indices, left_indices,
+                                           view_rank, left_axis_indices);
+  loom_view_memory_coalescing_axis_indices(right_static_indices, right_indices,
+                                           view_rank, right_axis_indices);
+  for (uint8_t axis = 0; axis < view_rank; ++axis) {
+    int64_t difference = 0;
+    bool exact = false;
+    IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_axis_index_difference(
+        expression_context, &right_axis_indices[axis], &left_axis_indices[axis],
+        &difference, &exact));
+    if (!exact) {
+      return iree_ok_status();
+    }
+    const int64_t expected_difference = axis == view_rank - 1 ? 1 : 0;
+    if (difference != expected_difference) {
+      return iree_ok_status();
+    }
+  }
+  *out_adjacent = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_view_load_coalescing_rewrite(
+    loom_rewriter_t* rewriter, loom_symbolic_expr_context_t* expression_context,
+    loom_op_t* op, bool* out_changed) {
+  *out_changed = false;
+  if (!loom_view_load_isa(op)) {
+    return iree_ok_status();
+  }
+  const loom_memory_access_flags_t memory_flags =
+      loom_view_load_memory_flags(op);
+  if (!loom_view_memory_coalescing_memory_flags_allowed(memory_flags)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t view = loom_view_load_view(op);
+  const loom_value_id_t first_result = loom_view_load_result(op);
+  const loom_type_t scalar_type =
+      loom_module_value_type(rewriter->module, first_result);
+  uint32_t maximum_lanes = 0;
+  if (!loom_view_memory_coalescing_lanes_for_type(scalar_type,
+                                                  &maximum_lanes)) {
+    return iree_ok_status();
+  }
+  if (maximum_lanes > LOOM_VIEW_MEMORY_COALESCE_MAX_LANES) {
+    maximum_lanes = LOOM_VIEW_MEMORY_COALESCE_MAX_LANES;
+  }
+  const loom_type_t view_type = loom_module_value_type(rewriter->module, view);
+  const uint8_t view_rank = loom_type_rank(view_type);
+  if (view_rank == 0) {
+    return iree_ok_status();
+  }
+
+  loom_vector_memory_cache_policy_t cache_policy = {0};
+  if (!loom_vector_memory_cache_policy_from_op(rewriter->module, op,
+                                               &cache_policy)) {
+    return iree_ok_status();
+  }
+  // The cleanup driver may visit a run from either end. Collect the adjacent
+  // scalar accesses on both sides of |op| so a run becomes one vector access
+  // regardless of which member triggered the rewrite.
+  loom_op_t* before_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES - 1];
+  uint32_t before_count = 0;
+  loom_op_t* current_op = op;
+  while (before_count + 1 < maximum_lanes) {
+    loom_op_t* previous_op = current_op->prev_op;
+    if (previous_op == NULL || !loom_view_load_isa(previous_op) ||
+        loom_view_load_memory_flags(previous_op) != memory_flags ||
+        loom_view_load_view(previous_op) != view ||
+        !loom_type_equal(
+            loom_module_value_type(rewriter->module,
+                                   loom_view_load_result(previous_op)),
+            scalar_type) ||
+        !loom_view_memory_coalescing_cache_policy_matches(
+            rewriter->module, previous_op, &cache_policy)) {
+      break;
+    }
+    bool adjacent = false;
+    IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
+        expression_context, loom_view_load_static_indices(previous_op),
+        loom_view_load_indices(previous_op),
+        loom_view_load_static_indices(current_op),
+        loom_view_load_indices(current_op), view_rank, &adjacent));
+    if (!adjacent) {
+      break;
+    }
+    before_ops[before_count++] = previous_op;
+    current_op = previous_op;
+  }
+  loom_op_t* forward_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES] = {op};
+  uint32_t forward_count = 1;
+  current_op = op;
+  while (before_count + forward_count < maximum_lanes) {
+    loom_op_t* next_op = current_op->next_op;
+    if (next_op == NULL || !loom_view_load_isa(next_op) ||
+        loom_view_load_memory_flags(next_op) != memory_flags ||
+        loom_view_load_view(next_op) != view ||
+        !loom_type_equal(
+            loom_module_value_type(rewriter->module,
+                                   loom_view_load_result(next_op)),
+            scalar_type) ||
+        !loom_view_memory_coalescing_cache_policy_matches(
+            rewriter->module, next_op, &cache_policy)) {
+      break;
+    }
+    bool adjacent = false;
+    IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
+        expression_context, loom_view_load_static_indices(current_op),
+        loom_view_load_indices(current_op),
+        loom_view_load_static_indices(next_op),
+        loom_view_load_indices(next_op), view_rank, &adjacent));
+    if (!adjacent) {
+      break;
+    }
+    forward_ops[forward_count++] = next_op;
+    current_op = next_op;
+  }
+
+  loom_op_t* load_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];
+  uint32_t load_count = 0;
+  for (uint32_t index = before_count; index > 0; --index) {
+    load_ops[load_count++] = before_ops[index - 1];
+  }
+  for (uint32_t index = 0; index < forward_count; ++index) {
+    load_ops[load_count++] = forward_ops[index];
+  }
+  if (load_count < 2) {
+    return iree_ok_status();
+  }
+  loom_op_t* first_op = load_ops[0];
+
+  const loom_type_t vector_type =
+      loom_type_shaped_1d(LOOM_TYPE_VECTOR, loom_type_element_type(scalar_type),
+                          loom_dim_pack_static((int64_t)load_count),
+                          /*encoding_id=*/0);
+  loom_vector_memory_access_t access = {0};
+  const loom_fact_context_t* fact_context =
+      rewriter->fact_table ? &rewriter->fact_table->context : NULL;
+  if (!loom_vector_memory_access_describe(fact_context, rewriter->module,
+                                          view_type, vector_type, &access)) {
+    return iree_ok_status();
+  }
+
+  uint32_t vector_load_build_flags = 0;
+  if (iree_any_bit_set(cache_policy.build_flags,
+                       LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_SCOPE)) {
+    vector_load_build_flags |= LOOM_VECTOR_LOAD_BUILD_FLAG_HAS_CACHE_SCOPE;
+  }
+  if (iree_any_bit_set(cache_policy.build_flags,
+                       LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_TEMPORAL)) {
+    vector_load_build_flags |= LOOM_VECTOR_LOAD_BUILD_FLAG_HAS_CACHE_TEMPORAL;
+  }
+
+  loom_builder_set_before(&rewriter->builder, first_op);
+  loom_value_id_t value_checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* vector_load_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_load_build(
+      &rewriter->builder, vector_load_build_flags, memory_flags, view,
+      loom_view_load_indices(first_op).values,
+      loom_view_load_indices(first_op).count,
+      loom_view_load_static_indices(first_op).i64_array,
+      loom_view_load_static_indices(first_op).count, cache_policy.cache_scope,
+      cache_policy.cache_temporal, vector_type, first_op->location,
+      &vector_load_op));
+  const loom_value_id_t loaded_vector = loom_vector_load_result(vector_load_op);
+
+  for (uint32_t lane = 0; lane < load_count; ++lane) {
+    const int64_t lane_index[1] = {(int64_t)lane};
+    loom_op_t* extract_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_extract_build(
+        &rewriter->builder, loaded_vector, /*indices=*/NULL, 0, lane_index,
+        IREE_ARRAYSIZE(lane_index), scalar_type, load_ops[lane]->location,
+        &extract_op));
+    loom_value_id_t replacement = loom_vector_extract_result(extract_op);
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, load_ops[lane], &replacement, 1, value_checkpoint));
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
+        rewriter, loom_view_load_result(load_ops[lane]), replacement));
+  }
+  for (uint32_t lane = 0; lane < load_count; ++lane) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, load_ops[lane]));
+  }
+  *out_changed = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_view_store_coalescing_rewrite(
+    loom_rewriter_t* rewriter, loom_symbolic_expr_context_t* expression_context,
+    loom_op_t* op, bool* out_changed) {
+  *out_changed = false;
+  if (!loom_view_store_isa(op)) {
+    return iree_ok_status();
+  }
+  const loom_memory_access_flags_t memory_flags =
+      loom_view_store_memory_flags(op);
+  if (!loom_view_memory_coalescing_memory_flags_allowed(memory_flags)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t view = loom_view_store_view(op);
+  const loom_value_id_t first_value = loom_view_store_value(op);
+  const loom_type_t scalar_type =
+      loom_module_value_type(rewriter->module, first_value);
+  uint32_t maximum_lanes = 0;
+  if (!loom_view_memory_coalescing_lanes_for_type(scalar_type,
+                                                  &maximum_lanes)) {
+    return iree_ok_status();
+  }
+  if (maximum_lanes > LOOM_VIEW_MEMORY_COALESCE_MAX_LANES) {
+    maximum_lanes = LOOM_VIEW_MEMORY_COALESCE_MAX_LANES;
+  }
+  const loom_type_t view_type = loom_module_value_type(rewriter->module, view);
+  const uint8_t view_rank = loom_type_rank(view_type);
+  if (view_rank == 0) {
+    return iree_ok_status();
+  }
+
+  loom_vector_memory_cache_policy_t cache_policy = {0};
+  if (!loom_vector_memory_cache_policy_from_op(rewriter->module, op,
+                                               &cache_policy)) {
+    return iree_ok_status();
+  }
+  loom_op_t* before_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES - 1];
+  uint32_t before_count = 0;
+  loom_op_t* current_op = op;
+  while (before_count + 1 < maximum_lanes) {
+    loom_op_t* previous_op = current_op->prev_op;
+    if (previous_op == NULL || !loom_view_store_isa(previous_op) ||
+        loom_view_store_memory_flags(previous_op) != memory_flags ||
+        loom_view_store_view(previous_op) != view ||
+        !loom_type_equal(
+            loom_module_value_type(rewriter->module,
+                                   loom_view_store_value(previous_op)),
+            scalar_type) ||
+        !loom_view_memory_coalescing_cache_policy_matches(
+            rewriter->module, previous_op, &cache_policy)) {
+      break;
+    }
+    bool adjacent = false;
+    IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
+        expression_context, loom_view_store_static_indices(previous_op),
+        loom_view_store_indices(previous_op),
+        loom_view_store_static_indices(current_op),
+        loom_view_store_indices(current_op), view_rank, &adjacent));
+    if (!adjacent) {
+      break;
+    }
+    before_ops[before_count++] = previous_op;
+    current_op = previous_op;
+  }
+  loom_op_t* forward_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES] = {op};
+  uint32_t forward_count = 1;
+  current_op = op;
+  while (before_count + forward_count < maximum_lanes) {
+    loom_op_t* next_op = current_op->next_op;
+    if (next_op == NULL || !loom_view_store_isa(next_op) ||
+        loom_view_store_memory_flags(next_op) != memory_flags ||
+        loom_view_store_view(next_op) != view ||
+        !loom_type_equal(
+            loom_module_value_type(rewriter->module,
+                                   loom_view_store_value(next_op)),
+            scalar_type) ||
+        !loom_view_memory_coalescing_cache_policy_matches(
+            rewriter->module, next_op, &cache_policy)) {
+      break;
+    }
+    bool adjacent = false;
+    IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
+        expression_context, loom_view_store_static_indices(current_op),
+        loom_view_store_indices(current_op),
+        loom_view_store_static_indices(next_op),
+        loom_view_store_indices(next_op), view_rank, &adjacent));
+    if (!adjacent) {
+      break;
+    }
+    forward_ops[forward_count++] = next_op;
+    current_op = next_op;
+  }
+
+  loom_op_t* store_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];
+  uint32_t store_count = 0;
+  for (uint32_t index = before_count; index > 0; --index) {
+    store_ops[store_count++] = before_ops[index - 1];
+  }
+  for (uint32_t index = 0; index < forward_count; ++index) {
+    store_ops[store_count++] = forward_ops[index];
+  }
+  if (store_count < 2) {
+    return iree_ok_status();
+  }
+  loom_value_id_t store_values[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];
+  for (uint32_t index = 0; index < store_count; ++index) {
+    store_values[index] = loom_view_store_value(store_ops[index]);
+  }
+  loom_op_t* first_op = store_ops[0];
+
+  const loom_type_t vector_type =
+      loom_type_shaped_1d(LOOM_TYPE_VECTOR, loom_type_element_type(scalar_type),
+                          loom_dim_pack_static((int64_t)store_count),
+                          /*encoding_id=*/0);
+  const loom_fact_context_t* fact_context =
+      rewriter->fact_table ? &rewriter->fact_table->context : NULL;
+  if (!loom_vector_memory_access_describe(fact_context, rewriter->module,
+                                          view_type, vector_type,
+                                          &(loom_vector_memory_access_t){0})) {
+    return iree_ok_status();
+  }
+
+  uint32_t vector_store_build_flags = 0;
+  if (iree_any_bit_set(cache_policy.build_flags,
+                       LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_SCOPE)) {
+    vector_store_build_flags |= LOOM_VECTOR_STORE_BUILD_FLAG_HAS_CACHE_SCOPE;
+  }
+  if (iree_any_bit_set(cache_policy.build_flags,
+                       LOOM_VECTOR_MEMORY_CACHE_POLICY_BUILD_FLAG_TEMPORAL)) {
+    vector_store_build_flags |=
+        LOOM_VECTOR_STORE_BUILD_FLAG_HAS_CACHE_TEMPORAL;
+  }
+
+  loom_builder_set_before(&rewriter->builder, first_op);
+  loom_op_t* vector_build_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
+      &rewriter->builder, store_values, store_count, vector_type,
+      first_op->location, &vector_build_op));
+  const loom_value_id_t stored_vector =
+      loom_vector_from_elements_result(vector_build_op);
+  loom_op_t* vector_store_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_store_build(
+      &rewriter->builder, vector_store_build_flags, memory_flags, stored_vector,
+      view, loom_view_store_indices(first_op).values,
+      loom_view_store_indices(first_op).count,
+      loom_view_store_static_indices(first_op).i64_array,
+      loom_view_store_static_indices(first_op).count, cache_policy.cache_scope,
+      cache_policy.cache_temporal, first_op->location, &vector_store_op));
+  for (uint32_t lane = 0; lane < store_count; ++lane) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, store_ops[lane]));
+  }
+  *out_changed = true;
+  return iree_ok_status();
+}

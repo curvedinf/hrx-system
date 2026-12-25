@@ -16,9 +16,9 @@ func.def target(@target) @f32_mfma(%lhs_data: vector<1xf32>, %rhs_data: vector<1
 // ----
 low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @f32_mfma(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %init: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
   %15 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
-  %16 = v_mfma_f32_16x16x4f32 %lhs, %rhs, %15
-  %result = copy %16 : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
-  return %result
+  %result = v_mfma_f32_16x16x4f32 %lhs, %rhs, %15
+  %17 = copy %result : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %17
 }
 
 // ====
@@ -71,8 +71,97 @@ func.def target(@target) @chained_f32_mfma(%lhs_data: vector<1xf32>, %rhs_data: 
 // ----
 low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @chained_f32_mfma(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %init: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
   %17 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
-  %18 = v_mfma_f32_16x16x4f32 %lhs, %rhs, %17
-  %20 = v_mfma_f32_16x16x4f32 %lhs, %rhs, %18
-  %second = copy %20 : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
-  return %second
+  %next_init = v_mfma_f32_16x16x4f32 %lhs, %rhs, %17
+  %second = v_mfma_f32_16x16x4f32 %lhs, %rhs, %next_init
+  %20 = copy %second : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %20
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @f32_mfma_loop_carried(%lhs_data: vector<1xf32>, %rhs_data: vector<1xf32>, %init_data: vector<4xf32>) -> (vector<4xf32>) {
+  %k_begin = index.constant 0 : index
+  %k_step = index.constant 1 : index
+  %k_end = index.constant 4 : index
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 4 : index
+  %lhs = vector.fragment<lhs> %lhs_data shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%k, %n] : vector<1xf32>
+  %init = vector.fragment<init> %init_data shape [%m, %n] : vector<4xf32>
+  %result = scf.for %ki = [%k_begin to %k_end step %k_step](%acc = %init : vector<4xf32>) -> (vector<4xf32>) {
+    %next = vector.mma %lhs, %rhs, %acc : vector<1xf32>, vector<1xf32>, vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @f32_mfma_loop_carried(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %init: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
+  %k_begin = s_mov_b32 0
+  %k_step = s_mov_b32 1
+  %k_end = s_mov_b32 4
+  %32 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  low.br ^_bb1(%k_begin: reg<amdgpu.sgpr>, %32: reg<amdgpu.agpr x4>)
+^_bb1(%ki: reg<amdgpu.sgpr>, %acc: reg<amdgpu.agpr x4>):
+  %33 = s_cmp_lt_i32 %ki, %k_end
+  low.cond_br %33, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %next = v_mfma_f32_16x16x4f32 %lhs, %rhs, %acc
+  %35 = s_add_u32 %ki, %k_step
+  low.br ^_bb1(%35: reg<amdgpu.sgpr>, %next: reg<amdgpu.agpr x4>)
+^_bb3:
+  %36 = copy %acc : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %36
+}
+
+// ====
+
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @f32_mfma_two_loop_carried(%lhs_data: vector<1xf32>, %rhs_data: vector<1xf32>, %init_a_data: vector<4xf32>, %init_b_data: vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) {
+  %k_begin = index.constant 0 : index
+  %k_step = index.constant 1 : index
+  %k_end = index.constant 4 : index
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 4 : index
+  %lhs = vector.fragment<lhs> %lhs_data shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%k, %n] : vector<1xf32>
+  %init_a = vector.fragment<init> %init_a_data shape [%m, %n] : vector<4xf32>
+  %init_b = vector.fragment<init> %init_b_data shape [%m, %n] : vector<4xf32>
+  %result_a, %result_b = scf.for %ki = [%k_begin to %k_end step %k_step](%acc_a = %init_a : vector<4xf32>, %acc_b = %init_b : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>) {
+    %next_a = vector.mma %lhs, %rhs, %acc_a : vector<1xf32>, vector<1xf32>, vector<4xf32>
+    %next_b = vector.mma %lhs, %rhs, %acc_b : vector<1xf32>, vector<1xf32>, vector<4xf32>
+    scf.yield %next_a, %next_b : vector<4xf32>, vector<4xf32>
+  }
+  func.return %result_a, %result_b : vector<4xf32>, vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @f32_mfma_two_loop_carried(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %init_a: reg<amdgpu.vgpr x4>, %init_b: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>, reg<amdgpu.vgpr x4>) asm {
+  %k_begin = s_mov_b32 0
+  %k_step = s_mov_b32 1
+  %k_end = s_mov_b32 4
+  %43 = copy %init_a : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  %44 = copy %init_b : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  low.br ^_bb1(%k_begin: reg<amdgpu.sgpr>, %43: reg<amdgpu.agpr x4>, %44: reg<amdgpu.agpr x4>)
+^_bb1(%ki: reg<amdgpu.sgpr>, %acc_a: reg<amdgpu.agpr x4>, %acc_b: reg<amdgpu.agpr x4>):
+  %45 = s_cmp_lt_i32 %ki, %k_end
+  low.cond_br %45, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %next_a = v_mfma_f32_16x16x4f32 %lhs, %rhs, %acc_a
+  %next_b = v_mfma_f32_16x16x4f32 %lhs, %rhs, %acc_b
+  %48 = s_add_u32 %ki, %k_step
+  low.br ^_bb1(%48: reg<amdgpu.sgpr>, %next_a: reg<amdgpu.agpr x4>, %next_b: reg<amdgpu.agpr x4>)
+^_bb3:
+  %49 = copy %acc_a : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  %50 = copy %acc_b : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %49, %50
 }

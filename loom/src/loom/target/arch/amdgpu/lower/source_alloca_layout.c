@@ -21,6 +21,8 @@
 #include "loom/ir/local_value_domain.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/target/arch/amdgpu/analysis/lds_bank_service.h"
+#include "loom/target/arch/amdgpu/facts.h"
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/low_legality.h"
 
@@ -40,6 +42,8 @@ typedef struct loom_amdgpu_source_alloca_layout_entry_t {
   loom_value_fact_memory_space_t memory_space;
   // Analyzed byte offset assigned to the allocation root.
   uint64_t byte_offset;
+  // Effective packed base alignment after target bank constraints.
+  uint64_t byte_alignment;
 } loom_amdgpu_source_alloca_layout_entry_t;
 
 typedef struct loom_amdgpu_source_alloca_layout_segment_t {
@@ -48,6 +52,15 @@ typedef struct loom_amdgpu_source_alloca_layout_segment_t {
   // Emitted low-storage arena root, or INVALID before entry setup.
   loom_value_id_t low_storage_value_id;
 } loom_amdgpu_source_alloca_layout_segment_t;
+
+typedef struct loom_amdgpu_source_alloca_layout_reservation_t {
+  // Source operation whose lowering consumes this compiler-owned reservation.
+  const loom_op_t* owner_op;
+  // Packed byte offset inside the workgroup arena.
+  uint64_t byte_offset;
+  // Reserved byte length.
+  uint64_t byte_length;
+} loom_amdgpu_source_alloca_layout_reservation_t;
 
 struct loom_amdgpu_source_alloca_layout_t {
   // Source value domain covered by entries.
@@ -69,6 +82,15 @@ struct loom_amdgpu_source_alloca_layout_t {
       segments[LOOM_AMDGPU_SOURCE_ALLOCA_SPACE_COUNT];
   // Shared lifetime and interference facts for source allocations.
   loom_storage_interference_t* interference;
+  // Compiler-owned workgroup arena reservations in registration order.
+  loom_amdgpu_source_alloca_layout_reservation_t* reservations;
+  // Number of initialized reservation records.
+  iree_host_size_t reservation_count;
+  // Allocated reservation record capacity.
+  iree_host_size_t reservation_capacity;
+  // Bank-word byte width selected from the target LDS model, or 0 when no
+  // complete target bank model applies.
+  uint64_t lds_bank_word_byte_count;
   // Analysis lifecycle bits.
   uint8_t flags;
 };
@@ -96,7 +118,8 @@ static bool loom_amdgpu_source_alloca_layout_matches(
 static void loom_amdgpu_source_alloca_layout_record_entry(
     const loom_local_value_domain_t* value_domain,
     loom_amdgpu_source_alloca_layout_t* layout, loom_value_id_t root_value_id,
-    loom_value_fact_memory_space_t memory_space, uint64_t byte_offset) {
+    loom_value_fact_memory_space_t memory_space, uint64_t byte_offset,
+    uint64_t byte_alignment) {
   const loom_value_ordinal_t value_ordinal =
       loom_local_value_domain_try_ordinal(value_domain, root_value_id);
   if (value_ordinal == LOOM_VALUE_ORDINAL_INVALID ||
@@ -108,6 +131,7 @@ static void loom_amdgpu_source_alloca_layout_record_entry(
   entry->flags = LOOM_AMDGPU_SOURCE_ALLOCA_LAYOUT_ENTRY_HAS_OFFSET;
   entry->memory_space = memory_space;
   entry->byte_offset = byte_offset;
+  entry->byte_alignment = byte_alignment;
 }
 
 static iree_status_t
@@ -123,6 +147,48 @@ loom_amdgpu_source_alloca_layout_query_workgroup_interference(
       &proven_nonoverlap));
   *out_interferes = !proven_nonoverlap;
   return iree_ok_status();
+}
+
+static uint64_t loom_amdgpu_source_alloca_layout_target_bank_word_bytes(
+    const loom_target_facts_t* base_target_facts) {
+  const loom_amdgpu_target_facts_t* target_facts =
+      loom_amdgpu_target_facts_cast(base_target_facts);
+  if (target_facts == NULL) {
+    return 0;
+  }
+  loom_amdgpu_lds_bank_service_geometry_t geometry = {0};
+  if (!loom_amdgpu_lds_bank_service_model_set_geometry(
+          target_facts->properties.lds_bank_service_model_set_ordinal,
+          &geometry) ||
+      geometry.bank_word_byte_count == 0 ||
+      !iree_is_power_of_two_uint64(geometry.bank_word_byte_count)) {
+    return 0;
+  }
+  return geometry.bank_word_byte_count;
+}
+
+static uint64_t loom_amdgpu_source_alloca_layout_effective_alignment(
+    const loom_amdgpu_source_alloca_layout_t* layout,
+    loom_value_fact_memory_space_t memory_space, uint64_t byte_alignment) {
+  if (memory_space == LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP &&
+      layout->lds_bank_word_byte_count != 0) {
+    return iree_max(byte_alignment, layout->lds_bank_word_byte_count);
+  }
+  return byte_alignment;
+}
+
+static iree_status_t
+loom_amdgpu_source_alloca_layout_ensure_workgroup_packing(
+    loom_amdgpu_source_alloca_layout_t* layout,
+    loom_amdgpu_source_alloca_layout_segment_t* segment) {
+  if (segment->packing) {
+    return iree_ok_status();
+  }
+  return loom_source_storage_packing_allocate(
+      loom_source_storage_packing_interference_callback_make(
+          loom_amdgpu_source_alloca_layout_query_workgroup_interference,
+          layout),
+      NULL, 0, layout->arena, &segment->packing);
 }
 
 static iree_status_t loom_amdgpu_source_alloca_layout_record_allocation(
@@ -160,19 +226,21 @@ static iree_status_t loom_amdgpu_source_alloca_layout_record_allocation(
       IREE_RETURN_IF_ERROR(loom_source_storage_packing_allocate_private(
           layout->interference, layout->arena, &segment->packing));
     } else {
-      IREE_RETURN_IF_ERROR(loom_source_storage_packing_allocate(
-          loom_source_storage_packing_interference_callback_make(
-              loom_amdgpu_source_alloca_layout_query_workgroup_interference,
-              layout),
-          NULL, 0, layout->arena, &segment->packing));
+      IREE_RETURN_IF_ERROR(
+          loom_amdgpu_source_alloca_layout_ensure_workgroup_packing(layout,
+                                                                     segment));
     }
   }
   uint64_t byte_offset = 0;
+  const uint64_t effective_alignment =
+      loom_amdgpu_source_alloca_layout_effective_alignment(
+          layout, memory_space, byte_alignment);
   IREE_RETURN_IF_ERROR(loom_source_storage_packing_append(
-      segment->packing, root_value_id, byte_length, byte_alignment,
+      segment->packing, root_value_id, byte_length, effective_alignment,
       &byte_offset));
   loom_amdgpu_source_alloca_layout_record_entry(
-      layout->value_domain, layout, root_value_id, memory_space, byte_offset);
+      layout->value_domain, layout, root_value_id, memory_space, byte_offset,
+      effective_alignment);
   return iree_ok_status();
 }
 
@@ -180,6 +248,7 @@ static iree_status_t loom_amdgpu_source_alloca_layout_initialize(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_local_value_domain_t* value_domain,
     iree_arena_allocator_t* arena, loom_func_like_t source_function,
+    const loom_target_facts_t* target_facts,
     loom_storage_interference_t* interference,
     loom_amdgpu_source_alloca_layout_t* layout) {
   layout->value_domain = value_domain;
@@ -190,6 +259,11 @@ static iree_status_t loom_amdgpu_source_alloca_layout_initialize(
   layout->entries = NULL;
   layout->entry_count = value_domain != NULL ? value_domain->value_count : 0;
   layout->interference = interference;
+  layout->reservations = NULL;
+  layout->reservation_count = 0;
+  layout->reservation_capacity = 0;
+  layout->lds_bank_word_byte_count =
+      loom_amdgpu_source_alloca_layout_target_bank_word_bytes(target_facts);
   layout->flags = 0;
   if (layout->entry_count != 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, layout->entry_count,
@@ -235,7 +309,7 @@ iree_status_t loom_amdgpu_source_alloca_layout_for_lower_context(
     IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_initialize(
         module, fact_table, value_domain,
         loom_low_lower_context_function_arena(context), source_function,
-        interference, layout));
+        loom_low_lower_context_target_facts(context), interference, layout));
   }
   *out_layout = layout;
   return iree_ok_status();
@@ -334,8 +408,8 @@ iree_status_t loom_amdgpu_source_alloca_layout_for_low_legality(
           arena, &interference));
     }
     IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_initialize(
-        module, fact_table, value_domain, arena, source_function, interference,
-        layout));
+        module, fact_table, value_domain, arena, source_function,
+        loom_target_low_legality_target_facts(context), interference, layout));
   }
   *out_layout = layout;
   return iree_ok_status();
@@ -351,6 +425,89 @@ iree_status_t loom_amdgpu_source_alloca_layout_record_low_legality_alloca(
       (loom_amdgpu_source_alloca_layout_t*)const_layout;
   return loom_amdgpu_source_alloca_layout_record_allocation(layout, alloca_op,
                                                             byte_length);
+}
+
+iree_status_t loom_amdgpu_source_alloca_layout_reserve_workgroup(
+    loom_low_lower_context_t* context, const loom_op_t* owner_op,
+    uint64_t byte_length, uint64_t byte_alignment) {
+  IREE_ASSERT_ARGUMENT(owner_op);
+  if (byte_alignment == 0 ||
+      !iree_is_power_of_two_uint64(byte_alignment)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "workgroup reservation alignment must be a "
+                            "nonzero power of two");
+  }
+  const loom_amdgpu_source_alloca_layout_t* const_layout = NULL;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_source_alloca_layout_for_lower_context(
+      context, &const_layout));
+  loom_amdgpu_source_alloca_layout_t* layout =
+      (loom_amdgpu_source_alloca_layout_t*)const_layout;
+  for (iree_host_size_t i = 0; i < layout->reservation_count; ++i) {
+    if (layout->reservations[i].owner_op == owner_op) {
+      return iree_ok_status();
+    }
+  }
+  loom_amdgpu_source_alloca_layout_segment_t* segment =
+      &layout->segments[LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP];
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_source_alloca_layout_ensure_workgroup_packing(layout,
+                                                                 segment));
+  if (layout->reservation_count == layout->reservation_capacity) {
+    IREE_RETURN_IF_ERROR(iree_arena_grow_array(
+        layout->arena, layout->reservation_count,
+        layout->reservation_count + 1, sizeof(*layout->reservations),
+        &layout->reservation_capacity, (void**)&layout->reservations));
+  }
+  const uint64_t effective_alignment =
+      loom_amdgpu_source_alloca_layout_effective_alignment(
+          layout, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, byte_alignment);
+  uint64_t byte_offset = 0;
+  IREE_RETURN_IF_ERROR(loom_source_storage_packing_reserve(
+      segment->packing, byte_length, effective_alignment, NULL, 0,
+      &byte_offset));
+  layout->reservations[layout->reservation_count++] =
+      (loom_amdgpu_source_alloca_layout_reservation_t){
+          .owner_op = owner_op,
+          .byte_offset = byte_offset,
+          .byte_length = byte_length,
+      };
+  return iree_ok_status();
+}
+
+bool loom_amdgpu_source_alloca_layout_lookup_workgroup_reservation(
+    const loom_low_lower_context_t* context, const loom_op_t* owner_op,
+    loom_value_id_t* out_storage_value_id, int64_t* out_byte_offset) {
+  IREE_ASSERT_ARGUMENT(out_storage_value_id);
+  IREE_ASSERT_ARGUMENT(out_byte_offset);
+  *out_storage_value_id = LOOM_VALUE_ID_INVALID;
+  *out_byte_offset = 0;
+  const loom_amdgpu_source_alloca_layout_t* layout =
+      (const loom_amdgpu_source_alloca_layout_t*)
+          loom_low_lower_lookup_target_state(
+              context, &loom_amdgpu_source_alloca_layout_state_key,
+              sizeof(*layout));
+  if (layout == NULL) {
+    return false;
+  }
+  const loom_amdgpu_source_alloca_layout_segment_t* segment =
+      &layout->segments[LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP];
+  if (segment->low_storage_value_id == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < layout->reservation_count; ++i) {
+    const loom_amdgpu_source_alloca_layout_reservation_t* reservation =
+        &layout->reservations[i];
+    if (reservation->owner_op != owner_op) {
+      continue;
+    }
+    if (reservation->byte_offset > INT64_MAX) {
+      return false;
+    }
+    *out_storage_value_id = segment->low_storage_value_id;
+    *out_byte_offset = (int64_t)reservation->byte_offset;
+    return true;
+  }
+  return false;
 }
 
 bool loom_amdgpu_source_alloca_layout_storage_requirement(
@@ -407,6 +564,34 @@ bool loom_amdgpu_source_alloca_layout_lookup_byte_offset(
     return false;
   }
   *out_byte_offset = entry->byte_offset;
+  return true;
+}
+
+bool loom_amdgpu_source_alloca_layout_lookup_alignment(
+    const loom_amdgpu_source_alloca_layout_t* layout,
+    loom_value_fact_memory_space_t memory_space, loom_value_id_t root_value_id,
+    uint64_t* out_byte_alignment) {
+  IREE_ASSERT_ARGUMENT(layout);
+  IREE_ASSERT_ARGUMENT(out_byte_alignment);
+  *out_byte_alignment = 0;
+  if (layout->value_domain == NULL ||
+      !loom_local_value_domain_is_acquired(layout->value_domain)) {
+    return false;
+  }
+  const loom_value_ordinal_t value_ordinal =
+      loom_local_value_domain_try_ordinal(layout->value_domain, root_value_id);
+  if (value_ordinal == LOOM_VALUE_ORDINAL_INVALID ||
+      value_ordinal >= layout->entry_count) {
+    return false;
+  }
+  const loom_amdgpu_source_alloca_layout_entry_t* entry =
+      &layout->entries[value_ordinal];
+  if (!iree_all_bits_set(entry->flags,
+                         LOOM_AMDGPU_SOURCE_ALLOCA_LAYOUT_ENTRY_HAS_OFFSET) ||
+      entry->memory_space != memory_space) {
+    return false;
+  }
+  *out_byte_alignment = entry->byte_alignment;
   return true;
 }
 

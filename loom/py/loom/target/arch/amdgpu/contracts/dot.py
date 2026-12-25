@@ -39,7 +39,9 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_sub_u32",
     "amdgpu.v_xor_b32",
     "amdgpu.v_dot2_f32_f16",
+    "amdgpu.v_dot2_f32_f16.src2_inline",
     "amdgpu.v_dot2_f32_bf16",
+    "amdgpu.v_dot2_f32_bf16.src2_inline",
     "amdgpu.v_dot4_i32_i8",
     "amdgpu.v_dot4_i32_i8.src2_inline",
     "amdgpu.v_dot4_u32_u8",
@@ -380,32 +382,68 @@ def _dot2f_rule(
     rhs_diagnostic: GuardDiagnostic,
     descriptor_key: str,
     descriptor_diagnostic: GuardDiagnostic,
+    zero_accumulator: bool = False,
 ) -> DescriptorRule:
+    shape_guards = (
+        _value_type("lhs", source_type, lhs_diagnostic),
+        Guard.value_static_dim0_multiple(
+            "lhs",
+            2,
+            diagnostic=lhs_diagnostic,
+        ),
+        _value_type("rhs", source_type, rhs_diagnostic),
+        Guard.value_static_dim0_multiple(
+            "rhs",
+            2,
+            diagnostic=rhs_diagnostic,
+        ),
+        _unit_count_eq("lhs", "rhs", rhs_diagnostic),
+        _value_type("acc", _VEC_F32, _DOT2F_ACC_DIAGNOSTIC),
+        _unit_count_eq("lhs", "acc", _DOT2F_ACC_DIAGNOSTIC),
+        _value_type("result", _VEC_F32, _DOT2F_RESULT_DIAGNOSTIC),
+        _unit_count_eq("lhs", "result", _DOT2F_RESULT_DIAGNOSTIC),
+        _vgpr_input("lhs", _LHS_REGISTERS_DIAGNOSTIC),
+        _vgpr_input("rhs", _RHS_REGISTERS_DIAGNOSTIC),
+        _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
+    )
+    if zero_accumulator:
+        descriptor = _descriptor(f"{descriptor_key}.src2_inline")
+        return DescriptorRule(
+            source_op=vector.vector_dot2f,
+            descriptor=descriptor,
+            guards=(
+                *shape_guards,
+                Guard.value_float_equals(
+                    "acc", 0.0, diagnostic=_DOT2F_ACC_DIAGNOSTIC
+                ),
+                Guard.descriptor_available(
+                    descriptor,
+                    diagnostic=descriptor_diagnostic,
+                ),
+            ),
+            emit=(
+                EmitDescriptorOp(
+                    descriptor=descriptor,
+                    operands={
+                        "lhs": ValueRef.operand(
+                            "lhs", materializer=REGISTERS_VGPR_MATERIALIZER.name
+                        ),
+                        "rhs": ValueRef.operand(
+                            "rhs", materializer=REGISTERS_VGPR_MATERIALIZER.name
+                        ),
+                    },
+                    results={"dst": ValueRef.result("result")},
+                    immediates={"imm32": 0},
+                    form=DescriptorEmitForm.PER_LANE,
+                ),
+            ),
+        )
     return _packed_dot_rule(
         source_op=vector.vector_dot2f,
         descriptor_key=descriptor_key,
         guards=(
-            _value_type("lhs", source_type, lhs_diagnostic),
-            Guard.value_static_dim0_multiple(
-                "lhs",
-                2,
-                diagnostic=lhs_diagnostic,
-            ),
-            _value_type("rhs", source_type, rhs_diagnostic),
-            Guard.value_static_dim0_multiple(
-                "rhs",
-                2,
-                diagnostic=rhs_diagnostic,
-            ),
-            _unit_count_eq("lhs", "rhs", rhs_diagnostic),
-            _value_type("acc", _VEC_F32, _DOT2F_ACC_DIAGNOSTIC),
-            _unit_count_eq("lhs", "acc", _DOT2F_ACC_DIAGNOSTIC),
-            _value_type("result", _VEC_F32, _DOT2F_RESULT_DIAGNOSTIC),
-            _unit_count_eq("lhs", "result", _DOT2F_RESULT_DIAGNOSTIC),
-            _vgpr_input("lhs", _LHS_REGISTERS_DIAGNOSTIC),
-            _vgpr_input("rhs", _RHS_REGISTERS_DIAGNOSTIC),
+            *shape_guards,
             _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
-            _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
         ),
         descriptor_diagnostic=descriptor_diagnostic,
     )
@@ -801,6 +839,22 @@ AMDGPU_DOT_CONTRACT_FRAGMENT = ContractFragment(
             rhs_diagnostic=_DOT2F_F16_RHS_DIAGNOSTIC,
             descriptor_key="amdgpu.v_dot2_f32_f16",
             descriptor_diagnostic=_DOT2F_F16_DESCRIPTOR_DIAGNOSTIC,
+            zero_accumulator=True,
+        ),
+        _dot2f_rule(
+            source_type=_VEC_F16_PACKED,
+            lhs_diagnostic=_DOT2F_F16_LHS_DIAGNOSTIC,
+            rhs_diagnostic=_DOT2F_F16_RHS_DIAGNOSTIC,
+            descriptor_key="amdgpu.v_dot2_f32_f16",
+            descriptor_diagnostic=_DOT2F_F16_DESCRIPTOR_DIAGNOSTIC,
+        ),
+        _dot2f_rule(
+            source_type=_VEC_BF16_PACKED,
+            lhs_diagnostic=_DOT2F_BF16_LHS_DIAGNOSTIC,
+            rhs_diagnostic=_DOT2F_BF16_RHS_DIAGNOSTIC,
+            descriptor_key="amdgpu.v_dot2_f32_bf16",
+            descriptor_diagnostic=_DOT2F_BF16_DESCRIPTOR_DIAGNOSTIC,
+            zero_accumulator=True,
         ),
         _dot2f_rule(
             source_type=_VEC_BF16_PACKED,

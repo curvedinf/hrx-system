@@ -15,6 +15,7 @@
 #include "loom/target/arch/amdgpu/lower/constants.h"
 #include "loom/target/arch/amdgpu/lower/emit.h"
 #include "loom/target/arch/amdgpu/lower/legality.h"
+#include "loom/target/arch/amdgpu/lower/source_alloca_layout.h"
 #include "loom/target/arch/amdgpu/lower/subgroup.h"
 #include "loom/target/arch/amdgpu/lower/topology.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
@@ -1122,15 +1123,23 @@ iree_status_t loom_amdgpu_lower_kernel_workgroup_reduce(
       partition_wavefront_size;
 
   loom_builder_t* builder = loom_low_lower_context_builder(context);
-  loom_op_t* storage_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_storage_reserve_build(
-      builder, (int64_t)plan->scratch_byte_length, /*byte_alignment=*/4,
-      loom_type_storage(LOOM_STORAGE_SPACE_WORKGROUP), source_op->location,
-      &storage_op));
+  loom_value_id_t scratch_storage = LOOM_VALUE_ID_INVALID;
+  int64_t scratch_byte_offset = 0;
+  if (!loom_amdgpu_source_alloca_layout_lookup_workgroup_reservation(
+          context, source_op, &scratch_storage, &scratch_byte_offset)) {
+    // Defensive fallback when a reservation was not retained: emit an
+    // independent reserve rather than aliasing an unaccounted arena range.
+    loom_op_t* storage_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_storage_reserve_build(
+        builder, (int64_t)plan->scratch_byte_length, /*byte_alignment=*/4,
+        loom_type_storage(LOOM_STORAGE_SPACE_WORKGROUP), source_op->location,
+        &storage_op));
+    scratch_storage = loom_low_storage_reserve_storage(storage_op);
+  }
   loom_op_t* storage_address_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_storage_address_build(
-      builder, loom_low_storage_reserve_storage(storage_op), /*offset=*/0,
-      lane_type, source_op->location, &storage_address_op));
+      builder, scratch_storage, scratch_byte_offset, lane_type,
+      source_op->location, &storage_address_op));
   const loom_value_id_t scratch_base =
       loom_low_storage_address_result(storage_address_op);
 

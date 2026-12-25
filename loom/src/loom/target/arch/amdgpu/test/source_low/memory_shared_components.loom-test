@@ -32,33 +32,37 @@ kernel.def @shared_loop_origin() {
 low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 2, direct_arg_count = 2, direct_arg_names = {arg0 = "row", arg1 = "column"}, direct_arg_offsets = [8, 12], direct_arg_parameter_indices = [1, 2], direct_arg_sizes = [4, 4], parameter_count = 4, resource_count = 2, resource_offsets = [0, 16], resource_parameter_indices = [0, 3], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @shared_loop_origin(%bounded_row: reg<amdgpu.sgpr>, %bounded_column: reg<amdgpu.sgpr>) asm {
   %data = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %result_view_0 = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %36 = v_mov_b32_copy %bounded_row
-  %37 = v_mov_b32_copy %bounded_column
-  %38 = v_lshl_add_u32_shift_imm %36, %37, 4
-  %39 = v_lshlrev_b32_src0_inline %38, 2
   %stride = s_mov_b32 16
-  %41 = s_mul_i32 %bounded_row, %stride
-  %origin = s_add_u32 %41, %bounded_column
-  %43 = s_lshl_b32_rhs_inline %origin, 2
-  %first = s_load_dword %data, %43
-  %begin = s_mov_b32 0
+  %60 = s_mul_i32 %bounded_row, %stride
+  %origin = s_add_u32 %60, %bounded_column
+  %62 = s_lshl_b32_rhs_inline %origin, 2
+  %first = s_load_dword %data, %62
   %end = s_mov_b32 4
   %step = s_mov_b32 1
-  low.br ^_bb1(%begin: reg<amdgpu.sgpr>, %first: reg<amdgpu.sgpr>, %39: reg<amdgpu.vgpr>)
-^_bb1(%iteration: reg<amdgpu.sgpr>, %total: reg<amdgpu.sgpr>, %33: reg<amdgpu.vgpr>):
-  %48 = s_cmp_lt_i32 %iteration, %end
-  low.cond_br %48, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+  %66 = v_mov_b32_copy %first
+  low.br ^_bb1(%step: reg<amdgpu.sgpr>, %first: reg<amdgpu.sgpr>, %66: reg<amdgpu.vgpr>)
+^_bb1(%54: reg<amdgpu.sgpr>, %55: reg<amdgpu.sgpr>, %56: reg<amdgpu.vgpr>):
+  %67 = s_cmp_lt_i32 %54, %end
+  low.cond_br %67, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %value = global_load_b32_saddr %33, %data
-  %50 = v_add_u32_src0_inline %33, 4
-  %next = v_add_u32 %total, %value
-  %52 = s_add_u32 %iteration, %step
-  %53 = v_readfirstlane_b32 %next
-  low.br ^_bb1(%52: reg<amdgpu.sgpr>, %53: reg<amdgpu.sgpr>, %50: reg<amdgpu.vgpr>)
+  %68 = v_mov_b32 0
+  %70 = s_lshl_b32_rhs_inline %54, 2
+  %71 = s_add_u32 %62, %70
+  %72 = slice %data[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %73 = slice %data[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %74 = s_mov_b32 0
+  %75, %76 = s_add_co_u32 %72, %71
+  %77, %78 = s_addc_u32 %73, %74, %76
+  %79 = concat(%75, %77) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %value = global_load_b32_saddr %68, %79
+  %next$81 = v_add_u32 %55, %56
+  %82 = s_add_u32 %54, %step
+  %83 = v_readfirstlane_b32 %next$81
+  low.br ^_bb1(%82: reg<amdgpu.sgpr>, %83: reg<amdgpu.sgpr>, %value: reg<amdgpu.vgpr>)
 ^_bb3:
-  %54 = v_mov_b32_copy %total
-  %55 = v_mov_b32 0
-  global_store_b32_saddr %55, %54, %result_view_0
+  %next$84 = v_add_u32 %55, %56
+  %85 = v_mov_b32 0
+  global_store_b32_saddr %85, %next$84, %result_view_0
   return
 }
 

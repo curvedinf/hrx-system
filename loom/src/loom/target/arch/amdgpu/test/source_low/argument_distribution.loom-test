@@ -257,7 +257,12 @@ kernel.def target(@target) @retained_result_cycle() {
 }
 
 // ----
-low.func.def noinline target<amdgpu.rdna3.core> @advance(%value: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
+low.func.def noinline target<amdgpu.rdna3.core> @advance_spec0() -> (reg<amdgpu.sgpr>) asm {
+  %next = s_mov_b32 1
+  return %next
+}
+
+low.func.def noinline target<amdgpu.rdna3.core> @advance_spec1(%value: reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>) asm {
   %c1 = s_mov_b32 1
   %next = s_add_u32 %value, %c1
   return %next
@@ -266,19 +271,18 @@ low.func.def noinline target<amdgpu.rdna3.core> @advance(%value: reg<amdgpu.sgpr
 low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @retained_result_cycle() asm {
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %results = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %c0 = s_mov_b32 0
-  %first = low.func.call pure @advance(%c0) : (reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>)
+  %first = low.func.call pure @advance_spec0() : () -> (reg<amdgpu.sgpr>)
   low.br ^loop(%first: reg<amdgpu.sgpr>)
 ^loop(%value: reg<amdgpu.sgpr>):
   %limit = s_mov_b32 4
   %done = s_cmp_ge_u32 %value, %limit
   low.cond_br %done, ^exit, ^body : reg<amdgpu.scc>
 ^body:
-  %next = low.func.call pure @advance(%value) : (reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>)
+  %next = low.func.call pure @advance_spec1(%value) : (reg<amdgpu.sgpr>) -> (reg<amdgpu.sgpr>)
   low.br ^loop(%next: reg<amdgpu.sgpr>)
 ^exit:
-  %28 = v_mov_b32_copy %value
-  %29 = v_lshlrev_b32_src0_inline %lane, 2
-  global_store_b32_saddr %29, %28, %results
+  %34 = v_mov_b32_copy %value
+  %35 = v_lshlrev_b32_src0_inline %lane, 2
+  global_store_b32_saddr %35, %34, %results
   return
 }

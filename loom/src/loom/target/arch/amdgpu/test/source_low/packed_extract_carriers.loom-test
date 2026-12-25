@@ -225,20 +225,20 @@ kernel.def @shared_load_carriers() {
 // ----
 low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 1, direct_arg_count = 1, direct_arg_names = {arg0 = "input"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [4], parameter_count = 2, resource_count = 1, resource_offsets = [8], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @shared_load_carriers(%input: reg<amdgpu.sgpr>) asm {
   %out_words = resource<hal_binding> {extent = 24, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %20 = storage {byte_alignment = 8, byte_length = 8} : low.storage<workgroup>
-  %22 = v_mov_b32_copy %input
-  %23 = v_mov_b32 0
-  ds_write_b32 %23, %22
-  ds_write_b32 %23, %22 {offset = 4}
+  %23 = storage {byte_alignment = 8, byte_length = 8} : low.storage<workgroup>
+  %25 = v_mov_b32_copy %input
+  %26 = concat(%25, %25) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %27 = v_mov_b32 0
+  ds_write_b64 %27, %26
   s_waitcnt {lgkmcnt = 0}
-  %raw_byte = ds_read_u8 %23
-  %raw_half = ds_read_u16 %23 {offset = 2}
-  %31 = ds_read_u8 %23 {offset = 4}
-  %a = v_bfe_i32_offset_width_inline %31 {offset = 0, width = 8}
-  %b = ds_read_u16 %23 {offset = 6}
-  global_store_b8_saddr %23, %raw_byte, %out_words
-  global_store_short_saddr %23, %raw_half, %out_words {offset = 2}
-  global_store_b32_saddr %23, %a, %out_words {offset = 8}
-  global_store_b32_saddr %23, %b, %out_words {offset = 12}
+  %raw_byte = ds_read_u8 %27
+  %raw_half = ds_read_u16 %27 {offset = 2}
+  %33 = ds_read_u8 %27 {offset = 4}
+  %a = v_bfe_i32_offset_width_inline %33 {offset = 0, width = 8}
+  %b = ds_read_u16 %27 {offset = 6}
+  global_store_b8_saddr %27, %raw_byte, %out_words
+  global_store_short_saddr %27, %raw_half, %out_words {offset = 2}
+  %39 = concat(%a, %b) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b64_saddr %27, %39, %out_words {offset = 8}
   return
 }

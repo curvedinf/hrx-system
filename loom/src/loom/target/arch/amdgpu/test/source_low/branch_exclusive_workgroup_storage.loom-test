@@ -38,21 +38,21 @@ kernel.def target(@target) @barrier_phases_pack_peak_live_bytes() {
 // ----
 low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @barrier_phases_pack_peak_live_bytes() asm {
   %output_view = resource<hal_binding> {extent = 12, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %19 = storage {byte_alignment = 16, byte_length = 32768} : low.storage<workgroup>
-  %25 = v_mov_b32 1
-  %26 = v_mov_b32 0
-  ds_write_b32 %26, %25
-  %27 = v_mov_b32 2
-  ds_write_b32 %26, %27 {offset = 10240}
-  %first_result = ds_read_b32 %26
-  %second_result = ds_read_b32 %26 {offset = 10240}
-  global_store_b32_saddr %26, %first_result, %output_view
-  global_store_b32_saddr %26, %second_result, %output_view {offset = 4}
+  %20 = storage {byte_alignment = 16, byte_length = 32768} : low.storage<workgroup>
+  %26 = v_mov_b32 1
+  %27 = v_mov_b32 0
+  ds_write_b32 %27, %26
+  %28 = v_mov_b32 2
+  ds_write_b32 %27, %28 {offset = 10240}
+  %first_result = ds_read_b32 %27
+  %second_result = ds_read_b32 %27 {offset = 10240}
+  %34 = concat(%first_result, %second_result) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b64_saddr %27, %34, %output_view
   s_waitcnt {lgkmcnt = 0}
-  %36 = v_mov_b32 3
-  ds_write_b32 %26, %36
-  %third_result = ds_read_b32 %26
-  global_store_b32_saddr %26, %third_result, %output_view {offset = 8}
+  %37 = v_mov_b32 3
+  ds_write_b32 %27, %37
+  %third_result = ds_read_b32 %27
+  global_store_b32_saddr %27, %third_result, %output_view {offset = 8}
   return
 }
 
@@ -337,16 +337,16 @@ kernel.def target(@target) @sequential_allocations_remain_distinct() {
 // ----
 low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @sequential_allocations_remain_distinct() asm {
   %output_view = resource<hal_binding> {extent = 8, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %15 = storage {byte_alignment = 16, byte_length = 384} : low.storage<workgroup>
-  %20 = v_mov_b32 1
-  %21 = v_mov_b32 0
-  ds_write_b32 %21, %20
-  %22 = v_mov_b32 2
-  ds_write_b32 %21, %22 {offset = 128}
-  %first_result = ds_read_b32 %21
-  %second_result = ds_read_b32 %21 {offset = 128}
-  global_store_b32_saddr %21, %first_result, %output_view
-  global_store_b32_saddr %21, %second_result, %output_view {offset = 4}
+  %16 = storage {byte_alignment = 16, byte_length = 384} : low.storage<workgroup>
+  %21 = v_mov_b32 1
+  %22 = v_mov_b32 0
+  ds_write_b32 %22, %21
+  %23 = v_mov_b32 2
+  ds_write_b32 %22, %23 {offset = 128}
+  %first_result = ds_read_b32 %22
+  %second_result = ds_read_b32 %22 {offset = 128}
+  %29 = concat(%first_result, %second_result) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b64_saddr %22, %29, %output_view
   return
 }
 

@@ -283,6 +283,22 @@ TEST_F(SourceStoragePackingTest, ExclusionsApplyOnlyToTheirReservation) {
             120u);
 }
 
+TEST_F(SourceStoragePackingTest, ExcludedRangeOverflowRejected) {
+  EXPECT_EQ(Append(/*root_value_id=*/1, /*byte_length=*/32,
+                   /*byte_alignment=*/16),
+            0u);
+  const loom_source_storage_packing_range_t excluded[] = {
+      {UINT64_MAX - 8, 16}};
+  uint64_t offset = UINT64_MAX;
+  iree_status_t status = loom_source_storage_packing_reserve(
+      packing_, 24, 16, excluded, IREE_ARRAYSIZE(excluded), &offset);
+  EXPECT_EQ(iree_status_code(status), IREE_STATUS_OUT_OF_RANGE);
+  iree_status_free(status);
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(loom_source_storage_packing_requirement(packing_).byte_length,
+            32u);
+}
+
 TEST_F(SourceStoragePackingTest, ReservationOverflowPreservesSourcePlacement) {
   EXPECT_EQ(Append(1, INT64_MAX, 1), 0u);
   uint64_t offset = UINT64_MAX;

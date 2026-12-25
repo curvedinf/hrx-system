@@ -49,9 +49,9 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %48 = ds_bpermute_b32 %47, %36
   %indexed_bits = v_bfe_u32_offset_width_inline %48 {offset = 0, width = 1}
   %index_valid_bits = v_cndmask_b32_src0_lit_src1_inline %index_valid {imm32 = 0, true_value = 1}
-  %53 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %53, %indexed_bits, %destination
-  global_store_b32_saddr %53, %index_valid_bits, %destination {offset = 4}
+  %53 = concat(%indexed_bits, %index_valid_bits) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %54 = v_lshlrev_b32_src0_inline %item, 3
+  global_store_b64_saddr %54, %53, %destination
   return
 }
 

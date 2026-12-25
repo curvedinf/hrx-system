@@ -135,9 +135,16 @@ static iree_status_t loom_source_storage_packing_find_byte_offset(
     uint64_t next_candidate_offset = candidate_offset;
     for (iree_host_size_t i = 0; i < excluded_range_count; ++i) {
       const loom_source_storage_packing_range_t range = excluded_ranges[i];
-      const uint64_t end = range.byte_offset + range.byte_length;
-      if (range.byte_length && candidate_offset < end &&
-          range.byte_offset < candidate_end) {
+      uint64_t end = 0;
+      if (!range.byte_length) {
+        continue;
+      }
+      if (!iree_checked_add_u64(range.byte_offset, range.byte_length, &end) ||
+          end > INT64_MAX) {
+        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "excluded storage range exceeds INT64_MAX");
+      }
+      if (candidate_offset < end && range.byte_offset < candidate_end) {
         next_candidate_offset = iree_max(next_candidate_offset, end);
       }
     }

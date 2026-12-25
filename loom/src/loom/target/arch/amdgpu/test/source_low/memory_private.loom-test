@@ -74,22 +74,22 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %input_view = resource<hal_binding> {extent = 8, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 16, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %23 = storage {byte_alignment = 8, byte_length = 24} : low.storage<private>
-  %26 = s_mov_b32 0
-  %lhs = s_load_dword %input_view, %26
-  %28 = v_mov_b32_copy %lhs
-  %29 = v_mov_b32 0
-  scratch_store_b32_vaddr %29, %28
-  %rhs = s_load_dword %input_view, %26 {offset = 4}
-  %32 = v_mov_b32_copy %rhs
-  scratch_store_b32_vaddr %29, %32 {offset = 4}
-  scratch_store_b32_vaddr %29, %28 {offset = 12}
-  scratch_store_b32_vaddr %29, %32 {offset = 16}
-  %38 = v_lshlrev_b32_src0_inline %lane, 2
-  %first_loaded = scratch_load_b32_vaddr %38
-  %second_loaded = scratch_load_b32_vaddr %38 {offset = 12}
-  global_store_b32_saddr %38, %first_loaded, %output_view
-  global_store_b32_saddr %38, %second_loaded, %output_view {offset = 4}
+  %25 = storage {byte_alignment = 8, byte_length = 24} : low.storage<private>
+  %28 = s_mov_b32 0
+  %lhs = s_load_dword %input_view, %28
+  %30 = v_mov_b32_copy %lhs
+  %31 = v_mov_b32 0
+  scratch_store_b32_vaddr %31, %30
+  %rhs = s_load_dword %input_view, %28 {offset = 4}
+  %34 = v_mov_b32_copy %rhs
+  scratch_store_b32_vaddr %31, %34 {offset = 4}
+  %38 = concat(%30, %34) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  scratch_store_b64_vaddr %31, %38 {offset = 12}
+  %40 = v_lshlrev_b32_src0_inline %lane, 2
+  %first_loaded = scratch_load_b32_vaddr %40
+  %second_loaded = scratch_load_b32_vaddr %40 {offset = 12}
+  %44 = concat(%first_loaded, %second_loaded) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  global_store_b64_saddr %40, %44, %output_view
   return
 }
 
@@ -522,24 +522,24 @@ kernel.def target(@target) @reused_private_roots() {
 low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @reused_private_roots() asm {
   %inputs = resource<hal_binding> {extent = 12, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %outputs = resource<hal_binding> {extent = 12, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %21 = storage {byte_alignment = 8, byte_length = 16} : low.storage<private>
-  %22 = s_mov_b32 0
-  %first_value = s_load_dword %inputs, %22
-  %second_value = s_load_dword %inputs, %22 {offset = 4}
-  %third_value = s_load_dword %inputs, %22 {offset = 8}
-  %29 = v_mov_b32_copy %first_value
-  %30 = v_mov_b32 0
-  scratch_store_b32_vaddr<volatile> %30, %29 {offset = 4}
-  %32 = v_mov_b32_copy %second_value
-  scratch_store_b32_vaddr<volatile> %30, %32 {offset = 12}
-  %first_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 4}
-  %second_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 12}
-  %39 = v_mov_b32_copy %third_value
-  scratch_store_b32_vaddr<volatile> %30, %39 {offset = 4}
-  %third_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 4}
-  global_store_b32_saddr %30, %first_loaded, %outputs
-  global_store_b32_saddr %30, %second_loaded, %outputs {offset = 4}
-  global_store_b32_saddr %30, %third_loaded, %outputs {offset = 8}
+  %26 = storage {byte_alignment = 8, byte_length = 16} : low.storage<private>
+  %27 = s_mov_b32 0
+  %28 = s_load_dwordx2 %inputs, %27
+  %29 = s_load_dword %inputs, %27 {offset = 8}
+  %first_value = slice %28[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %second_value = slice %28[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %35 = v_mov_b32_copy %first_value
+  %36 = v_mov_b32 0
+  scratch_store_b32_vaddr<volatile> %36, %35 {offset = 4}
+  %38 = v_mov_b32_copy %second_value
+  scratch_store_b32_vaddr<volatile> %36, %38 {offset = 12}
+  %first_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 4}
+  %second_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 12}
+  %45 = v_mov_b32_copy %29
+  scratch_store_b32_vaddr<volatile> %36, %45 {offset = 4}
+  %third_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 4}
+  %49 = concat(%first_loaded, %second_loaded, %third_loaded) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x3>
+  global_store_b96_saddr %36, %49, %outputs
   return
 }
 
@@ -581,23 +581,23 @@ kernel.def target(@target) @reused_private_roots() {
 low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @reused_private_roots() asm {
   %inputs = resource<hal_binding> {extent = 12, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %outputs = resource<hal_binding> {extent = 12, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %21 = storage {byte_alignment = 8, byte_length = 16} : low.storage<private>
-  %22 = s_mov_b32 0
-  %first_value = s_load_dword %inputs, %22
-  %second_value = s_load_dword %inputs, %22 {offset = 4}
-  %third_value = s_load_dword %inputs, %22 {offset = 8}
-  %29 = v_mov_b32_copy %first_value
-  %30 = v_mov_b32 0
-  scratch_store_b32_vaddr<volatile> %30, %29 {offset = 4}
-  %32 = v_mov_b32_copy %second_value
-  scratch_store_b32_vaddr<volatile> %30, %32 {offset = 12}
-  %first_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 4} : reg<amdgpu.vgpr>
-  %second_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 12} : reg<amdgpu.vgpr>
-  %39 = v_mov_b32_copy %third_value
-  scratch_store_b32_vaddr<volatile> %30, %39 {offset = 4}
-  %third_loaded = scratch_load_b32_vaddr<volatile> %30 {offset = 4} : reg<amdgpu.vgpr>
-  global_store_dword_saddr %30, %first_loaded, %outputs
-  global_store_dword_saddr %30, %second_loaded, %outputs {offset = 4}
-  global_store_dword_saddr %30, %third_loaded, %outputs {offset = 8}
+  %26 = storage {byte_alignment = 8, byte_length = 16} : low.storage<private>
+  %27 = s_mov_b32 0
+  %28 = s_load_dwordx2 %inputs, %27
+  %29 = s_load_dword %inputs, %27 {offset = 8}
+  %first_value = slice %28[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %second_value = slice %28[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %35 = v_mov_b32_copy %first_value
+  %36 = v_mov_b32 0
+  scratch_store_b32_vaddr<volatile> %36, %35 {offset = 4}
+  %38 = v_mov_b32_copy %second_value
+  scratch_store_b32_vaddr<volatile> %36, %38 {offset = 12}
+  %first_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 4} : reg<amdgpu.vgpr>
+  %second_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 12} : reg<amdgpu.vgpr>
+  %45 = v_mov_b32_copy %29
+  scratch_store_b32_vaddr<volatile> %36, %45 {offset = 4}
+  %third_loaded = scratch_load_b32_vaddr<volatile> %36 {offset = 4} : reg<amdgpu.vgpr>
+  %49 = concat(%first_loaded, %second_loaded, %third_loaded) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x3>
+  global_store_dwordx3_saddr %36, %49, %outputs
   return
 }

@@ -12,6 +12,7 @@
 #include "loom/analysis/type_refinement.h"
 #include "loom/ir/context.h"
 #include "loom/ops/func/ops.h"
+#include "loom/ops/special_values.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/util/fact_table.h"
@@ -25,6 +26,10 @@ typedef struct loom_refine_boundaries_specialization_group_t {
 
   // Argument storage spaces; NULL when every space is unknown.
   uint8_t* argument_memory_spaces;
+
+  // Exact scalar argument facts for static value specialization. Unknown
+  // facts do not distinguish calls. Normalized to callee argument order.
+  loom_value_facts_t* argument_constant_facts;
 
   // Fact-specialized result types normalized to callee boundary identities.
   loom_type_t* result_types;
@@ -177,7 +182,9 @@ static iree_status_t loom_refine_boundaries_specialize_call_boundary_types(
 
 static bool loom_refine_boundaries_group_matches_call_boundary(
     const loom_refine_boundaries_specialization_group_t* group,
-    const loom_type_t* argument_types, const loom_type_t* result_types,
+    const loom_type_t* argument_types,
+    const loom_value_facts_t* argument_constant_facts,
+    const loom_type_t* result_types,
     const uint8_t* argument_memory_spaces, uint16_t result_count) {
   if ((group->argument_memory_spaces == NULL) !=
       (argument_memory_spaces == NULL)) {
@@ -189,7 +196,9 @@ static bool loom_refine_boundaries_group_matches_call_boundary(
     return false;
   }
   for (uint16_t i = 0; i < group->argument_count; ++i) {
-    if (!loom_type_equal(group->argument_types[i], argument_types[i])) {
+    if (!loom_type_equal(group->argument_types[i], argument_types[i]) ||
+        !loom_value_facts_equal(group->argument_constant_facts[i],
+                                argument_constant_facts[i])) {
       return false;
     }
   }
@@ -216,8 +225,8 @@ static iree_status_t loom_refine_boundaries_append_specialization_call(
 static iree_status_t loom_refine_boundaries_add_specialization_group(
     loom_refine_boundaries_specialization_function_plan_t* plan,
     uint16_t argument_count, loom_type_t* argument_types,
-    loom_type_t* result_types, uint8_t* argument_memory_spaces,
-    iree_arena_allocator_t* arena,
+    loom_value_facts_t* argument_constant_facts, loom_type_t* result_types,
+    uint8_t* argument_memory_spaces, iree_arena_allocator_t* arena,
     loom_refine_boundaries_specialization_group_t** out_group) {
   *out_group = NULL;
   if (plan->group_count >= plan->group_capacity) {
@@ -233,6 +242,7 @@ static iree_status_t loom_refine_boundaries_add_specialization_group(
   group->argument_count = argument_count;
   group->argument_types = argument_types;
   group->argument_memory_spaces = argument_memory_spaces;
+  group->argument_constant_facts = argument_constant_facts;
   group->result_types = result_types;
 
   *out_group = group;
@@ -252,11 +262,33 @@ static iree_status_t loom_refine_boundaries_record_specialization_call(
       module, facts, callee_info, operands, results, encodings_only, arena,
       &argument_types, &result_types, &argument_memory_spaces));
 
+  loom_value_facts_t* argument_constant_facts = NULL;
+  if (operands.count > 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, operands.count, sizeof(*argument_constant_facts),
+        (void**)&argument_constant_facts));
+  }
+  for (iree_host_size_t i = 0; i < operands.count; ++i) {
+    argument_constant_facts[i] = loom_value_facts_unknown();
+    // Recursive SCCs can keep producing new caller constants each round.
+    // Their declared argument contracts stay stable instead.
+    if (!callee_info->can_refine_argument_facts) {
+      continue;
+    }
+    loom_value_facts_t value_facts =
+        loom_value_fact_table_lookup(facts, operands.values[i]);
+    value_facts.extension_id = 0;
+    if (loom_value_facts_can_materialize_constant(value_facts,
+                                                  argument_types[i])) {
+      argument_constant_facts[i] = value_facts;
+    }
+  }
+
   for (iree_host_size_t i = 0; i < plan->group_count; ++i) {
     loom_refine_boundaries_specialization_group_t* group = &plan->groups[i];
     if (!loom_refine_boundaries_group_matches_call_boundary(
-            group, argument_types, result_types, argument_memory_spaces,
-            callee_info->result_count)) {
+            group, argument_types, argument_constant_facts, result_types,
+            argument_memory_spaces, callee_info->result_count)) {
       continue;
     }
     return loom_refine_boundaries_append_specialization_call(group, call_op,
@@ -265,8 +297,9 @@ static iree_status_t loom_refine_boundaries_record_specialization_call(
 
   loom_refine_boundaries_specialization_group_t* group = NULL;
   IREE_RETURN_IF_ERROR(loom_refine_boundaries_add_specialization_group(
-      plan, callee_info->argument_count, argument_types, result_types,
-      argument_memory_spaces, arena, &group));
+      plan, callee_info->argument_count, argument_types,
+      argument_constant_facts, result_types, argument_memory_spaces, arena,
+      &group));
   return loom_refine_boundaries_append_specialization_call(group, call_op,
                                                            arena);
 }

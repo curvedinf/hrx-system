@@ -40,13 +40,13 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %input_view = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %flags_view = resource<hal_binding> {extent = 4, index = 2, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %22 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
   %leader_index = s_mov_b32 0
   %c0 = s_mov_b32 0
-  %24 = v_lshlrev_b32_src0_inline %tid, 2
-  %value = global_load_b32_saddr %24, %input_view
-  %26 = v_and_b32_src0_inline %tid, 31
-  %27 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
-  %28 = storage_address %27 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %25 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_b32_saddr %25, %input_view
+  %27 = v_and_b32_src0_inline %tid, 31
+  %28 = storage_address %22 : low.storage<workgroup> -> reg<amdgpu.vgpr>
   %29 = v_add_f32_dpp16 %value, %value {dpp_ctrl = 177}
   %30 = v_add_f32_dpp16 %29, %29 {dpp_ctrl = 78}
   %31 = v_add_f32_dpp16 %30, %30 {dpp_ctrl = 321}
@@ -56,7 +56,7 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %35 = v_lshrrev_b32_src0_inline %tid, 5
   %36 = v_lshlrev_b32_src0_inline %35, 2
   %37 = v_mov_b32 1
-  %38 = v_cmp_lt_u32 %26, %37
+  %38 = v_cmp_lt_u32 %27, %37
   %39, %40 = s_and_saveexec_b64 %38
   %41 = v_add_u32 %28, %36
   ds_write_b32 %41, %34

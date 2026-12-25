@@ -9,6 +9,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/ops/index/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
@@ -232,7 +233,7 @@ TEST(CleanupPatternsTest, ConfiguredProvidersCoverOwnedRoots) {
   EXPECT_EQ(provider_set->region_initialization.count, 1u);
   EXPECT_EQ(provider_set->universal_pre_fold.count, 2u);
   EXPECT_EQ(provider_set->universal_post_type.count, 2u);
-  EXPECT_EQ(provider_set->source_combine.count, 5u);
+  EXPECT_EQ(provider_set->source_combine.count, 6u);
   EXPECT_NE(provider_set->special_value_policy, nullptr);
   ASSERT_NE(provider_set->fact_refinement_policy, nullptr);
   EXPECT_EQ(provider_set->fact_refinement_policy->value_providers.count, 2u);
@@ -329,6 +330,10 @@ TEST(CleanupPatternsTest, ConfiguredProvidersCoverOwnedRoots) {
             1u);
   EXPECT_EQ(loom_rewrite_pattern_registry_lookup_kind(source_combine,
                                                       LOOM_OP_VIEW_LOAD)
+                .count,
+            1u);
+  EXPECT_EQ(loom_rewrite_pattern_registry_lookup_kind(
+                source_combine, LOOM_OP_KERNEL_WORKGROUP_REDUCE)
                 .count,
             1u);
   EXPECT_EQ(loom_rewrite_pattern_registry_lookup_kind(

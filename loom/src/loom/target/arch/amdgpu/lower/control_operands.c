@@ -147,6 +147,11 @@ iree_status_t loom_amdgpu_emit_control_operand(
       context, required_low_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR);
   const bool requires_sgpr = loom_amdgpu_low_type_is_register_class(
       context, required_low_type, LOOM_AMDGPU_REG_CLASS_ID_SGPR);
+  if (loom_amdgpu_reg_class_id_is_agpr(
+          loom_low_register_type_class_id(required_low_type))) {
+    return loom_amdgpu_lookup_or_materialize_agpr_registers(
+        context, source_terminator, source_value_id, out_low_value_id);
+  }
   if ((requires_sgpr || requires_vgpr) &&
       loom_amdgpu_type_is_address_scalar(source_type)) {
     if (plan != NULL) {
@@ -253,6 +258,11 @@ iree_status_t loom_amdgpu_materialize_structural_operand(
   if (requires_native_i1_mask) {
     return loom_amdgpu_materialize_low_native_i1_mask(
         context, source_op, low_value_id, out_low_value_id);
+  }
+  if (loom_amdgpu_reg_class_id_is_agpr(
+          loom_low_register_type_class_id(required_low_type))) {
+    return loom_amdgpu_lookup_or_materialize_agpr_registers(
+        context, source_op, source_value_id, out_low_value_id);
   }
   if (!requires_vgpr) {
     if (loom_amdgpu_low_type_is_register_class(context, required_low_type,

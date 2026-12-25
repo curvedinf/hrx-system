@@ -481,6 +481,48 @@ TEST_F(ResidencyTest, SaturatingDerivedUnitsPreserveWorstTier) {
   EXPECT_EQ(query.resources[2].reduction_units_to_next_better_tier, 0u);
 }
 
+TEST_F(ResidencyTest, PlanNextBetterLimitsReducesDirectLimiters) {
+  const uint32_t direct_units[] = {5, 7};
+  uint32_t limits[IREE_ARRAYSIZE(direct_units)] = {7, 7};
+  bool has_plan = false;
+  const loom_target_residency_view_t view =
+      loom_target_residency_view(&kModel, 4);
+  IREE_ASSERT_OK(loom_target_residency_plan_next_better_limits(
+      view, direct_units, IREE_ARRAYSIZE(direct_units), &arena_, limits,
+      &has_plan));
+  EXPECT_TRUE(has_plan);
+  EXPECT_EQ(limits[0], 4u);
+  EXPECT_EQ(limits[1], 4u);
+}
+
+TEST_F(ResidencyTest, PlanNextBetterLimitsUsesNoPlanAtBestTier) {
+  const uint32_t direct_units[] = {1, 1};
+  uint32_t limits[IREE_ARRAYSIZE(direct_units)] = {9, 9};
+  bool has_plan = true;
+  const loom_target_residency_view_t view =
+      loom_target_residency_view(&kModel, 4);
+  IREE_ASSERT_OK(loom_target_residency_plan_next_better_limits(
+      view, direct_units, IREE_ARRAYSIZE(direct_units), &arena_, limits,
+      &has_plan));
+  EXPECT_FALSE(has_plan);
+  EXPECT_EQ(limits[0], UINT32_MAX);
+  EXPECT_EQ(limits[1], UINT32_MAX);
+}
+
+TEST_F(ResidencyTest, PlanNextBetterLimitsRespectsViewCeiling) {
+  const uint32_t direct_units[] = {5, 0};
+  uint32_t limits[IREE_ARRAYSIZE(direct_units)] = {9, 9};
+  bool has_plan = false;
+  const loom_target_residency_view_t view =
+      loom_target_residency_view(&kModel, 2);
+  IREE_ASSERT_OK(loom_target_residency_plan_next_better_limits(
+      view, direct_units, IREE_ARRAYSIZE(direct_units), &arena_, limits,
+      &has_plan));
+  EXPECT_FALSE(has_plan);
+  EXPECT_EQ(limits[0], UINT32_MAX);
+  EXPECT_EQ(limits[1], UINT32_MAX);
+}
+
 TEST_F(ResidencyTest, DirectResourceVectorMustMatchModel) {
   const uint64_t direct_units[] = {1};
   loom_target_residency_query_t query;

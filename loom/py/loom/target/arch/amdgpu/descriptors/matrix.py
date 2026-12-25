@@ -1697,15 +1697,15 @@ def _vop3p_packed_dot_fixed_fields(
     return tuple(fields)
 
 
-def _v_dot2_f32_packed_float_overlay(
+def _v_dot2_f32_packed_float_overlays(
     *,
     descriptor_key: str,
     instruction_name: str,
     mnemonic: str,
     semantic_tag: str,
     op_sel_hi_field: str = "OP_SEL_HI",
-) -> AmdgpuDescriptorOverlay:
-    return AmdgpuDescriptorOverlay(
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    base = AmdgpuDescriptorOverlay(
         descriptor_key=descriptor_key,
         instruction_name=instruction_name,
         mnemonic=mnemonic,
@@ -1727,12 +1727,53 @@ def _v_dot2_f32_packed_float_overlay(
         ),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
+    return (
+        base,
+        replace(
+            base,
+            descriptor_key=f"{descriptor_key}.src2_inline",
+            operands=base.operands[:-1],
+            constraints=(Constraint(ConstraintKind.COMMUTABLE, 1, 2),),
+            immediate_fields=("SRC2",),
+            immediates=(_DOT_INLINE_FLOAT_ACCUMULATOR,),
+            asm_forms=_asm(
+                mnemonic=f"{mnemonic}_src2_inline",
+                native_assembly_mnemonic=mnemonic,
+                results=("dst",),
+                operands=("lhs", "rhs"),
+                immediates=("imm32",),
+                native_assembly_values=(
+                    _native_result("dst"),
+                    _native_operand("lhs"),
+                    _native_operand("rhs"),
+                    _native_i64_immediate("imm32"),
+                ),
+            ),
+        ),
+    )
 
 
-def _v_dot2_f32_f16_overlay(
-    *, op_sel_hi_field: str = "OP_SEL_HI"
+def _v_dot2_f32_packed_float_overlay(
+    *,
+    descriptor_key: str,
+    instruction_name: str,
+    mnemonic: str,
+    semantic_tag: str,
+    op_sel_hi_field: str = "OP_SEL_HI",
 ) -> AmdgpuDescriptorOverlay:
-    return _v_dot2_f32_packed_float_overlay(
+    return _v_dot2_f32_packed_float_overlays(
+        descriptor_key=descriptor_key,
+        instruction_name=instruction_name,
+        mnemonic=mnemonic,
+        semantic_tag=semantic_tag,
+        op_sel_hi_field=op_sel_hi_field,
+    )[0]
+
+
+def _v_dot2_f32_f16_overlays(
+    *, op_sel_hi_field: str = "OP_SEL_HI"
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return _v_dot2_f32_packed_float_overlays(
         descriptor_key="amdgpu.v_dot2_f32_f16",
         instruction_name="V_DOT2_F32_F16",
         mnemonic="v_dot2_f32_f16",
@@ -1741,16 +1782,28 @@ def _v_dot2_f32_f16_overlay(
     )
 
 
-def _v_dot2_f32_bf16_overlay(
+def _v_dot2_f32_f16_overlay(
     *, op_sel_hi_field: str = "OP_SEL_HI"
 ) -> AmdgpuDescriptorOverlay:
-    return _v_dot2_f32_packed_float_overlay(
+    return _v_dot2_f32_f16_overlays(op_sel_hi_field=op_sel_hi_field)[0]
+
+
+def _v_dot2_f32_bf16_overlays(
+    *, op_sel_hi_field: str = "OP_SEL_HI"
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return _v_dot2_f32_packed_float_overlays(
         descriptor_key="amdgpu.v_dot2_f32_bf16",
         instruction_name="V_DOT2_F32_BF16",
         mnemonic="v_dot2_f32_bf16",
         semantic_tag="dot.bf16bf16.f32x1",
         op_sel_hi_field=op_sel_hi_field,
     )
+
+
+def _v_dot2_f32_bf16_overlay(
+    *, op_sel_hi_field: str = "OP_SEL_HI"
+) -> AmdgpuDescriptorOverlay:
+    return _v_dot2_f32_bf16_overlays(op_sel_hi_field=op_sel_hi_field)[0]
 
 
 # SRC2 accepts the scalar inline integer encoding, including negative starts.
@@ -1763,6 +1816,7 @@ _DOT_INLINE_ACCUMULATOR = Immediate(
     unsigned_max=64,
     encoding_id=_SOURCE_INLINE_U32_ENCODING_ID,
 )
+_DOT_INLINE_FLOAT_ACCUMULATOR = _source_inline_f32_immediate()
 
 
 def _v_integer_dot_overlays(
@@ -1915,7 +1969,9 @@ __all__ = (
     "_cdna4_smfmac_overlays",
     "_v_swmmac_16x16_overlays",
     "_v_dot2_f32_bf16_overlay",
+    "_v_dot2_f32_bf16_overlays",
     "_v_dot2_f32_f16_overlay",
+    "_v_dot2_f32_f16_overlays",
     "_v_dot2_f32_packed_float_overlay",
     "_v_dot4_f32_packed8_overlay",
     "_v_integer_dot_overlays",

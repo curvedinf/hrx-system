@@ -385,18 +385,38 @@ low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 0,
   %step = s_mov_b32 1
   %initial_sum = v_mov_b32 0
   %limit = s_load_dword %control_view, %start
-  low.br ^_bb1(%start: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>)
-^_bb1(%position: reg<amdgpu.sgpr>, %current_sum: reg<amdgpu.vgpr>):
-  %39 = s_cmp_lt_i32 %position, %limit
-  low.cond_br %39, ^_bb2, ^_bb3 : reg<amdgpu.scc>
-^_bb2:
-  %40 = s_lshl_b32_rhs_inline %position, 2
-  %loaded = s_load_dword %input_view, %40
-  %next_sum = v_add_f32 %loaded, %current_sum
-  %43 = s_add_u32 %position, %step
-  low.br ^_bb1(%43: reg<amdgpu.sgpr>, %next_sum: reg<amdgpu.vgpr>)
+  %73 = s_cmp_lt_i32 %step, %limit
+  low.cond_br %73, ^_bb1, ^_bb5 : reg<amdgpu.scc>
+^_bb1:
+  %loaded$75 = s_load_dword %input_view, %start
+  %76 = v_mov_b32_copy %loaded$75
+  low.br ^_bb2(%step: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>, %76: reg<amdgpu.vgpr>)
+^_bb2(%59: reg<amdgpu.sgpr>, %60: reg<amdgpu.vgpr>, %61: reg<amdgpu.vgpr>):
+  %77 = s_cmp_lt_i32 %59, %limit
+  low.cond_br %77, ^_bb3, ^_bb4 : reg<amdgpu.scc>
 ^_bb3:
-  global_store_b32_saddr %initial_sum, %current_sum, %output_view
+  %78 = s_lshl_b32_rhs_inline %59, 2
+  %loaded$79 = s_load_dword %input_view, %78
+  %next_sum$80 = v_add_f32 %60, %61
+  %81 = s_add_u32 %59, %step
+  %82 = v_mov_b32_copy %loaded$79
+  low.br ^_bb2(%81: reg<amdgpu.sgpr>, %next_sum$80: reg<amdgpu.vgpr>, %82: reg<amdgpu.vgpr>)
+^_bb4:
+  %next_sum$83 = v_add_f32 %60, %61
+  low.br ^_bb9(%next_sum$83: reg<amdgpu.vgpr>)
+^_bb5:
+  low.br ^_bb6(%start: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>)
+^_bb6(%62: reg<amdgpu.sgpr>, %63: reg<amdgpu.vgpr>):
+  %84 = s_cmp_lt_i32 %62, %limit
+  low.cond_br %84, ^_bb7, ^_bb8 : reg<amdgpu.scc>
+^_bb7:
+  %loaded$86 = s_load_dword %input_view, %start
+  %next_sum$87 = v_add_f32 %loaded$86, %63
+  low.br ^_bb6(%step: reg<amdgpu.sgpr>, %next_sum$87: reg<amdgpu.vgpr>)
+^_bb8:
+  low.br ^_bb9(%63: reg<amdgpu.vgpr>)
+^_bb9(%sum: reg<amdgpu.vgpr>):
+  global_store_b32_saddr %initial_sum, %sum, %output_view
   return
 }
 

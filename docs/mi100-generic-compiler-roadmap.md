@@ -1,0 +1,574 @@
+# MI100 generic compiler roadmap implementation record
+
+Date: 2026-12-25
+
+Scope: implement the revised next-item compiler list for generic Loom
+improvements that benefit MI100 (`gfx908`) without adding NemoChonk-specific
+kernels or importing int8-vllm/int8-aiter quantization or INT8/G128 schemes.
+
+## The nine-item list (complete)
+
+1. Occupancy-aware register, wave, and launch planning.
+2. Latency-aware loop load/staging scheduler.
+3. Static specialization and branch elimination.
+4. MFMA latency-aware contraction planning and AGPR retention.
+5. Bank-aware shared-memory layout and safe arena lowering.
+6. Pattern-based producer-consumer and epilogue fusion.
+7. Vector memory and packed-dot lowering quality.
+8. Generic launch amortization/command batching.
+9. Generic sharded collective/runtime tuning.
+
+## Item 1 — Occupancy-aware register, wave, and launch planning
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/target/residency.{h,c}`: added
+  `loom_target_residency_plan_next_better_limits()`, deriving the next-better
+  direct-resource limits (and golden-section derived-resource shedding) from
+  the target residency model and tier ceiling.
+- `loom/src/loom/codegen/low/frame.c`: added a spill-free allocation retry
+  using the next-better limits. The trial is accepted only when it raises the
+  whole-model residency tier, stays spill-free, does not increase packet
+  moves, and meets the required tier; otherwise the original frame is kept.
+- `loom/src/loom/codegen/low/planning_statistics.{h,c}` and
+  `loom/src/loom/target/reporting/format_planning.c`: added
+  `residency_tightening_attempts` / `residency_tightening_accepts` counters to
+  text and JSON compile reports.
+- Tests: `residency_test` planner cases, `frame_test`
+  `ResidencyTighteningAttemptsNextTier` (attempts tightening; rejects a trial
+  that cannot stay spill-free), and `format_test` report fields.
+
+Targeted verification:
+- `//loom/src/loom/target:residency_test` PASS
+- `//loom/src/loom/codegen/low:frame_test` PASS (30 tests)
+- `//loom/src/loom/target/reporting:format_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/planning:all` PASS (19 target tests,
+  including occupancy)
+- `//loom/src/loom/target/arch/amdgpu:target_info_test` PASS
+
+## Item 2 — Latency-aware loop load/staging scheduler
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/transforms/scf/scf_pipeline.{h,c}`: added pass state and
+  `auto-depth` option (0 or [2,16]). Policy-free counted loops with a proven
+  global/constant/descriptor read-ahead load are staged automatically at the
+  requested depth. Explicit `pipeline(...)` and `unroll(...)` policies remain
+  authoritative. Auto candidates resolve in postorder after children so a
+  rejected inner candidate no longer suppresses an eligible enclosing loop.
+- `loom/src/loom/pass/builtin_registry.c`: registered `pipeline-scf-for` option
+  schema/creator.
+- `loom/src/loom/target/pipeline.c`: default target source loop pipeline enables
+  `pipeline-scf-for{auto-depth=2}` through a generic uint32 pass option helper.
+- `loom/src/loom/transforms/scf/BUILD.bazel`: added pass options/pipeline deps.
+- Tests: new `scf_pipeline_auto.loom-test` cases cover automatic staging of a
+  global-read loop, skipping non-read-ahead loops, honoring explicit unroll,
+  and enclosing/nested loop selection. Updated three source-low goldens whose
+  loops now stage automatically.
+
+Targeted verification:
+- `//loom/src/loom/transforms/scf/test:all` PASS (45 tests including
+  `scf_pipeline_auto`)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (466 tests)
+- `//loom/src/loom/target:pipeline_test` PASS
+
+Isolated microbenchmark (`/tmp/mi100_item2/loop_stage_microbench.loom`,
+generic 4096-thread x 256-iteration global load + 16-add body, gfx908,
+dispatch_complete, batch 64, sampled 300 ms):
+- Correctness passed both arms (expected sum 4096).
+- Serial baseline (`auto-depth=0`): p50 62226 / 62319 ns.
+- Staged default (`auto-depth=2`): p50 57450 / 57525 ns (~7.7% lower).
+- Compile report staged: VGPR 5 (was 4), SGPR 12 (unchanged), occupancy 100%,
+  spill_count 0, materialized_spill_storage_count 0, code 248 bytes (was 172);
+  `source_low.loop_pipelines` records one `read_ahead/pipelined/depth=2` loop.
+  No register blow-up or spills.
+
+## Item 3 — Static specialization and branch elimination
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/transforms/symbol/boundary_specialization.c`: extended private
+  function boundary specialization keys with exact materializable scalar
+  argument facts. Calls with differing exact scalar values now fork the private
+  callee; every clone receives the call-site exact fact through ordinary
+  boundary propagation, which materializes the constant and lets canonical
+  control-flow rewriting eliminate the now-constant branch. Cyclic SCCs retain
+  declared contracts (`can_refine_argument_facts` false) to keep the fixed point
+  finite.
+- Tests: `refine_boundaries.loom-test` updated for the new constant-value
+  specialization goldens and added two end-to-end binary-branch cases. Both
+  `refine-boundaries` (whole) and
+  `refine-boundaries{mode=encodings},canonicalize,symbol-dce` produce
+  specialized helpers with `scf.if` folded away into direct arithmetic.
+- Source-low goldens `argument_distribution`, `callable_address_carriers`,
+  `callable_address_results`, and `return_materialization` now show constant
+  call arguments folded into result constants or immediate load offsets.
+
+Targeted verification:
+- `//loom/src/loom/transforms/symbol/test:all` PASS (61 cases in
+  `refine_boundaries` plus all symbol/template suites)
+- Updated 4 source_low goldens pass; full source_low 466-test suite rerun after
+  golden update.
+
+Isolated microbenchmark (`/tmp/mi100_item3/m_bucket_microbench.loom`, generic
+two-call-site noinline bucket helper with 8-op arms inside a 4096-thread x
+256-iteration loop, gfx908, dispatch_complete, batch 32, sampled 200-250 ms):
+- Correctness passed both arms (expected 6144 per thread).
+- Assembly: new specialized helpers `bucket_update_spec0` / `_spec1` contain
+  only the selected arm (no compare or branch); old shared helper contains
+  `s_cmp_eq_i32` + `s_cbranch_scc0` with both arms.
+- Compile report: branch_count 6 -> 5; instruction_count 72 -> 64; code bytes
+  344 -> 312; VGPR 6 -> 6; SGPR 34 -> 34; occupancy 100%; spills 0; no
+  materialized spill storage.
+- Timing (new vs old binary, alternating runs): new p50 64464 / 64629 ns vs
+  old 73472 / 73464 ns (~12.2% lower).
+
+## Item 4 — MFMA latency-aware contraction planning and AGPR retention
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/target/arch/amdgpu/lower/source_type_mapping.c`: on the
+  fixed-AGPR MFMA target (`MFMA_GFX908` profile), `vector.mma` results map to
+  their native AGPR carrier instead of the generic VGPR carrier, except at
+  callable boundaries where the direct-call ABI remains SGPR/VGPR. Extended
+  `loom_amdgpu_join_result_type` so a mixed VGPR/AGPR vector join selects the
+  native AGPR bank.
+- `loom/src/loom/target/arch/amdgpu/lower/structural_plan.c`: structured loop
+  state and CFG block argument carriers now join incoming edge/yield carriers
+  through the target join policy. A loop-carried MFMA accumulator therefore
+  stays in AGPR across iterations instead of bouncing via
+  `v_accvgpr_write`/`v_accvgpr_read` every iteration.
+- `loom/src/loom/target/arch/amdgpu/lower/control_operands.c` and
+  `emit_support.c`, `materializers.c`: materialize AGPR values into VGPR when a
+  consumer requires VGPR and materialize VGPR/AGPR into AGPR at loop entry or
+  contraction boundaries.
+- `loom/src/loom/target/arch/amdgpu/refs/target_refs.{h,c}`: added
+  `loom_amdgpu_reg_class_id_is_agpr` for descriptor-set-independent AGPR
+  class checks in the join callback.
+- Tests: `mma_cdna1.loom-test` now includes a single loop-carried accumulator
+  and a two-accumulator loop; both keep accumulators in AGPR across loop
+  backedges with only entry and exit conversions. Direct `f32_mfma` and
+  `chained_f32_mfma` retain callable VGPR results and chained MFMA reuse.
+
+Targeted verification:
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (463 runnable
+  tests, 3 skipped)
+- `//loom/src/loom/codegen/low/lower:all` PASS (17 tests)
+- `//loom/src/loom/target/arch/amdgpu:target_info_test` PASS
+- `//loom/src/loom/target:pipeline_test` PASS
+
+Isolated contraction microbenchmark (`/tmp/mi100_item4/mfma_loop_microbench.loom`,
+generic 120-wave x 256-iteration MFMA accumulation loop, gfx908,
+dispatch_complete, batch 16, sampled ~200 ms):
+- Correctness passed both arms (expected 1024.0).
+- Assembly: old loop performed 4 `v_accvgpr_write_b32` + 4
+  `v_accvgpr_read_b32` plus `s_nop` waits every iteration; new loop contains
+  only `v_mfma_f32_16x16x4f32`, induction update, and branch, with conversions
+  hoisted to prologue/epilogue and no waits inside the loop.
+- Compile report: instruction_count 38 -> 35, code bytes 220 -> 208, VGPR 8 ->
+  8, SGPR 5 -> 5, occupancy 100%, spills 0, materialized spill storage 0.
+- Timing (old binary vs new binary): old p50 28629 / 28454 ns vs new 12704 /
+  12629 ns (~55% lower).
+
+## Item 5 — Bank-aware shared-memory layout and safe arena lowering
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/target/arch/amdgpu/analysis/lds_bank_service.{h,c}`: added
+  `loom_amdgpu_lds_bank_service_model_set_geometry()` exposing the common bank
+  count and bank-word byte width of the selected immutable target model set.
+- `loom/src/loom/target/arch/amdgpu/lower/source_alloca_layout.{h,c}`:
+  - Workgroup `buffer.alloca` placements promote their effective base
+    alignment to the selected target LDS bank-word width (for example 4 bytes
+    on gfx908), record that effective alignment, and retain it for memory
+    planning. Targets without a complete bank model (for example gfx1200) keep
+    the authored alignment.
+  - Added compiler-owned workgroup arena reservations. Collective reduce and
+    scan scratch is registered into the same `loom_source_storage_packing_t`
+    before entry setup emits the single workgroup storage root, so it safely
+    occupies alignment holes between non-overlapping source allocation ranges
+    instead of always appending after the source arena.
+  - Added reservation lookup by owner source operation for body lowering.
+- `loom/src/loom/target/arch/amdgpu/lower/workgroup_storage.c`: registers every
+  non-elided collective scratch reservation into the arena and validates the
+  final packed arena requirement against the target workgroup storage limit,
+  replacing the former shadow append arithmetic.
+- `loom/src/loom/target/arch/amdgpu/lower/collective_reduce.c` and
+  `collective_scan.c`: emit `low.storage.address` at the packed reservation
+  offset from the shared workgroup arena (with a defensive independent-reserve
+  fallback if registration is ever absent) instead of emitting a second
+  storage reserve in the body.
+- `loom/src/loom/target/arch/amdgpu/lower/memory.c`: feeds the effective packed
+  root alignment from layout analysis into `root_minimum_alignment`, so bank
+  service base-residue proofs use the physical layout guarantee rather than
+  the weaker authored `align(...)` attribute.
+- `loom/src/loom/analysis/source_storage_packing.c`: rejected overflowing
+  excluded-range arithmetic with `OUT_OF_RANGE` instead of wrapping during
+  placement.
+- Tests:
+  - New `workgroup_storage_bank_layout.loom-test` covers gfx908 bank-word
+    alignment (two byte-tight allocations placed at offsets 0 and 8, arena
+    align 4 / length 12), gfx1200 unmodeled fallback (offsets 0 and 5, align 1
+    / length 9), and gfx908 collective scratch filling a 12-byte alignment
+    hole between 4-byte and 16-byte allocations inside one 32-byte arena root.
+  - `lds_bank_service_test` now checks the geometry query for gfx908, gfx1100,
+    gfx1250, and the absent set, and `source_storage_packing_test` checks
+    excluded-range overflow rejection.
+  - Updated `memory_bank_service_narrow` (base-residue proof narrowed from
+    all compatible residues to the bank-word-aligned common translation),
+    `memory_preserving` (workgroup roots now align 4), and eight collective
+    golden files for the single entry arena root and reserved offsets.
+
+Targeted verification:
+- `//loom/src/loom/analysis:source_storage_packing_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/analysis:lds_bank_service_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (464 passed,
+  3 skipped; includes new bank layout test, workgroup storage limit, and
+  branch-exclusive workgroup reuse)
+- `//loom/src/loom/analysis:all`,
+  `//loom/src/loom/target/arch/amdgpu/{analysis,check,planning}:all`,
+  `//loom/src/loom/target/arch/amdgpu:all`, `//loom/src/loom/codegen/low:all`,
+  `//loom/src/loom/target/arch/amdgpu/lower:all` PASS (134 tests)
+- `//loom/src/loom/target/emit/native/amdgpu:all`,
+  `//loom/src/loom/target/arch/amdgpu/test:all` PASS; sanitizer and shared-memory
+  corpus suites PASS. `check_target_requirements_test` remains
+  environment-limited because the attached gfx908 device skips the fixture's
+  non-gfx908 target requirements.
+
+Isolated arena microbenchmark
+(`/tmp/mi100_item5/lds_arena_occupancy_microbench.loom`, generic 2400
+workgroups x 256 threads, gfx908, dispatch_complete, batch 32, sampled ~80 ms,
+alternating old/new binaries where old is the exact pre-item-5 compiler tree
+with items 1-4 retained):
+- Correctness passed both arms (expected constant 33153).
+- Old layout appended the 16-byte workgroup reduce scratch after the 12800-byte
+  source arena, yielding 12816 B LDS; new layout packs it into the 32-byte
+  alignment hole before the large allocation, keeping 12800 B LDS.
+- Assembly/report: group segment fixed size 12816 -> 12800; instruction count
+  79 -> 79; code bytes 408 -> 404; VGPR 7, SGPR 5 unchanged; spills 0;
+  residency limited by `amdgpu.lds` improves from 4 to 5 resident subgroups
+  per SIMD (40% -> 50% occupancy).
+- Timing (new vs old binary, alternating runs): new p50 359446 / 359557 /
+  359431 ns vs old 424201 / 424338 / 423658 ns; median p50 359446 vs 424201 ns
+  (~15.3% lower).
+
+Isolated bank-alignment microbenchmark
+(`/tmp/mi100_item5/lds_bank_microbench.loom`, generic 960 workgroups x 64
+threads with 512 iteration 16-bit LDS load/add/store loop, gfx908,
+dispatch_complete, batch 64, sampled ~80 ms, same old/new compiler split):
+- Correctness passed both arms (expected 513).
+- Old layout placed the interfering second allocation at offset 2 inside the
+  workgroup arena (130 B LDS); new bank-word-aware layout places it at offset
+  4 (132 B LDS). Assembly offsets changed from 0/2 to 0/4; instruction count,
+  code bytes (30/156 B), VGPR 3, SGPR 5, spills 0, and 100% occupancy are
+  unchanged.
+- Timing (new vs old, alternating runs): new p50 56136 / 55704 / 56281 ns vs
+  old 57014 / 56683 / 57833 ns; median p50 56136 vs 57014 ns (~1.5% lower).
+  The narrow gain is consistent with only the bank-word boundary alignment
+  changing; the primary proof improvement is the narrowed base-residue
+  guarantee in bank-service analysis.
+
+## Item 6 — Pattern-based producer-consumer and epilogue fusion
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/transforms/loop/loop_fusion.c`: extended the pattern-based
+  loop-fusion pass beyond pure consumers:
+  - Added recursive effect collection over ordinary view/vector/fragment loads
+    and stores. Volatile/atomic flags, hints, fences, unknown effects, and
+    unrecognized memory forms reject fusion.
+  - Added legality for producer-consumer and epilogue patterns: pure producer
+    into memory-reading/writing consumer, read-only producer into read-only
+    consumer, writing producer only with a memory-free consumer, and read
+    producer into writing consumer when every consumer write is proven disjoint
+    from every producer read by view-reference roots/origins/alias scopes or
+    restrict independence.
+  - Added lane-value forwarding that replaces consumer
+    `vector.extract(producer_result[i])` uses with the producer's inserted
+    `vector.insert` lane value and retires the unused producer
+    `vector.insert` operation.
+  - When a producer vector column's only uses are forwarded lane extracts, a
+    result is not used outside the consumer loop, its yielded insert result is
+    used only by that yield, and its carried block argument is used only as the
+    insert destination, fusion omits that carried vector column entirely instead
+    of materializing it across the fused loop. Other carried columns remain.
+- `loom/src/loom/transforms/loop/BUILD.bazel`: added direct dependencies for
+  view operations, view-region disjointness helpers, and reference facts.
+- `loom/src/loom/target/pipeline.c`: wired `loop-fusion` plus conditional
+  cleanup into the target source loop stage before loop pipelining/unrolling
+  (both the ordinary source pipeline and worker body path).
+- Tests:
+  - `loop_fusion.loom-test` gained five positive and three negative cases:
+    pure producer with memory-writing epilogue store; read-only producer and
+    read-only consumer; disjoint read producer and epilogue store with
+    `buffer.assume.noalias`; aliasing epilogue rejection; volatile epilogue
+    rejection; writing producer with memory consumer rejection; mixed elided
+    and retained vector columns.
+  - New `loop_epilogue_fusion.loom-test` verifies the default source pipeline
+    produces one fused low loop with no lane-carried vector state.
+
+Targeted verification:
+- `//loom/src/loom/transforms/loop/test:all` PASS (`loop_fusion` 19 cases)
+- `//loom/src/loom/transforms/...` PASS (311 passed, 1 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (including new
+  epilogue fusion source-low case; existing goldens unchanged)
+- Relevant corpus suites (`control/loop`, `kernel/workgroup`, `sanitizer`,
+  `authoring/hip`, `checked_benchmarks`) PASS.
+
+Isolated epilogue-fusion microbenchmark
+(`/tmp/mi100_item6/epilogue_fusion_compute_microbench.loom`, generic 1200
+workgroups x 256 threads, outer 2 x inner 32 lane producer/extract-sum loops
+producing a final per-thread sum, gfx908, dispatch_complete, batch 16, sampled
+~60 ms, alternating pre-item-6 and item-6 compiler binaries):
+- Correctness passed both arms (expected constant 992.0).
+- Pre-item-6 assembly kept the two inner loops and lane-carried vector:
+  instruction count 222, code 1400 B, VGPR 37, SGPR 72, spills 0, residency
+  limited by `amdgpu.vgpr` at 6 resident subgroups/SIMD (60% occupancy).
+- Item-6 assembly fuses the loops and erases the lane-carried vector column:
+  instruction count 25, code 108 B, VGPR 3, SGPR 8, spills 0, 10 resident
+  subgroups/SIMD (100% occupancy, `max_waves` limited).
+- Timing (new vs old, alternating runs): new p50 18438 / 17446 / 20031 ns vs
+  old 332696 / 333857 / 332670 ns; median p50 18438 vs 332696 ns (~94.5% lower).
+
+## Item 7 — Vector memory and packed-dot lowering quality
+
+Status: implemented; gates passing.
+
+Changes:
+- Replaced `loom/src/loom/transforms/view/load_coalescing.{h,c}` with
+  `memory_coalescing.{h,c}` and generalized source coalescing:
+  - Scalar `view.load` runs from adjacent coordinates of one view are combined
+    into one `vector.load` plus lane extracts for 8/16/32/64-bit integer
+    payload and float element types, bounded to a 128-bit footprint (up to 16
+    i8, 8 i16/f16/bf16, 4 i32/f32, or 2 i64/f64 lanes). Multiple adjacent
+    accesses are gathered from both sides of the visited op so cleanup
+    traversal order does not split a run.
+  - Added matching `view.store` run coalescing into one `vector.store` over a
+    `vector.from_elements` construction, preserving cache scope/temporal policy
+    and `root_in_bounds`/`type_disjoint` memory flags. Volatile, atomic, and
+    other non-ordinary memory flags remain scalar; non-adjacent indices,
+    differing views, differing cache policies, and differing element types
+    reject coalescing.
+- `loom/src/loom/transforms/view/combine_patterns.c`: registered the new store
+  coalescing pattern alongside the load pattern.
+- `loom/py/loom/target/arch/amdgpu/descriptors/matrix.py`, `sets.py`,
+  `descriptors/contracts.py`: added `src2_inline` descriptor forms for
+  `v_dot2_f32_f16` and `v_dot2_f32_bf16` using the source-inline f32 enum
+  immediate on VOP3P SRC2, and wired them into all CDNA/RDNA descriptor sets.
+- `loom/py/loom/target/arch/amdgpu/contracts/dot.py`: added zero-accumulator
+  contract rules for `vector.dot2f` (f16 and bf16) selecting the inline SRC2
+  float-zero form; non-zero and dynamic accumulators keep the register form.
+  This removes zero-register materialization and the accumulator operand on
+  native grouped-dot instructions, including CDNA1 `v_dot2_f32_f16`.
+- Tests:
+  - `loom/src/loom/transforms/view/test/load_coalescing.loom-test` gained i32,
+    i64, f32-run, and i8-run load cases, f16/f32 store runs (including
+    preserved `root_in_bounds|type_disjoint` flags), and negative store cases
+    for volatile flags, non-adjacent coordinates, differing cache policies, and
+    differing views (14 new cases).
+  - `loom/src/loom/target/arch/amdgpu/test/source_low/packed_dot_gfx908.loom-test`
+    now covers CDNA1 dot4i signed/unsigned, unit-multiplicand SAD, mixed-sign
+    dot4i fallbacks, dot8i4 native and mixed fallbacks, f16 dot2 native and
+    inline zero accumulator, and bf16 dot2 fallback.
+  - `loom/src/loom/target/arch/amdgpu/test/source_low/packed_dot.loom-test`
+    gained f16 and bf16 zero-accumulator `dot2f` inline SRC2 cases.
+  - `loom/py/loom/target/arch/amdgpu/descriptors_test.py` verifies the dot2
+    inline descriptor shape and float immediate domain.
+  - Updated source-low goldens that now coalesce scalar load/store runs
+    (including `memory_packed_half_loads.loom-test`, now one b32 load and one
+    b32 store) and address/carrier goldens where 64-bit stores pack into b128.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:all` PASS (9 tests)
+- `//loom/src/loom/transforms/vector/test:all` PASS (49 tests)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS
+- `//loom/py/loom/target/arch/amdgpu:descriptor_integration_test` PASS
+- `//loom/py/loom/target/arch/amdgpu/contracts:contracts_test` PASS
+- `//loom/src/loom/target/emit/native/amdgpu/test:assembly`,
+  `:packed_integer_dot`, `:dot_wait_windows` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (465 passed,
+  3 skipped)
+
+Isolated vector-memory coalescing microbenchmark
+(`/tmp/mi100_item7/vector_memory_coalescing_microbench.loom`, generic 1200
+workgroups x 256 threads, each thread copies four contiguous i32 elements
+through scalar view load/store runs, gfx908, dispatch_complete, batch 32,
+sampled ~30 ms, alternating pre-item-7 and item-7 compiler binaries):
+- Correctness passed both arms (`1228800`-element iota copy).
+- Pre-item-7 emitted four `global_load_dword` and four
+  `global_store_dword` instructions (plus per-store waits): 19 instructions,
+  116 B code, 5 final VGPRs, 12 SGPRs, 0 spills, 100% occupancy.
+- Item-7 coalesces both runs into one 128-bit vector load and one 128-bit
+  vector store: 10 instructions, 56 B code, 8 final VGPRs (wider aligned
+  carrier), 12 SGPRs, 0 spills, 100% occupancy.
+- Timing (new vs old, alternating runs): new p50 15118 / 16150 / 15483 ns vs
+  old 21622 / 21871 / 20925 ns; median p50 15483 vs 21622 ns (~28.4% lower).
+
+Isolated packed-dot zero-accumulator microbenchmark
+(`/tmp/mi100_item7/packed_dot2_zero_microbench.loom`, generic 1200 workgroups x
+256 threads, 256-iteration scalar accumulation over a loop-invariant f16
+`vector.dot2f` with zero accumulator, gfx908, dispatch_complete, batch 32,
+sampled ~30 ms, alternating pre-item-7 and item-7 compiler binaries):
+- Correctness passed both arms (expected constant 513.0).
+- Pre-item-7 materialized a zero VGPR for the grouped dot; assembly had 24
+  instructions, 128 B code, 5 final VGPRs, 12 SGPRs, 0 spills, 100% occupancy.
+- Item-7 uses `v_dot2_f32_f16 ... , 0` inline SRC2: 23 instructions, 124 B
+  code, 4 final VGPRs, 12 SGPRs, 0 spills, 100% occupancy.
+- Timing (new vs old, alternating runs): new p50 54045 / 53787 / 53764 ns vs
+  old 53952 / 54874 / 54781 ns; median p50 53787 vs 54781 ns (~1.8% lower,
+  within run-to-run variance). The reliable evidence is the removed
+  instruction/register and exact inline encoding, not an isolated speedup claim.
+
+## Item 8 — Generic launch amortization/command batching
+
+Status: implemented; gates passing.
+
+Changes:
+- `loom/src/loom/runtime/execution/execution.{h,c}`: added
+  `loom_runtime_execution_dispatch_batch`, which records an ordered sequence
+  of direct dispatches into one one-shot HAL command buffer for the execution's
+  dispatch queue family. The recording contains an acquire-system visibility
+  barrier at entry, a dispatch-domain memory barrier between consecutive
+  dispatches, and a release-system barrier at exit; one queue execution
+  publishes one accepted work value on the existing execution timeline. A
+  one-entry batch takes the direct queue-dispatch path, and a rejected batch
+  leaves the timeline untouched.
+- `loom/src/loom/runtime/execution/dispatch.{h,c}`: added
+  `loom_runtime_dispatch_batch_issue` and
+  `loom_runtime_dispatch_batch_entry_t`, mapping each prepared direct
+  descriptor's authored logical bindings to its reflected HAL binding slots,
+  validating arity/null storage, and allocating only transient binding-ref
+  scratch. Runtime direct stages can now amortize submission and timeline
+  synchronization across a sequence while preserving ordered visibility.
+- Tests:
+  - `loom/src/loom/runtime/program/executable_test.cc` added
+    `DispatchBatchPreservesOrderedVisibility`, compiling a direct
+    `increment_groups` stage and verifying four ordered batch dispatches on
+    one binding produce the expected +28 result only after all four complete,
+    while a mismatched binding arity rejects synchronously without advancing
+    the timeline.
+  - Runtime call sites compile through the shared execution/dispatch headers;
+    existing execution and program suites remain green.
+
+Targeted verification:
+- `//loom/src/loom/runtime/execution:all` PASS (3 tests)
+- `//loom/src/loom/runtime/program:all` PASS (13 passed, 2 skipped; includes
+  `executable_test.cc` changes)
+- `//loom/src/loom/tooling/target/amdgpu/serve:jit_test` filtered to
+  `*DispatchBatch*` PASS on attached MI100 (2 parameterizations)
+
+Isolated runtime launch-batching microbenchmark
+(`loom/tooling/target/amdgpu/serve:dispatch_batch_benchmark`, model-runtime
+direct `increment_groups` stage, eight ordered dispatches per batch, 32
+alternated measured rounds after 8 warmup rounds on attached MI100):
+- Correctness passed (`114/114` on first two elements, `100` on the rest after
+  a two-dispatch batch).
+- Direct queue dispatch vs one command-buffer batch, three process runs:
+  - host submit p50: direct 30210-30710 ns vs batch 15140-15690 ns
+    (~49.8% lower); per dispatch 3776-3838 ns vs 1892-1961 ns.
+  - completion p50 including execution: direct 102441-102631 ns vs batch
+    64120-65770 ns (~37.2% lower); per dispatch 12805-12828 ns vs 8015-8221 ns.
+- The batch path trades one reusable command-buffer recording for eight
+  direct queue submissions, amortizing submission and timeline synchronization
+  while preserving ordered dispatch visibility.
+
+## Item 9 — Generic sharded collective/runtime tuning
+
+Status: implemented; gates passing.
+
+Changes:
+- Added `loom/src/loom/transforms/kernel/combine_patterns.{h,c}` with a
+  source-combine provider that fuses maximal adjacent runs of compatible
+  `kernel.workgroup.reduce` operations into one multi-payload reduction:
+  - Operations merge only when they are contiguous in one block, have the same
+    combining kind and math flags (including `preserve`), and no later
+    reduction in the run consumes an earlier result. A dependent reduction
+    ends the fused prefix so sequential dependency chains remain separate.
+  - Operand/result order, result types, and result names are preserved. The
+    original reductions are replaced and erased through the rewriter.
+- Registered the kernel source-combine provider in
+  `loom/src/loom/transforms/cleanup/configured.c` and BUILD dependencies so the
+  default source cleanup/combine pipeline runs it for every target.
+- The verifier, workgroup collective legalization, and AMDGPU lowering already
+  support multi-payload `kernel.workgroup.reduce`. With compatible reductions
+  coalesced, lowering emits one shared workgroup scratch reservation and one
+  shared set of cross-wave guards/barrier phases per payload group instead of
+  duplicating them per reduction. This is generic sharded-collective lowering
+  quality (multi-wave workgroups and multi-payload reduction groups) rather
+  than a model-package kernel change; runtime collective dispatch keeps the
+  same shared-arena contract.
+- Tests:
+  - New `loom/src/loom/transforms/kernel/test/workgroup_collective_fusion.loom-test`
+    covers merging adjacent scalar f32 reductions, mixed scalar/vector f32
+    reductions, adjacent addi reductions, and adjacent `preserve` reductions;
+    it also verifies that different kinds, different math flags, dependent
+    chains, and reductions separated by another operation remain separate.
+  - New `loom/src/loom/target/arch/amdgpu/test/source_low/workgroup_collective_fusion_gfx908.loom-test`
+    verifies gfx908 MI100 lowering of two distinct f32 payload reductions
+    through one packed 16-byte workgroup arena reservation and shared barriers.
+  - `subgroup_collective_cdna3.loom-test` updated: its adjacent compatible
+    reductions now lower as one multi-payload reduction (4 -> 3 static
+    barriers in that kernel; previously duplicated scratch/address setup is
+    removed).
+  - `loom/src/loom/transforms/cleanup/patterns_test.cc` updated for the new
+    kernel source-combine provider and checks registry coverage for
+    `LOOM_OP_KERNEL_WORKGROUP_REDUCE`.
+  - `loom/src/loom/runtime/device/device_group_test.cc` added
+    `SharedArenaReusesDeviceGroupRequest`, validating the group-owned
+    peer-visible shared arena contract used by sharded collectives on a single
+    GPU: nonzero common device address, smaller-request reuse with the same
+    pointer/address, larger-request rejection, and invalid-mask rejection.
+
+Targeted verification:
+- `//loom/src/loom/transforms/kernel/test:all` PASS (including 8-case
+  `workgroup_collective_fusion`)
+- `//loom/src/loom/transforms/cleanup:patterns_test` PASS
+- `//loom/src/loom/transforms/...` PASS (312 tests pass, 1 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (includes new
+  gfx908 fusion test and updated CDNA3 golden)
+- `//loom/src/loom/tooling/target/amdgpu/serve:device_group_test` filtered to
+  `SharedArenaReusesDeviceGroupRequest` PASS on attached MI100
+- Consolidated item-specific gate run across residency/frame/planning,
+  scf/symbol/loop/view/vector/kernel transforms, analysis, AMDGPU
+  analysis/lowering, codegen lowering, runtime execution/program, pipeline,
+  source-low, and Python descriptor/contract tests PASS (772 pass, 5 skipped)
+
+Isolated collective-fusion microbenchmarks
+(`/tmp/mi100_item9/workgroup_collective_fusion_microbench.loom` and
+`/tmp/mi100_item9/workgroup_collective_fusion_loop_microbench.loom`, generic
+1200 workgroups x 256 threads, gfx908, dispatch_complete, batch 32,
+alternating pre-item-9 and item-9 compiler binaries):
+- One-shot pair, each workgroup loads two f32 inputs, performs two adjacent
+  `workgroup.reduce<addf>` operations, and stores both results:
+  - Correctness passed both arms (expected 256.0 and 512.0).
+  - Pre-item-9: 103 instructions, 536 B code, 4 execution barriers, 16
+    control instructions, 44 vector ALU, 15 scalar ALU, 7 final VGPRs
+    (rounded allocation 8), 16 SGPRs, 32 B LDS, 0 spills.
+  - Item-9: 79 instructions, 432 B code, 2 execution barriers, 10 control
+    instructions, 34 vector ALU, 11 scalar ALU, 8 final VGPRs (rounded
+    allocation 8), 16 SGPRs, 32 B LDS, 0 spills.
+  - The fused kernel removes 24 instructions, 104 B of code, 2 static
+    barriers, and 6 control operations with the same rounded register/LDS
+    allocation and no spills.
+- Eight-iteration pair loop, lowering adjacent pair reductions inside a
+  counted loop to amplify barrier cost (expected 9216.0 and 11264.0):
+  - Correctness passed both arms; three alternating process runs each.
+  - Pre-item-9: 120 instructions, 612 B code, 4 execution barriers, 11 final
+    VGPRs (rounded 12), 16 SGPRs, 32 B LDS, 0 spills; p50 samples
+    33388 / 32728 / 33197 ns (median 33197 ns).
+  - Item-9: 104 instructions, 548 B code, 3 execution barriers, 12 final VGPRs
+    (rounded 12), 16 SGPRs, 32 B LDS, 0 spills; p50 samples
+    32160 / 32177 / 29562 ns (median 32160 ns).
+  - Median p50 33197 -> 32160 ns (~3.1% lower); all three item-9 p50 samples
+    were below all three pre-item-9 samples. The reliable resource evidence is
+    the removed instructions/code/barrier per fused pair; the timing gain is
+    modest and workload-dependent.

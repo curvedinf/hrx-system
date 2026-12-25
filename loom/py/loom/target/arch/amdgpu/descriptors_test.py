@@ -1482,7 +1482,9 @@ def test_gfx125x_packed_dot_admission_matches_llvm_feature_family() -> None:
     supported_keys |= {f"{key}.src2_inline" for key in supported_keys}
     unavailable_keys = {
         "amdgpu.v_dot2_f32_f16",
+        "amdgpu.v_dot2_f32_f16.src2_inline",
         "amdgpu.v_dot2_f32_bf16",
+        "amdgpu.v_dot2_f32_bf16.src2_inline",
         "amdgpu.v_dot4_f32_fp8_bf8",
         "amdgpu.v_dot4_f32_bf8_fp8",
         "amdgpu.v_dot4_f32_fp8_fp8",
@@ -5364,7 +5366,46 @@ def test_packed_dot2_descriptors_prefer_accumulator_ownership() -> None:
                 kind in (ConstraintKind.TIED, ConstraintKind.DESTRUCTIVE)
                 for kind, _, _ in constraint_contracts
             )
-            assert (ConstraintKind.COMMUTABLE, 1, 2) in constraint_contracts
+
+
+def test_dot2_float_inline_accumulator_forms_publish_f32_src2_immediate() -> None:
+    for overlays in (
+        _gfx908_core_overlays(),
+        _gfx90a_core_overlays(),
+        _gfx940_core_overlays(),
+        _gfx950_core_overlays(),
+        _gfx11_core_overlays(),
+        _gfx115x_core_overlays(),
+        _gfx12_core_overlays(),
+    ):
+        descriptors = {
+            descriptor.descriptor_key: descriptor for descriptor in overlays
+        }
+        for base_key in (
+            "amdgpu.v_dot2_f32_f16",
+            "amdgpu.v_dot2_f32_bf16",
+        ):
+            base = descriptors.get(base_key)
+            inline = descriptors.get(f"{base_key}.src2_inline")
+            if base is None:
+                assert inline is None
+                continue
+            assert inline is not None
+            assert inline.instruction_name == base.instruction_name
+            assert inline.fixed_encoding_fields == base.fixed_encoding_fields
+            assert inline.operands == base.operands[:-1]
+            assert inline.immediate_fields == ("SRC2",)
+            (immediate,) = inline.immediates
+            assert immediate.encoding_id == _SOURCE_INLINE_F32_ENCODING_ID
+            assert immediate.enum_domain == "amdgpu.source_inline_f32"
+            assert tuple(
+                (
+                    constraint.kind,
+                    constraint.lhs_operand_index,
+                    constraint.rhs_operand_index,
+                )
+                for constraint in inline.constraints
+            ) == ((ConstraintKind.COMMUTABLE, 1, 2),)
 
 
 def _expected_mix_descriptor_keys(

@@ -396,6 +396,118 @@ iree_status_t loom_runtime_execution_dispatch(
   return status;
 }
 
+static iree_status_t loom_runtime_execution_dispatch_barrier(
+    iree_hal_command_buffer_t* command_buffer) {
+  const iree_hal_memory_barrier_t memory = {
+      .source_scope = IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE,
+      .target_scope =
+          IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
+          IREE_HAL_ACCESS_SCOPE_DISPATCH_READ,
+  };
+  const iree_hal_barrier_t barrier = {
+      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+      .memory_barrier_count = 1,
+      .memory_barriers = &memory,
+  };
+  return iree_hal_command_buffer_barrier(command_buffer, &barrier);
+}
+
+static iree_status_t loom_runtime_execution_record_dispatch_batch(
+    loom_runtime_execution_t* execution, iree_host_size_t dispatch_count,
+    const loom_runtime_execution_dispatch_request_t* dispatches,
+    iree_hal_command_buffer_t** out_command_buffer) {
+  *out_command_buffer = NULL;
+  iree_hal_command_buffer_t* command_buffer = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_command_buffer_create(
+      loom_runtime_execution_dispatch_family(execution),
+      IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT,
+      IREE_HAL_COMMAND_CATEGORY_DISPATCH, /*binding_capacity=*/0,
+      &command_buffer));
+  iree_status_t status = iree_hal_command_buffer_begin(command_buffer);
+  if (iree_status_is_ok(status)) {
+    const iree_hal_barrier_t acquire = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+        .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+    };
+    status = iree_hal_command_buffer_barrier(command_buffer, &acquire);
+  }
+  for (iree_host_size_t i = 0;
+       i < dispatch_count && iree_status_is_ok(status); ++i) {
+    if (i) {
+      status = loom_runtime_execution_dispatch_barrier(command_buffer);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    const loom_runtime_execution_dispatch_request_t* dispatch = &dispatches[i];
+    status = iree_hal_command_buffer_dispatch(
+        command_buffer, dispatch->executable, dispatch->function,
+        dispatch->config, dispatch->constants, dispatch->bindings,
+        IREE_HAL_DISPATCH_FLAG_NONE);
+  }
+  if (iree_status_is_ok(status)) {
+    const iree_hal_barrier_t release = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_DISPATCH,
+        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+    };
+    status = iree_hal_command_buffer_barrier(command_buffer, &release);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_command_buffer_end(command_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    *out_command_buffer = command_buffer;
+  } else {
+    iree_hal_command_buffer_release(command_buffer);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_execution_dispatch_batch(
+    loom_runtime_execution_t* execution, iree_host_size_t dispatch_count,
+    const loom_runtime_execution_dispatch_request_t* dispatches,
+    uint64_t* out_value) {
+  if (dispatch_count == 0 || dispatches == NULL || out_value == NULL) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "dispatch batch requires entries and an output "
+                            "value");
+  }
+  if (dispatch_count == 1) {
+    const loom_runtime_execution_dispatch_request_t* dispatch = &dispatches[0];
+    return loom_runtime_execution_dispatch(
+        execution, dispatch->executable, dispatch->function, dispatch->config,
+        dispatch->bindings, out_value);
+  }
+  iree_hal_command_buffer_t* command_buffer = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_record_dispatch_batch(
+      execution, dispatch_count, dispatches, &command_buffer));
+  iree_slim_mutex_lock(&execution->mutex);
+  if (execution->work.submitted_value == IREE_HAL_SEMAPHORE_MAX_VALUE) {
+    iree_slim_mutex_unlock(&execution->mutex);
+    iree_hal_command_buffer_release(command_buffer);
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "execution timeline is exhausted");
+  }
+  uint64_t next_value = execution->work.submitted_value + 1;
+  const iree_hal_semaphore_list_t waits = {1, &execution->work.semaphore,
+                                           &execution->work.submitted_value};
+  const iree_hal_semaphore_list_t signals = {1, &execution->work.semaphore,
+                                             &next_value};
+  iree_status_t status = iree_hal_queue_execute(
+      execution->binding.dispatch, waits, signals, command_buffer,
+      iree_hal_buffer_binding_table_empty(), IREE_HAL_QUEUE_EXECUTE_FLAG_NONE);
+  if (iree_status_is_ok(status)) {
+    execution->work.submitted_value = next_value;
+    *out_value = next_value;
+  }
+  iree_slim_mutex_unlock(&execution->mutex);
+  iree_hal_command_buffer_release(command_buffer);
+  return status;
+}
+
 // The HAL consumes the descriptors before return. UPDATE also takes its host
 // bytes at that boundary, so a pending device wait cannot delay staging the
 // inputs for the next dispatch. The common control batch fits on the stack.

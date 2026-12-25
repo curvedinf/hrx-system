@@ -772,6 +772,129 @@ static void loom_low_emission_frame_accept_trial(
   loom_low_emission_frame_publish(trial, frame);
 }
 
+// Retries allocation with the next-better residency limits derived from the
+// target model. The trial never mutates the function and is accepted only when
+// it raises the whole-model residency tier without introducing spills or extra
+// packet moves; otherwise the original accepted frame remains untouched.
+static iree_status_t loom_low_emission_frame_try_residency_tightening(
+    loom_module_t* module, loom_op_t* low_func_op,
+    const loom_low_emission_frame_options_t* frame_options,
+    iree_bitmap_t required_register_values,
+    iree_bitmap_t expanded_execution_values,
+    iree_bitmap_t per_user_placement_values,
+    const iree_arena_checkpoint_t* frame_checkpoint,
+    iree_arena_allocator_t* scratch_arena,
+    loom_low_planning_statistics_t* statistics,
+    loom_low_emission_frame_t* frame) {
+  if (frame_options->allocation_budget_count != 0 ||
+      loom_target_residency_model_is_empty(frame->residency.model) ||
+      frame->target.descriptor_set == NULL) {
+    return iree_ok_status();
+  }
+  const loom_low_descriptor_set_t* descriptor_set =
+      frame->target.descriptor_set;
+  const loom_target_residency_model_t* model = frame->residency.model;
+  const iree_host_size_t resource_count =
+      model->direct_resources.resource_count;
+  if (resource_count == 0 ||
+      frame->allocation.physical_extents.count != resource_count ||
+      resource_count > descriptor_set->reg_class_count ||
+      frame->allocation.physical_extents.ends_by_reg_class == NULL) {
+    return iree_ok_status();
+  }
+  const uint32_t* extents =
+      frame->allocation.physical_extents.ends_by_reg_class;
+  const uint32_t current_tier = loom_target_residency_evaluate_tier(
+      frame->residency, extents, resource_count);
+  if (current_tier >= frame->residency.tier_limit) {
+    return iree_ok_status();
+  }
+  const iree_arena_checkpoint_t scratch_checkpoint =
+      iree_arena_checkpoint_save(scratch_arena);
+  uint32_t* limits = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, resource_count, sizeof(*limits), (void**)&limits));
+  bool has_plan = false;
+  IREE_RETURN_IF_ERROR(
+      loom_target_residency_plan_next_better_limits(
+          frame->residency, extents, resource_count, scratch_arena, limits,
+          &has_plan));
+  if (!has_plan) {
+    iree_arena_checkpoint_restore(&scratch_checkpoint);
+    return iree_ok_status();
+  }
+  loom_low_allocation_budget_t* budgets = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, resource_count, sizeof(*budgets), (void**)&budgets));
+  iree_host_size_t budget_count = 0;
+  for (iree_host_size_t i = 0; i < resource_count; ++i) {
+    if (limits[i] == UINT32_MAX || limits[i] >= extents[i]) {
+      continue;
+    }
+    const loom_low_reg_class_t* reg_class =
+        &descriptor_set->reg_classes[i];
+    if (reg_class->name_string_ref == LOOM_STRING_REF_NONE) {
+      continue;
+    }
+    budgets[budget_count++] = (loom_low_allocation_budget_t){
+        .register_class = loom_low_descriptor_set_string(
+            descriptor_set, reg_class->name_string_ref),
+        .max_units = limits[i],
+    };
+  }
+  if (budget_count == 0) {
+    iree_arena_checkpoint_restore(&scratch_checkpoint);
+    return iree_ok_status();
+  }
+  if (statistics != NULL) {
+    ++statistics->repair.residency_tightening_attempt_count;
+  }
+  loom_low_emission_frame_options_t trial_options = *frame_options;
+  trial_options.allocation_budgets = budgets;
+  trial_options.allocation_budget_count = budget_count;
+  trial_options.emitter = (iree_diagnostic_emitter_t){0};
+  trial_options.schedule_diagnostic_flags = 0;
+  trial_options.allocation_diagnostic_flags = 0;
+  iree_arena_reset(scratch_arena);
+  loom_low_emission_frame_t trial = {0};
+  IREE_RETURN_IF_ERROR(loom_low_emission_frame_build_impl(
+      module, low_func_op, &trial_options, NULL, NULL,
+      loom_low_placement_pair_use_list_empty(), required_register_values,
+      expanded_execution_values, per_user_placement_values, scratch_arena,
+      statistics, NULL, NULL, &trial));
+  bool accepted =
+      trial.schedule.error_count == 0 && trial.allocation.error_count == 0 &&
+      trial.allocation.spill_plan_count == 0 &&
+      trial.allocation.spill_count == 0 &&
+      trial.allocation.packet_move_count <=
+          frame->allocation.packet_move_count;
+  if (accepted) {
+    const iree_host_size_t trial_count =
+        trial.allocation.physical_extents.count;
+    if (trial_count != resource_count ||
+        trial.allocation.physical_extents.ends_by_reg_class == NULL) {
+      accepted = false;
+    } else {
+      const uint32_t trial_tier = loom_target_residency_evaluate_tier(
+          trial.residency,
+          trial.allocation.physical_extents.ends_by_reg_class, trial_count);
+      accepted = trial_tier > current_tier &&
+                 loom_target_residency_view_meets_required_tier(
+                     trial.residency, trial_tier);
+    }
+  }
+  if (accepted) {
+    if (statistics != NULL) {
+      ++statistics->repair.residency_tightening_accept_count;
+    }
+    loom_low_emission_frame_accept_trial(&trial, scratch_arena,
+                                         frame_checkpoint, frame);
+  } else {
+    iree_arena_reset(scratch_arena);
+  }
+  return iree_ok_status();
+}
+
 // Retains the accepted frame while measuring a pair-replication trial. Rollback
 // restores its original operations and operands, so rejection needs no rebuild.
 static iree_status_t loom_low_emission_frame_try_pair_replication(
@@ -1508,6 +1631,12 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           module, low_func_op, frame_options, required_register_values,
           expanded_execution_values, rematerialization.per_user_values,
           frame_checkpoint, repair_arena, scratch_arena, statistics, &frame));
+      if (materialization_summary.spill_storage_count == 0) {
+        IREE_RETURN_IF_ERROR(loom_low_emission_frame_try_residency_tightening(
+            module, low_func_op, frame_options, required_register_values,
+            expanded_execution_values, rematerialization.per_user_values,
+            frame_checkpoint, scratch_arena, statistics, &frame));
+      }
       if (spill_free_options->validate_frame) {
         bool accepted = false;
         IREE_RETURN_IF_ERROR(spill_free_options->validate_frame(

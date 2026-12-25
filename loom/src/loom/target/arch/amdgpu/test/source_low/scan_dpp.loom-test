@@ -189,30 +189,30 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %item = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %source = resource<hal_binding> {extent = 332, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %destination = resource<hal_binding> {extent = 332, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %13 = v_lshlrev_b32_src0_inline %item, 2
-  %value = global_load_b32_saddr %13, %source
-  %15 = v_and_b32_src0_inline %item, 31
-  %16 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
-  %17 = storage_address %16 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %13 = storage {byte_alignment = 4, byte_length = 12} : low.storage<workgroup>
+  %14 = v_lshlrev_b32_src0_inline %item, 2
+  %value = global_load_b32_saddr %14, %source
+  %16 = v_and_b32_src0_inline %item, 31
+  %17 = storage_address %13 : low.storage<workgroup> -> reg<amdgpu.vgpr>
   %18 = v_mov_b32 64
   %19 = v_cmp_ge_u32 %item, %18
   %20 = v_mov_b32 32
   %21 = v_mov_b32 19
   %22 = v_cndmask_b32 %20, %21, %19
-  %23 = v_and_b32_lit %15, 4294967280
+  %23 = v_and_b32_lit %16, 4294967280
   %24 = v_add_u32_src0_inline %23, 16
   %25 = v_min_u32 %22, %24
   %26 = v_mov_b32 1
-  %27 = v_add_u32 %15, %26
+  %27 = v_add_u32 %16, %26
   %28 = v_cmp_lt_u32 %27, %25
   %29 = v_mov_b32 2
-  %30 = v_add_u32 %15, %29
+  %30 = v_add_u32 %16, %29
   %31 = v_cmp_lt_u32 %30, %25
   %32 = v_mov_b32 4
-  %33 = v_add_u32 %15, %32
+  %33 = v_add_u32 %16, %32
   %34 = v_cmp_lt_u32 %33, %25
   %35 = v_mov_b32 8
-  %36 = v_add_u32 %15, %35
+  %36 = v_add_u32 %16, %35
   %37 = v_cmp_lt_u32 %36, %25
   %38 = v_mov_b32 16
   %39 = v_add_u32 %23, %38
@@ -237,7 +237,7 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %60 = v_lshrrev_b32_src0_inline %item, 5
   %61 = v_lshlrev_b32_src0_inline %60, 2
   %62 = v_mov_b32 1
-  %63 = v_cmp_lt_u32 %15, %62
+  %63 = v_cmp_lt_u32 %16, %62
   %64, %65 = s_and_saveexec_b64 %63
   %66 = v_add_u32 %17, %61
   ds_write_b32 %66, %56
@@ -246,15 +246,15 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %67 = v_mov_b32 3
   %68 = v_cmp_lt_u32 %item, %67
   %69, %70 = s_and_saveexec_b64 %68
-  %71 = v_lshlrev_b32_src0_inline %15, 2
+  %71 = v_lshlrev_b32_src0_inline %16, 2
   %72 = v_add_u32 %17, %71
   %73 = ds_read_b32 %72
   %74 = v_mov_b32 3
   %75 = v_mov_b32 1
-  %76 = v_add_u32 %15, %75
+  %76 = v_add_u32 %16, %75
   %77 = v_cmp_lt_u32 %76, %74
   %78 = v_mov_b32 2
-  %79 = v_add_u32 %15, %78
+  %79 = v_add_u32 %16, %78
   %80 = v_cmp_lt_u32 %79, %74
   %84 = v_lshlrev_b32_src0_inline %76, 2
   %85 = v_min_f32_dpp16 %73, %73 {dpp_ctrl = 257}

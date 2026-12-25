@@ -8,16 +8,19 @@
 
 #include "loom/analysis/availability.h"
 #include "loom/analysis/loop_domain.h"
+#include "loom/analysis/view_regions.h"
 #include "loom/ir/attribute.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/function_version.h"
+#include "loom/util/reference_facts.h"
 
 //===----------------------------------------------------------------------===//
 // Statistics
@@ -195,17 +198,161 @@ static bool loom_loop_fusion_value_is_type_used_under_op(
   return false;
 }
 
-static bool loom_loop_fusion_op_subtree_effects_are_allowed(
-    const loom_module_t* module, const loom_op_t* op, bool allow_reads) {
-  loom_trait_flags_t traits = loom_op_effective_traits(module, op);
-  if (iree_any_bit_set(traits, LOOM_TRAIT_HINT | LOOM_TRAIT_WRITES_MEMORY |
-                                   LOOM_TRAIT_UNKNOWN_EFFECTS |
-                                   LOOM_TRAIT_NON_DETERMINISTIC |
-                                   LOOM_TRAIT_CONVERGENT |
-                                   LOOM_TRAIT_OBSERVABLE_EFFECT)) {
+//===----------------------------------------------------------------------===//
+// Pattern-based memory effect legality
+//===----------------------------------------------------------------------===//
+
+// A pattern candidate retains only a bounded set of ordinary memory effects.
+// More complex bodies keep their original loop structure until a dedicated
+// cost model can evaluate them.
+#define LOOM_LOOP_FUSION_MAX_MEMORY_EFFECTS 32
+
+typedef struct loom_loop_fusion_memory_effect_t {
+  // Read or write access bit.
+  loom_view_access_flags_t access_flags;
+  // True when view-reference facts were available for this memory operand.
+  bool has_reference;
+  // Target-independent memory space of the accessed view root.
+  loom_value_fact_memory_space_t memory_space;
+  // Resolved storage root identity.
+  loom_value_id_t root_value_id;
+  // Comparable alias scope, or NONE.
+  loom_value_fact_alias_scope_id_t alias_scope_id;
+  // Source restrict association.
+  loom_value_fact_restrict_access_t restrict_access;
+  // Storage origin guarantee.
+  loom_value_fact_reference_origin_t origin;
+} loom_loop_fusion_memory_effect_t;
+
+typedef struct loom_loop_fusion_block_effects_t {
+  // Ordinary read effects in source order.
+  loom_loop_fusion_memory_effect_t
+      reads[LOOM_LOOP_FUSION_MAX_MEMORY_EFFECTS];
+  // Ordinary write effects in source order.
+  loom_loop_fusion_memory_effect_t
+      writes[LOOM_LOOP_FUSION_MAX_MEMORY_EFFECTS];
+  // Number of populated read records.
+  uint16_t read_count;
+  // Number of populated write records.
+  uint16_t write_count;
+} loom_loop_fusion_block_effects_t;
+
+static bool loom_loop_fusion_op_is_ordinary_memory_access(
+    const loom_op_t* op, loom_view_access_flags_t* out_access_flags,
+    loom_value_id_t* out_view_value, uint8_t* out_memory_flags) {
+  switch (op->kind) {
+    case LOOM_OP_VIEW_LOAD:
+      *out_access_flags = LOOM_VIEW_ACCESS_READ;
+      *out_view_value = loom_view_load_view(op);
+      *out_memory_flags = loom_view_load_memory_flags(op);
+      return true;
+    case LOOM_OP_VIEW_STORE:
+      *out_access_flags = LOOM_VIEW_ACCESS_WRITE;
+      *out_view_value = loom_view_store_view(op);
+      *out_memory_flags = loom_view_store_memory_flags(op);
+      return true;
+    case LOOM_OP_VECTOR_LOAD:
+      *out_access_flags = LOOM_VIEW_ACCESS_READ;
+      *out_view_value = loom_vector_load_view(op);
+      *out_memory_flags = loom_vector_load_memory_flags(op);
+      return true;
+    case LOOM_OP_VECTOR_STORE:
+      *out_access_flags = LOOM_VIEW_ACCESS_WRITE;
+      *out_view_value = loom_vector_store_view(op);
+      *out_memory_flags = loom_vector_store_memory_flags(op);
+      return true;
+    case LOOM_OP_VECTOR_FRAGMENT_LOAD:
+      *out_access_flags = LOOM_VIEW_ACCESS_READ;
+      *out_view_value = loom_vector_fragment_load_view(op);
+      *out_memory_flags = loom_vector_fragment_load_memory_flags(op);
+      return true;
+    case LOOM_OP_VECTOR_FRAGMENT_STORE:
+      *out_access_flags = LOOM_VIEW_ACCESS_WRITE;
+      *out_view_value = loom_vector_fragment_store_view(op);
+      *out_memory_flags = loom_vector_fragment_store_memory_flags(op);
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool loom_loop_fusion_append_memory_effect(
+    const loom_loop_fusion_context_t* context,
+    loom_view_access_flags_t access_flags, loom_value_id_t view_value,
+    uint8_t memory_flags, loom_loop_fusion_block_effects_t* effects) {
+  // Volatile and atomic observations carry ordering or indivisibility
+  // contracts that loop fusion does not reorder.
+  if (iree_any_bit_set(memory_flags,
+                       LOOM_MEMORY_ACCESS_FLAG_VOLATILE |
+                           LOOM_MEMORY_ACCESS_FLAG_ATOMIC)) {
     return false;
   }
-  if (!allow_reads && iree_any_bit_set(traits, LOOM_TRAIT_READS_MEMORY)) {
+  const bool is_write = iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
+  const uint16_t effect_count =
+      is_write ? effects->write_count : effects->read_count;
+  if (effect_count >= LOOM_LOOP_FUSION_MAX_MEMORY_EFFECTS) {
+    return false;
+  }
+  loom_loop_fusion_memory_effect_t effect = {
+      .access_flags = access_flags,
+      .has_reference = false,
+      .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_UNKNOWN,
+      .root_value_id = LOOM_VALUE_ID_INVALID,
+      .alias_scope_id = LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE,
+  };
+  if (context->rewriter->fact_table != NULL &&
+      view_value != LOOM_VALUE_ID_INVALID) {
+    loom_value_fact_view_reference_t reference = {0};
+    if (loom_value_facts_query_view_reference(
+            &context->rewriter->fact_table->context,
+            loom_rewriter_value_facts(context->rewriter, view_value),
+            &reference)) {
+      effect.has_reference = true;
+      effect.memory_space = (loom_value_fact_memory_space_t)
+          reference.memory_space;
+      effect.root_value_id =
+          loom_value_fact_view_reference_resolve_root_value(reference,
+                                                            view_value);
+      effect.alias_scope_id = reference.alias_scope_id;
+      effect.restrict_access = reference.restrict_access;
+      effect.origin = reference.origin;
+    }
+  }
+  if (is_write) {
+    effects->writes[effects->write_count++] = effect;
+  } else {
+    effects->reads[effects->read_count++] = effect;
+  }
+  return true;
+}
+
+static bool loom_loop_fusion_collect_op_effects(
+    const loom_loop_fusion_context_t* context, const loom_op_t* op,
+    loom_loop_fusion_block_effects_t* effects) {
+  const loom_trait_flags_t traits =
+      loom_op_effective_traits(context->module, op);
+  if (iree_any_bit_set(traits, LOOM_TRAIT_HINT | LOOM_TRAIT_UNKNOWN_EFFECTS |
+                                   LOOM_TRAIT_NON_DETERMINISTIC |
+                                   LOOM_TRAIT_CONVERGENT |
+                                   LOOM_TRAIT_OBSERVABLE_EFFECT |
+                                   LOOM_TRAIT_MEMORY_FENCE)) {
+    return false;
+  }
+
+  loom_view_access_flags_t access_flags = 0;
+  loom_value_id_t view_value = LOOM_VALUE_ID_INVALID;
+  uint8_t memory_flags = 0;
+  if (loom_loop_fusion_op_is_ordinary_memory_access(
+          op, &access_flags, &view_value, &memory_flags)) {
+    if (!loom_loop_fusion_append_memory_effect(context, access_flags,
+                                              view_value, memory_flags,
+                                              effects)) {
+      return false;
+    }
+  } else if (iree_any_bit_set(traits, LOOM_TRAIT_READS_MEMORY |
+                                          LOOM_TRAIT_WRITES_MEMORY)) {
+    // Unknown memory forms include atomics, fences, gather/scatter, and
+    // opaque effects whose cross-loop aliasing cannot be bounded here.
     return false;
   }
 
@@ -220,8 +367,7 @@ static bool loom_loop_fusion_op_subtree_effects_are_allowed(
     loom_region_for_each_block(region, block) {
       loom_op_t* child_op = NULL;
       loom_block_for_each_op(block, child_op) {
-        if (!loom_loop_fusion_op_subtree_effects_are_allowed(module, child_op,
-                                                             allow_reads)) {
+        if (!loom_loop_fusion_collect_op_effects(context, child_op, effects)) {
           return false;
         }
       }
@@ -230,13 +376,78 @@ static bool loom_loop_fusion_op_subtree_effects_are_allowed(
   return true;
 }
 
-static bool loom_loop_fusion_block_effects_are_allowed(
-    const loom_module_t* module, const loom_block_t* block, bool allow_reads) {
+static bool loom_loop_fusion_collect_block_effects(
+    const loom_loop_fusion_context_t* context, const loom_block_t* block,
+    loom_loop_fusion_block_effects_t* out_effects) {
+  *out_effects = (loom_loop_fusion_block_effects_t){0};
   loom_op_t* op = NULL;
   loom_block_for_each_op(block, op) {
-    if (!loom_loop_fusion_op_subtree_effects_are_allowed(module, op,
-                                                         allow_reads)) {
+    if (!loom_loop_fusion_collect_op_effects(context, op, out_effects)) {
       return false;
+    }
+  }
+  return true;
+}
+
+static bool loom_loop_fusion_memory_effects_are_disjoint(
+    const loom_loop_fusion_memory_effect_t* left,
+    const loom_loop_fusion_memory_effect_t* right) {
+  if (!left->has_reference || !right->has_reference) {
+    return false;
+  }
+  if (loom_value_fact_reference_origins_are_disjoint(left->origin,
+                                                     right->origin)) {
+    return true;
+  }
+  if (loom_value_fact_restrict_accesses_are_independent(left->restrict_access,
+                                                        right->restrict_access)) {
+    return true;
+  }
+  if (left->root_value_id == LOOM_VALUE_ID_INVALID ||
+      right->root_value_id == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  if (loom_view_memory_spaces_are_disjoint(left->memory_space,
+                                           right->memory_space)) {
+    return true;
+  }
+  if (left->root_value_id != right->root_value_id &&
+      left->alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+      right->alias_scope_id != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+      left->alias_scope_id != right->alias_scope_id) {
+    return true;
+  }
+  return false;
+}
+
+static bool loom_loop_fusion_block_effects_fuse_safely(
+    const loom_loop_fusion_block_effects_t* first,
+    const loom_loop_fusion_block_effects_t* second) {
+  const bool first_has_memory =
+      first->read_count != 0 || first->write_count != 0;
+  const bool second_has_memory =
+      second->read_count != 0 || second->write_count != 0;
+  if (!first_has_memory || !second_has_memory) {
+    return true;
+  }
+  // Pure readers commute with one another.
+  if (first->write_count == 0 && second->write_count == 0) {
+    return true;
+  }
+  // A writing producer with any memory-accessing consumer can reorder writes
+  // across the consumer's operations; leave that case to a future proof.
+  if (first->write_count != 0) {
+    return false;
+  }
+  // Producer reads followed by disjoint epilogue writes are safe when every
+  // write is proven disjoint from every producer read.
+  for (uint16_t i = 0; i < second->write_count; ++i) {
+    const loom_loop_fusion_memory_effect_t* write = &second->writes[i];
+    for (uint16_t j = 0; j < first->read_count; ++j) {
+      if (!loom_loop_fusion_memory_effects_are_disjoint(&first->reads[j],
+                                                        write)) {
+        return false;
+      }
     }
   }
   return true;
@@ -455,13 +666,14 @@ static bool loom_loop_fusion_candidate_is_legal(
                                           second->domain.step)) {
     return false;
   }
-  if (!loom_loop_fusion_block_effects_are_allowed(context->module, first->block,
-                                                  /*allow_reads=*/true)) {
-    return false;
-  }
-  if (!loom_loop_fusion_block_effects_are_allowed(context->module,
-                                                  second->block,
-                                                  /*allow_reads=*/false)) {
+  loom_loop_fusion_block_effects_t first_effects;
+  loom_loop_fusion_block_effects_t second_effects;
+  if (!loom_loop_fusion_collect_block_effects(
+          context, first->block, &first_effects) ||
+      !loom_loop_fusion_collect_block_effects(
+          context, second->block, &second_effects) ||
+      !loom_loop_fusion_block_effects_fuse_safely(&first_effects,
+                                                  &second_effects)) {
     return false;
   }
   if (!loom_loop_fusion_second_iter_args_do_not_use_first_results(first,
@@ -476,25 +688,171 @@ static bool loom_loop_fusion_candidate_is_legal(
 // Fusion
 //===----------------------------------------------------------------------===//
 
-static iree_status_t loom_loop_fusion_concat_iter_args(
+typedef struct loom_loop_fusion_column_plan_t {
+  // True when the producer's carried vector column can be removed after
+  // forwarding its inserted lane value directly to consumer extracts.
+  bool elide;
+  // Lane value inserted on each producer iteration.
+  loom_value_id_t lane_value;
+  // Producer vector.insert operation retired after forwarding.
+  loom_op_t* insert_op;
+} loom_loop_fusion_column_plan_t;
+
+static iree_status_t loom_loop_fusion_plan_lane_forwarding(
+    loom_loop_fusion_context_t* context,
+    const loom_loop_fusion_for_info_t* first,
+    const loom_loop_fusion_for_info_t* second,
+    loom_loop_fusion_column_plan_t** out_plan) {
+  *out_plan = NULL;
+  if (first->results.count == 0) {
+    return iree_ok_status();
+  }
+  loom_loop_fusion_column_plan_t* plan = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      context->fusion_arena, first->results.count, sizeof(*plan),
+      (void**)&plan));
+  for (uint16_t i = 0; i < first->results.count; ++i) {
+    plan[i] = (loom_loop_fusion_column_plan_t){0};
+  }
+  *out_plan = plan;
+  for (uint16_t i = 0; i < first->results.count; ++i) {
+    if (!loom_loop_fusion_first_yield_is_lane_insert(context->module, first,
+                                                     i)) {
+      continue;
+    }
+    const loom_value_id_t first_result = first->results.values[i];
+    const loom_value_id_t yielded =
+        loom_scf_yield_values(first->yield_op).values[i];
+    loom_op_t* insert_op =
+        loom_value_def_op(loom_module_value(context->module, yielded));
+    if (loom_vector_insert_result(insert_op) != yielded) {
+      continue;
+    }
+    const loom_value_id_t lane_value = loom_vector_insert_value(insert_op);
+    const loom_value_id_t block_arg =
+        loom_region_entry_arg_id(first->body, (uint16_t)(1 + i));
+    const loom_value_t* block_arg_value =
+        loom_module_value(context->module, block_arg);
+    if (loom_value_has_attribute_uses(block_arg_value) ||
+        loom_module_value_has_type_uses(context->module, block_arg) ||
+        block_arg_value->use_count != 1) {
+      continue;
+    }
+    const loom_use_t block_arg_use = loom_value_uses(block_arg_value)[0];
+    if (loom_use_user_op(block_arg_use) != insert_op ||
+        loom_use_operand_index(block_arg_use) != 1) {
+      continue;
+    }
+    const loom_value_t* yielded_value =
+        loom_module_value(context->module, yielded);
+    if (loom_value_has_attribute_uses(yielded_value) ||
+        loom_module_value_has_type_uses(context->module, yielded) ||
+        yielded_value->use_count != 1) {
+      continue;
+    }
+    const loom_use_t yielded_use = loom_value_uses(yielded_value)[0];
+    if (loom_use_user_op(yielded_use) != first->yield_op ||
+        loom_use_operand_index(yielded_use) != i) {
+      continue;
+    }
+    const loom_value_t* result_value =
+        loom_module_value(context->module, first_result);
+    if (loom_value_has_attribute_uses(result_value) ||
+        loom_module_value_has_type_uses(context->module, first_result)) {
+      continue;
+    }
+    bool elidable = result_value->use_count != 0;
+    for (uint32_t use_index = 0; use_index < result_value->use_count;
+         ++use_index) {
+      const loom_use_t use = loom_value_uses(result_value)[use_index];
+      loom_op_t* user_op = loom_use_user_op(use);
+      if (!loom_loop_fusion_op_is_under_op(second->op, user_op) ||
+          !loom_vector_extract_isa(user_op) ||
+          !loom_loop_fusion_index_list_is_single_dynamic_iv(
+              loom_vector_extract_indices(user_op),
+              loom_vector_extract_static_indices(user_op),
+              second->induction_variable) ||
+          !loom_type_equal(
+              loom_module_value_type(context->module,
+                                     loom_vector_extract_result(user_op)),
+              loom_module_value_type(context->module, lane_value))) {
+        elidable = false;
+        break;
+      }
+    }
+    if (elidable) {
+      plan[i] = (loom_loop_fusion_column_plan_t){
+          .elide = true,
+          .lane_value = lane_value,
+          .insert_op = insert_op,
+      };
+    }
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_loop_fusion_build_iter_args(
     iree_arena_allocator_t* arena, const loom_loop_fusion_for_info_t* first,
-    const loom_loop_fusion_for_info_t* second, loom_value_id_t** out_iter_args,
-    uint16_t* out_count) {
-  uint32_t combined_count =
-      (uint32_t)first->iter_args.count + (uint32_t)second->iter_args.count;
+    const loom_loop_fusion_for_info_t* second,
+    const loom_loop_fusion_column_plan_t* plan,
+    uint16_t* first_iter_to_fused, uint16_t* out_first_kept_count,
+    loom_value_id_t** out_iter_args, uint16_t* out_count) {
+  uint16_t first_kept_count = 0;
+  for (uint16_t i = 0; i < first->iter_args.count; ++i) {
+    const bool elide =
+        plan != NULL && i < first->results.count && plan[i].elide;
+    if (!elide) {
+      ++first_kept_count;
+    }
+  }
+  *out_first_kept_count = first_kept_count;
+  const uint32_t combined_count =
+      (uint32_t)first_kept_count + (uint32_t)second->iter_args.count;
   *out_count = (uint16_t)combined_count;
   *out_iter_args = NULL;
   if (combined_count == 0) {
     return iree_ok_status();
   }
-
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, combined_count, sizeof(loom_value_id_t), (void**)out_iter_args));
+  uint16_t kept_ordinal = 0;
   for (uint16_t i = 0; i < first->iter_args.count; ++i) {
-    (*out_iter_args)[i] = first->iter_args.values[i];
+    const bool elide =
+        plan != NULL && i < first->results.count && plan[i].elide;
+    if (elide) {
+      if (first_iter_to_fused != NULL) {
+        first_iter_to_fused[i] = UINT16_MAX;
+      }
+      continue;
+    }
+    if (first_iter_to_fused != NULL) {
+      first_iter_to_fused[i] = kept_ordinal;
+    }
+    (*out_iter_args)[kept_ordinal++] = first->iter_args.values[i];
   }
   for (uint16_t i = 0; i < second->iter_args.count; ++i) {
-    (*out_iter_args)[first->iter_args.count + i] = second->iter_args.values[i];
+    (*out_iter_args)[first_kept_count + i] = second->iter_args.values[i];
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_loop_fusion_build_result_map(
+    iree_arena_allocator_t* arena, uint16_t result_count,
+    const loom_loop_fusion_column_plan_t* plan,
+    uint16_t** out_result_to_fused) {
+  *out_result_to_fused = NULL;
+  if (result_count == 0) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, result_count, sizeof(uint16_t), (void**)out_result_to_fused));
+  uint16_t kept_ordinal = 0;
+  for (uint16_t i = 0; i < result_count; ++i) {
+    if (plan != NULL && plan[i].elide) {
+      (*out_result_to_fused)[i] = UINT16_MAX;
+      continue;
+    }
+    (*out_result_to_fused)[i] = kept_ordinal++;
   }
   return iree_ok_status();
 }
@@ -503,6 +861,7 @@ static iree_status_t loom_loop_fusion_prepare_fused_result_types(
     loom_loop_fusion_context_t* context,
     const loom_loop_fusion_for_info_t* first,
     const loom_loop_fusion_for_info_t* second,
+    const loom_loop_fusion_column_plan_t* plan, uint16_t first_kept_count,
     const loom_value_id_t* fused_results, loom_type_t* fused_result_types) {
   loom_ir_remap_t remap = {0};
   IREE_RETURN_IF_ERROR(loom_ir_remap_initialize(
@@ -511,42 +870,103 @@ static iree_status_t loom_loop_fusion_prepare_fused_result_types(
           .allow_unmapped_values = true,
       },
       &remap));
-  if (first->results.count > 0) {
-    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
-        &remap, first->results.values, fused_results, first->results.count));
-  }
-  if (second->results.count > 0) {
-    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
-        &remap, second->results.values, fused_results + first->results.count,
-        second->results.count));
-  }
+  uint16_t kept_ordinal = 0;
   for (uint16_t i = 0; i < first->results.count; ++i) {
+    if (plan != NULL && plan[i].elide) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+        &remap, first->results.values[i], fused_results[kept_ordinal]));
     IREE_RETURN_IF_ERROR(loom_ir_remap_type(
-        &remap,
-        loom_module_value_type(context->module, first->results.values[i]),
-        &fused_result_types[i]));
+        &remap, loom_module_value_type(context->module,
+                                       first->results.values[i]),
+        &fused_result_types[kept_ordinal]));
+    ++kept_ordinal;
   }
   for (uint16_t i = 0; i < second->results.count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+        &remap, second->results.values[i],
+        fused_results[first_kept_count + i]));
     IREE_RETURN_IF_ERROR(loom_ir_remap_type(
-        &remap,
-        loom_module_value_type(context->module, second->results.values[i]),
-        &fused_result_types[first->results.count + i]));
+        &remap, loom_module_value_type(context->module,
+                                       second->results.values[i]),
+        &fused_result_types[first_kept_count + i]));
   }
   return iree_ok_status();
 }
 
 static iree_status_t loom_loop_fusion_copy_result_names(
     loom_module_t* module, const loom_loop_fusion_for_info_t* first,
-    const loom_loop_fusion_for_info_t* second, loom_op_t* fused_loop) {
+    const loom_loop_fusion_for_info_t* second,
+    const loom_loop_fusion_column_plan_t* plan, uint16_t first_kept_count,
+    loom_op_t* fused_loop) {
   loom_value_slice_t fused_results = loom_scf_for_results(fused_loop);
+  uint16_t kept_ordinal = 0;
   for (uint16_t i = 0; i < first->results.count; ++i) {
+    if (plan != NULL && plan[i].elide) {
+      continue;
+    }
     IREE_RETURN_IF_ERROR(loom_module_copy_value_name(
-        module, first->results.values[i], fused_results.values[i]));
+        module, first->results.values[i], fused_results.values[kept_ordinal]));
+    ++kept_ordinal;
   }
   for (uint16_t i = 0; i < second->results.count; ++i) {
     IREE_RETURN_IF_ERROR(loom_module_copy_value_name(
         module, second->results.values[i],
-        fused_results.values[first->results.count + i]));
+        fused_results.values[first_kept_count + i]));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_loop_fusion_bind_first_remap(
+    const loom_loop_fusion_for_info_t* first, loom_op_t* fused_loop,
+    const loom_loop_fusion_column_plan_t* plan,
+    const uint16_t* first_iter_to_fused, loom_ir_remap_t* remap) {
+  loom_region_t* fused_body = loom_scf_for_body(fused_loop);
+  IREE_RETURN_IF_ERROR(
+      loom_ir_remap_map_value(remap, first->induction_variable,
+                              loom_region_entry_arg_id(fused_body, 0)));
+  for (uint16_t i = 0; i < first->iter_args.count; ++i) {
+    loom_value_id_t target = LOOM_VALUE_ID_INVALID;
+    if (plan != NULL && i < first->results.count && plan[i].elide) {
+      // Retire the producer vector column. Mapping its body argument to the
+      // initial value keeps the now-dead insert well-formed until erased.
+      target = first->iter_args.values[i];
+    } else {
+      IREE_ASSERT(first_iter_to_fused[i] != UINT16_MAX);
+      target = loom_region_entry_arg_id(
+          fused_body, (uint16_t)(1 + first_iter_to_fused[i]));
+    }
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+        remap, loom_region_entry_arg_id(first->body, (uint16_t)(1 + i)),
+        target));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_loop_fusion_forward_elided_lane_value(
+    loom_loop_fusion_context_t* context,
+    const loom_loop_fusion_for_info_t* first,
+    const loom_loop_fusion_for_info_t* second, uint16_t result_ordinal,
+    loom_value_id_t lane_value) {
+  const loom_value_id_t first_result = first->results.values[result_ordinal];
+  const loom_value_t* result_value =
+      loom_module_value(context->module, first_result);
+  while (result_value->use_count != 0) {
+    const loom_use_t use = loom_value_uses(result_value)[0];
+    loom_op_t* extract_op = loom_use_user_op(use);
+    if (!loom_loop_fusion_op_is_under_op(second->op, extract_op) ||
+        !loom_vector_extract_isa(extract_op) ||
+        loom_vector_extract_source(extract_op) != first_result) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "retained producer result gained a non-lane use before forwarding");
+    }
+    const loom_value_id_t extract_result =
+        loom_vector_extract_result(extract_op);
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
+        context->rewriter, extract_result, lane_value));
+    IREE_RETURN_IF_ERROR(loom_rewriter_erase(context->rewriter, extract_op));
   }
   return iree_ok_status();
 }
@@ -644,16 +1064,28 @@ static iree_status_t loom_loop_fusion_replace_yield_values(
 static iree_status_t loom_loop_fusion_replace_old_loop_results(
     loom_loop_fusion_context_t* context,
     const loom_loop_fusion_for_info_t* first,
-    const loom_loop_fusion_for_info_t* second, loom_op_t* fused_loop) {
+    const loom_loop_fusion_for_info_t* second,
+    const loom_loop_fusion_column_plan_t* plan, uint16_t first_kept_count,
+    const uint16_t* first_result_to_fused, loom_op_t* fused_loop) {
   loom_value_slice_t fused_results = loom_scf_for_results(fused_loop);
   for (uint16_t i = 0; i < first->results.count; ++i) {
+    if (plan != NULL && plan[i].elide) {
+      if (loom_module_value_has_uses(context->module,
+                                     first->results.values[i])) {
+        return iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "elided producer result retained uses after lane forwarding");
+      }
+      continue;
+    }
     IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
-        context->rewriter, first->results.values[i], fused_results.values[i]));
+        context->rewriter, first->results.values[i],
+        fused_results.values[first_result_to_fused[i]]));
   }
   for (uint16_t i = 0; i < second->results.count; ++i) {
     IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
         context->rewriter, second->results.values[i],
-        fused_results.values[first->results.count + i]));
+        fused_results.values[first_kept_count + i]));
   }
   return iree_ok_status();
 }
@@ -676,10 +1108,27 @@ static iree_status_t loom_loop_fusion_fuse_pair(
   iree_arena_reset(scratch_arena);
   IREE_RETURN_IF_ERROR(loom_loop_fusion_prepare_availability(context));
 
-  loom_value_id_t* iter_args = NULL;
+  loom_loop_fusion_column_plan_t* column_plan = NULL;
+  IREE_RETURN_IF_ERROR(loom_loop_fusion_plan_lane_forwarding(
+      context, first, second, &column_plan));
+
+  uint16_t* first_iter_to_fused = NULL;
+  if (first->iter_args.count > 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        scratch_arena, first->iter_args.count, sizeof(uint16_t),
+        (void**)&first_iter_to_fused));
+  }
+  uint16_t first_kept_count = 0;
   uint16_t iter_arg_count = 0;
-  IREE_RETURN_IF_ERROR(loom_loop_fusion_concat_iter_args(
-      scratch_arena, first, second, &iter_args, &iter_arg_count));
+  loom_value_id_t* iter_args = NULL;
+  IREE_RETURN_IF_ERROR(loom_loop_fusion_build_iter_args(
+      scratch_arena, first, second, column_plan, first_iter_to_fused,
+      &first_kept_count, &iter_args, &iter_arg_count));
+
+  uint16_t* first_result_to_fused = NULL;
+  IREE_RETURN_IF_ERROR(loom_loop_fusion_build_result_map(
+      scratch_arena, first->results.count, column_plan,
+      &first_result_to_fused));
 
   const uint16_t result_count = iter_arg_count;
 
@@ -706,6 +1155,13 @@ static iree_status_t loom_loop_fusion_fuse_pair(
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         scratch_arena, first->results.count, sizeof(loom_value_id_t),
         (void**)&first_yield_values));
+  }
+
+  loom_value_id_t* second_yield_values = NULL;
+  if (second->results.count > 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        scratch_arena, second->results.count, sizeof(loom_value_id_t),
+        (void**)&second_yield_values));
   }
 
   loom_value_id_t* final_yield_values = NULL;
@@ -743,7 +1199,8 @@ static iree_status_t loom_loop_fusion_fuse_pair(
   }
   if (iree_status_is_ok(status) && result_count > 0) {
     status = loom_loop_fusion_prepare_fused_result_types(
-        context, first, second, reserved_results, result_types);
+        context, first, second, column_plan, first_kept_count, reserved_results,
+        result_types);
   }
   if (iree_status_is_ok(status)) {
     status = loom_scf_for_build(
@@ -755,8 +1212,9 @@ static iree_status_t loom_loop_fusion_fuse_pair(
         &fused_loop);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_loop_fusion_copy_result_names(context->module, first, second,
-                                                fused_loop);
+    status = loom_loop_fusion_copy_result_names(
+        context->module, first, second, column_plan, first_kept_count,
+        fused_loop);
   }
 
   if (iree_status_is_ok(status)) {
@@ -775,8 +1233,8 @@ static iree_status_t loom_loop_fusion_fuse_pair(
   }
 
   if (iree_status_is_ok(status)) {
-    status = loom_loop_fusion_bind_remap_for_loop_body(first, fused_loop, 0,
-                                                       &first_remap);
+    status = loom_loop_fusion_bind_first_remap(
+        first, fused_loop, column_plan, first_iter_to_fused, &first_remap);
   }
   if (iree_status_is_ok(status)) {
     status = loom_loop_fusion_move_body_before_yield(context, first,
@@ -787,13 +1245,28 @@ static iree_status_t loom_loop_fusion_fuse_pair(
     status = loom_loop_fusion_resolve_yield_values(&first_remap, first,
                                                    first_yield_values);
   }
+  if (iree_status_is_ok(status) && column_plan != NULL) {
+    for (uint16_t i = 0; i < first->results.count; ++i) {
+      if (!column_plan[i].elide) {
+        continue;
+      }
+      status = loom_loop_fusion_forward_elided_lane_value(
+          context, first, second, i, column_plan[i].lane_value);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+  }
 
   if (iree_status_is_ok(status)) {
     status = loom_loop_fusion_bind_remap_for_loop_body(
-        second, fused_loop, first->iter_args.count, &second_remap);
+        second, fused_loop, first_kept_count, &second_remap);
   }
   if (iree_status_is_ok(status)) {
     for (uint16_t i = 0; i < first->results.count; ++i) {
+      if (column_plan != NULL && column_plan[i].elide) {
+        continue;
+      }
       status = loom_ir_remap_map_value(&second_remap, first->results.values[i],
                                        first_yield_values[i]);
       if (!iree_status_is_ok(status)) {
@@ -812,11 +1285,19 @@ static iree_status_t loom_loop_fusion_fuse_pair(
 
   if (iree_status_is_ok(status)) {
     for (uint16_t i = 0; i < first->results.count; ++i) {
-      final_yield_values[i] = first_yield_values[i];
+      if (column_plan != NULL && column_plan[i].elide) {
+        continue;
+      }
+      final_yield_values[first_result_to_fused[i]] = first_yield_values[i];
     }
     if (second->results.count > 0) {
       status = loom_loop_fusion_resolve_yield_values(
-          &second_remap, second, final_yield_values + first->results.count);
+          &second_remap, second, second_yield_values);
+      for (uint16_t i = 0; iree_status_is_ok(status) &&
+                           i < second->results.count;
+           ++i) {
+        final_yield_values[first_kept_count + i] = second_yield_values[i];
+      }
     }
   }
   if (iree_status_is_ok(status)) {
@@ -824,14 +1305,31 @@ static iree_status_t loom_loop_fusion_fuse_pair(
         context, fused_yield, final_yield_values, result_count);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_loop_fusion_replace_old_loop_results(context, first, second,
-                                                       fused_loop);
+    status = loom_loop_fusion_replace_old_loop_results(
+        context, first, second, column_plan, first_kept_count,
+        first_result_to_fused, fused_loop);
   }
   if (iree_status_is_ok(status)) {
     status = loom_rewriter_erase(context->rewriter, second->op);
   }
   if (iree_status_is_ok(status)) {
     status = loom_rewriter_erase(context->rewriter, first->op);
+  }
+  if (iree_status_is_ok(status) && column_plan != NULL) {
+    for (uint16_t i = 0; i < first->results.count; ++i) {
+      if (!column_plan[i].elide) {
+        continue;
+      }
+      loom_op_t* insert_op = column_plan[i].insert_op;
+      const loom_value_id_t insert_result = loom_vector_insert_result(insert_op);
+      if (!iree_any_bit_set(insert_op->flags, LOOM_OP_FLAG_DEAD) &&
+          !loom_module_value_has_uses(context->module, insert_result)) {
+        status = loom_rewriter_erase(context->rewriter, insert_op);
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
+      }
+    }
   }
 
   loom_builder_restore(builder, saved_ip);

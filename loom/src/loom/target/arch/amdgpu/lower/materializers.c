@@ -332,7 +332,9 @@ static bool loom_amdgpu_low_type_can_materialize_as_vgpr_registers(
     return true;
   }
   return loom_amdgpu_low_type_is_register_class(context, low_type,
-                                                LOOM_AMDGPU_REG_CLASS_ID_SGPR);
+                                                LOOM_AMDGPU_REG_CLASS_ID_SGPR) ||
+         loom_amdgpu_reg_class_id_is_agpr(
+             loom_low_register_type_class_id(low_type));
 }
 
 iree_status_t loom_amdgpu_value_can_materialize_as_vgpr_registers(

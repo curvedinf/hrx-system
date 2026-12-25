@@ -68,3 +68,19 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @dot8i4_modes(%lh
   %s4u4 = v_dot8_i32_iu4_s4u4 %lhs, %rhs, %acc
   return %s4s4, %u4u4, %u4s4, %s4u4
 }
+
+// ====
+
+func.def @dot2f_zero_accumulators(%f16_lhs: vector<2xf16>, %f16_rhs: vector<2xf16>, %bf16_lhs: vector<2xbf16>, %bf16_rhs: vector<2xbf16>) -> (vector<1xf32>, vector<1xf32>) {
+  %zero = vector.splatf 0.0 : vector<1xf32>
+  %f16_dot = vector.dot2f %f16_lhs, %f16_rhs, %zero : vector<2xf16>, vector<2xf16>, vector<1xf32>
+  %bf16_dot = vector.dot2f %bf16_lhs, %bf16_rhs, %zero : vector<2xbf16>, vector<2xbf16>, vector<1xf32>
+  func.return %f16_dot, %bf16_dot : vector<1xf32>, vector<1xf32>
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @dot2f_zero_accumulators(%f16_lhs: reg<amdgpu.vgpr>, %f16_rhs: reg<amdgpu.vgpr>, %bf16_lhs: reg<amdgpu.vgpr>, %bf16_rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %f16_dot = v_dot2_f32_f16_src2_inline %f16_lhs, %f16_rhs, "f32_0_0"
+  %bf16_dot = v_dot2_f32_bf16_src2_inline %bf16_lhs, %bf16_rhs, "f32_0_0"
+  return %f16_dot, %bf16_dot
+}

@@ -213,6 +213,10 @@ loom_amdgpu_reg_class_traits_t loom_amdgpu_reg_class_traits(
 uint8_t loom_amdgpu_agpr_reg_class_id(
     const loom_low_descriptor_set_t* descriptor_set);
 
+// Returns true when |register_class_id| names the AGPR bank in any AMDGPU
+// descriptor set that provides one.
+bool loom_amdgpu_reg_class_id_is_agpr(uint16_t register_class_id);
+
 // Returns the native one-unit accumulator transfer for the physical register
 // banks, or NONE when the pair is not an accumulator transfer. The shared move
 // planner owns tuple ordering, overlap, and cycle scratch.

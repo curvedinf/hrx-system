@@ -220,6 +220,24 @@ uint8_t loom_amdgpu_agpr_reg_class_id(
   return kLoomAmdgpuAgprRegClassIds[descriptor_set->descriptor_set_ordinal];
 }
 
+bool loom_amdgpu_reg_class_id_is_agpr(uint16_t register_class_id) {
+  if (register_class_id == LOOM_AMDGPU_REG_CLASS_ID_SGPR ||
+      register_class_id == LOOM_AMDGPU_REG_CLASS_ID_VGPR ||
+      register_class_id == LOOM_AMDGPU_REG_CLASS_ID_SCC ||
+      register_class_id == LOOM_AMDGPU_REG_CLASS_ID_EXEC ||
+      register_class_id == LOOM_AMDGPU_REG_CLASS_ID_VCC) {
+    return false;
+  }
+  for (iree_host_size_t i = 0;
+       i < LOOM_AMDGPU_TARGET_REF_DESCRIPTOR_SET_ORDINAL_COUNT; ++i) {
+    if (kLoomAmdgpuAgprRegClassIds[i] != 0xFF &&
+        kLoomAmdgpuAgprRegClassIds[i] == register_class_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
 loom_amdgpu_descriptor_ref_t loom_amdgpu_accumulator_copy_ref(
     const loom_low_descriptor_set_t* descriptor_set,
     uint16_t destination_reg_class_id, uint16_t source_reg_class_id) {

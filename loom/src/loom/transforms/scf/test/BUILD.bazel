@@ -27,6 +27,7 @@ loom_check_test_suite(
         "scf_forwarding_types.loom-test",
         "scf_index.loom-test",
         "scf_pipeline.loom-test",
+        "scf_pipeline_auto.loom-test",
         "scf_pipeline_bounds.loom-test",
         "scf_pipeline_carrier.loom-test",
         "scf_pipeline_collectives.loom-test",

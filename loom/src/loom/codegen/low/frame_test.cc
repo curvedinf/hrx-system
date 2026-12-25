@@ -6,6 +6,7 @@
 
 #include "loom/codegen/low/frame.h"
 
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -739,6 +740,84 @@ TEST_F(LowEmissionFrameTest, ResidencyQueryConsumesRetainedFunctionFacts) {
   iree_arena_block_pool_trim(&block_pool_);
   EXPECT_EQ(frame.residency.model, &model);
   EXPECT_EQ(frame.residency.tier_limit, 2u);
+}
+
+TEST_F(LowEmissionFrameTest, ResidencyTighteningAttemptsNextTier) {
+  ModulePtr module = ParseModule();
+  static const auto names = [] {
+    std::array<iree_string_view_t, 31> result = {};
+    for (iree_host_size_t i = 0; i < result.size(); ++i) {
+      result[i] = iree_make_cstring_view("test.resource");
+    }
+    return result;
+  }();
+  static const loom_target_residency_cliff_t cliffs[] = {
+      {
+          .resource_id = 0,
+          .cliff_units = 1,
+          .tier_before = 4,
+          .tier_after = 1,
+      },
+  };
+  static const auto ranges = [] {
+    std::array<loom_target_residency_cliff_range_t, 31> result = {};
+    result[0] = {.start = 0, .count = 1};
+    for (iree_host_size_t i = 1; i < result.size(); ++i) {
+      result[i] = {.start = 1, .count = 0};
+    }
+    return result;
+  }();
+  static const loom_target_residency_model_t model = {
+      .best_tier = 4,
+      .direct_resources =
+          {
+              .names = names.data(),
+              .cliffs = cliffs,
+              .cliff_count = IREE_ARRAYSIZE(cliffs),
+              .cliff_ranges = ranges.data(),
+              .resource_count = 31,
+          },
+  };
+  loom_low_emission_frame_options_t options = {
+      .descriptor_registry = &registry_.registry,
+      .function_target_facts = &target_facts_,
+      .residency_query =
+          [](const loom_low_resolved_target_t* target,
+             const loom_low_storage_layout_space_sizes_t* storage_sizes) {
+            (void)target;
+            (void)storage_sizes;
+            return loom_target_residency_view(&model, 4);
+          },
+      .statistics = nullptr,
+  };
+  loom_low_planning_statistics_t statistics = {};
+  options.statistics = &statistics;
+  loom_low_emission_frame_spill_free_options_t spill_free_options = {};
+  loom_low_emission_frame_t frame = {};
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_low_emission_frame_build_spill_free(
+      module.get(), loom_block_op(loom_module_block(module.get()), 0), &options,
+      &spill_free_options, &arena_, &frame, &accepted));
+  EXPECT_TRUE(accepted);
+  EXPECT_EQ(frame.residency.model, &model);
+  EXPECT_EQ(frame.residency.tier_limit, 4u);
+  EXPECT_EQ(frame.allocation.physical_extents.count, 31u);
+  EXPECT_EQ(frame.residency.model->direct_resources.resource_count, 31u);
+  EXPECT_GE(frame.allocation.physical_extents.ends_by_reg_class[0], 1u);
+  uint32_t limits[31] = {};
+  bool has_plan = false;
+  IREE_ASSERT_OK(loom_target_residency_plan_next_better_limits(
+      frame.residency, frame.allocation.physical_extents.ends_by_reg_class, 31,
+      &arena_, limits, &has_plan));
+  EXPECT_TRUE(has_plan);
+  EXPECT_EQ(limits[0], 0u);
+  EXPECT_EQ(frame.materialized_spill_storage_count, 0u);
+  const loom_low_descriptor_set_t* descriptor_set =
+      loom_test_low_core_descriptor_set();
+  ASSERT_NE(descriptor_set->reg_classes[0].name_string_ref,
+            LOOM_STRING_REF_NONE);
+  EXPECT_EQ(statistics.repair.residency_tightening_attempt_count, 1u);
+  EXPECT_EQ(statistics.repair.residency_tightening_accept_count, 0u);
 }
 
 TEST_F(LowEmissionFrameTest,

@@ -126,17 +126,16 @@ kernel.def @uniform_literal_fma() {
 // ----
 low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @uniform_literal_fma() asm {
   %grid = resource<hal_binding> {extent = 16, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %11 = s_mov_b32 0
-  %value = s_load_dword %grid, %11
+  %12 = s_mov_b32 0
+  %value = s_load_dword %grid, %12
   %factor = v_mov_b32 1056964608
   %bias = v_mov_b32 3204448256
   %addend = v_fma_f32 %value, %factor, %bias
   %left = v_fma_f32 %factor, %value, %value
   %right = v_fma_f32 %value, %bias, %value
-  %18 = v_mov_b32 0
-  global_store_dword_saddr %18, %addend, %grid {offset = 4}
-  global_store_dword_saddr %18, %left, %grid {offset = 8}
-  global_store_dword_saddr %18, %right, %grid {offset = 12}
+  %19 = concat(%addend, %left, %right) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x3>
+  %20 = v_mov_b32 0
+  global_store_dwordx3_saddr %20, %19, %grid {offset = 4}
   return
 }
 
@@ -165,16 +164,15 @@ kernel.def @uniform_literal_fma() {
 // ----
 low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @uniform_literal_fma() asm {
   %grid = resource<hal_binding> {extent = 16, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %11 = s_mov_b32 0
-  %value = s_load_dword %grid, %11
+  %12 = s_mov_b32 0
+  %value = s_load_dword %grid, %12
   %factor = v_mov_b32 1056964608
   %addend = v_fmaak_f32 %value, %factor, 3204448256
-  %15 = v_mov_b32_copy %value
-  %left = v_fmamk_f32 %value, %15, 1056964608
-  %right = v_fmamk_f32 %value, %15, 3204448256
-  %19 = v_mov_b32 0
-  global_store_b32_saddr %19, %addend, %grid {offset = 4}
-  global_store_b32_saddr %19, %left, %grid {offset = 8}
-  global_store_b32_saddr %19, %right, %grid {offset = 12}
+  %16 = v_mov_b32_copy %value
+  %left = v_fmamk_f32 %value, %16, 1056964608
+  %right = v_fmamk_f32 %value, %16, 3204448256
+  %20 = concat(%addend, %left, %right) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x3>
+  %21 = v_mov_b32 0
+  global_store_b96_saddr %21, %20, %grid {offset = 4}
   return
 }

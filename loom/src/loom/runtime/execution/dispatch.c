@@ -113,3 +113,101 @@ iree_status_t loom_runtime_dispatch_issue(
       (iree_hal_buffer_ref_list_t){dispatch->binding_count, scratch},
       out_value);
 }
+
+iree_status_t loom_runtime_dispatch_batch_issue(
+    const loom_runtime_dispatch_batch_entry_t* entries,
+    iree_host_size_t entry_count, loom_runtime_execution_t* execution,
+    iree_allocator_t scratch_allocator, uint64_t* out_value) {
+  if (entry_count == 0 || entries == NULL || execution == NULL ||
+      out_value == NULL) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "direct dispatch batch requires entries, an "
+                            "execution, and an output value");
+  }
+  iree_host_size_t total_binding_count = 0;
+  for (iree_host_size_t i = 0; i < entry_count; ++i) {
+    if (entries[i].dispatch == NULL) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "direct dispatch batch entry %" PRIhsz
+                              " is null",
+                              i);
+    }
+    const uint16_t binding_count = entries[i].dispatch->binding_count;
+    if (entries[i].bindings.count != binding_count) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "direct dispatch batch entry %" PRIhsz " has %" PRIhsz
+          " bindings but requires %u",
+          i, entries[i].bindings.count, binding_count);
+    }
+    if (binding_count && entries[i].bindings.bindings == NULL) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "direct dispatch batch entry %" PRIhsz
+                              " has no binding storage",
+                              i);
+    }
+    if (!iree_host_size_checked_add(total_binding_count, binding_count,
+                                    &total_binding_count)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "direct dispatch batch binding count overflow");
+    }
+  }
+
+  loom_runtime_execution_dispatch_request_t* requests = NULL;
+  iree_status_t status = iree_allocator_malloc_array(
+      scratch_allocator, entry_count, sizeof(*requests), (void**)&requests);
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  iree_hal_buffer_ref_t* refs = NULL;
+  if (total_binding_count) {
+    status = iree_allocator_malloc_array(scratch_allocator,
+                                         total_binding_count, sizeof(*refs),
+                                         (void**)&refs);
+  }
+  iree_host_size_t ref_offset = 0;
+  for (iree_host_size_t i = 0;
+       i < entry_count && iree_status_is_ok(status); ++i) {
+    const loom_runtime_dispatch_batch_entry_t* entry = &entries[i];
+    const loom_runtime_dispatch_t* dispatch = entry->dispatch;
+    for (uint16_t binding_index = 0; binding_index < dispatch->binding_count;
+         ++binding_index) {
+      const iree_hal_buffer_binding_t* binding =
+          &entry->bindings.bindings[binding_index];
+      if (binding->buffer == NULL) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "direct dispatch batch entry %" PRIhsz
+                                  " binding %u is null",
+                                  i, binding_index);
+        break;
+      }
+      const uint16_t slot = dispatch->bindings[binding_index];
+      if (slot >= dispatch->binding_count) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "direct dispatch batch entry %" PRIhsz
+                                  " binding %u has invalid slot",
+                                  i, binding_index);
+        break;
+      }
+      refs[ref_offset + slot] = iree_hal_make_buffer_ref(
+          binding->buffer, binding->offset, binding->length);
+    }
+    if (iree_status_is_ok(status)) {
+      requests[i] = (loom_runtime_execution_dispatch_request_t){
+          .executable = dispatch->executable,
+          .function = dispatch->function,
+          .config = dispatch->config,
+          .constants = iree_const_byte_span_empty(),
+          .bindings = {dispatch->binding_count, refs + ref_offset},
+      };
+      ref_offset += dispatch->binding_count;
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_execution_dispatch_batch(execution, entry_count,
+                                                   requests, out_value);
+  }
+  iree_allocator_free(scratch_allocator, refs);
+  iree_allocator_free(scratch_allocator, requests);
+  return status;
+}

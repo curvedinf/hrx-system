@@ -896,27 +896,24 @@ kernel.def @update_between_retained_loads() {
 }
 
 // ----
-low.func.def noinline target<amdgpu.rdna3_5.core> @load_retained_typed_word(%view: reg<amdgpu.sgpr x2>, %position: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %17 = v_mov_b32 0
-  %18 = s_lshl_b32_rhs_inline %position, 2
-  %19 = slice %view[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %20 = slice %view[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %21 = s_mov_b32 0
-  %22, %23 = s_add_co_u32 %19, %18
-  %24, %25 = s_addc_u32 %20, %21, %23
-  %26 = concat(%22, %24) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %value = global_load_b32_saddr %17, %26
+low.func.def noinline target<amdgpu.rdna3_5.core> @load_retained_typed_word_spec0(%view: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %37 = v_mov_b32 0
+  %value = global_load_b32_saddr %37, %view {offset = 4}
+  return %value
+}
+
+low.func.def noinline target<amdgpu.rdna3_5.core> @load_retained_typed_word_spec1(%view: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+  %41 = v_mov_b32 0
+  %value = global_load_b32_saddr %41, %view
   return %value
 }
 
 low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(1, 1, 1) workgroup_count(1, 1, 1) @update_between_retained_loads() asm {
   %view = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %first = s_mov_b32 0
-  %second = s_mov_b32 1
-  %initial = low.func.call readonly @load_retained_typed_word(%view, %second) : (reg<amdgpu.sgpr x2>, reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>)
+  %initial = low.func.call readonly @load_retained_typed_word_spec0(%view) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>)
   %32 = v_mov_b32 0
   global_store_b32_saddr %32, %initial, %view
-  %updated = low.func.call readonly @load_retained_typed_word(%view, %first) : (reg<amdgpu.sgpr x2>, reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>)
+  %updated = low.func.call readonly @load_retained_typed_word_spec1(%view) : (reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>)
   global_store_b32_saddr %32, %updated, %view {offset = 4}
   return
 }

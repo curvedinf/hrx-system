@@ -49,6 +49,13 @@ typedef enum loom_amdgpu_lds_bank_service_request_policy_e {
   LOOM_AMDGPU_LDS_BANK_SERVICE_REQUEST_POLICY_COMBINE_DISJOINT_WRITES = 2,
 } loom_amdgpu_lds_bank_service_request_policy_t;
 
+typedef struct loom_amdgpu_lds_bank_service_geometry_t {
+  // Number of independently serviced LDS banks.
+  uint8_t bank_count;
+  // Byte width of one LDS bank word.
+  uint8_t bank_word_byte_count;
+} loom_amdgpu_lds_bank_service_geometry_t;
+
 // One immutable target packet service model.
 typedef struct loom_amdgpu_lds_bank_service_model_t {
   // Stable semantic key for the target, direction, and packet family.
@@ -103,6 +110,13 @@ const loom_amdgpu_lds_bank_service_model_t*
 loom_amdgpu_lds_bank_service_model_lookup(
     loom_amdgpu_lds_bank_service_model_set_ordinal_t model_set_ordinal,
     loom_amdgpu_descriptor_ref_t descriptor_ref, uint8_t wave_size);
+
+// Returns the common physical bank geometry shared by every model in the
+// selected set. Returns false when the target has no model set or its rows
+// disagree on bank count or bank-word width.
+bool loom_amdgpu_lds_bank_service_model_set_geometry(
+    loom_amdgpu_lds_bank_service_model_set_ordinal_t model_set_ordinal,
+    loom_amdgpu_lds_bank_service_geometry_t* out_geometry);
 
 // Returns the stable report key for |evidence_class|.
 iree_string_view_t loom_amdgpu_lds_bank_service_evidence_class_name(

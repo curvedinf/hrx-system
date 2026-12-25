@@ -110,3 +110,139 @@ func.def @right_volatile_load_prevents_coalescing(%view: view<2xf16>) -> (f16, f
   %b = view.load<volatile> %view[1] : view<2xf16> -> f16
   func.return %a, %b : f16, f16
 }
+
+// ====
+
+func.def @adjacent_i32_loads_to_vector_load(%view: view<8xi32>) -> (i32, i32) {
+  %a = view.load %view[0] : view<8xi32> -> i32
+  %b = view.load %view[1] : view<8xi32> -> i32
+  func.return %a, %b : i32, i32
+}
+
+// ----
+func.def @adjacent_i32_loads_to_vector_load(%view: view<8xi32>) -> (i32, i32) {
+  %5 = vector.load %view[0] : view<8xi32> -> vector<2xi32>
+  %a = vector.extract %5[0] : vector<2xi32> -> i32
+  %b = vector.extract %5[1] : vector<2xi32> -> i32
+  func.return %a, %b : i32, i32
+}
+
+// ====
+
+func.def @adjacent_f32_run_to_full_vector_load(%view: view<8xf32>) -> (f32, f32, f32, f32) {
+  %a = view.load %view[0] : view<8xf32> -> f32
+  %b = view.load %view[1] : view<8xf32> -> f32
+  %c = view.load %view[2] : view<8xf32> -> f32
+  %d = view.load %view[3] : view<8xf32> -> f32
+  func.return %a, %b, %c, %d : f32, f32, f32, f32
+}
+
+// ----
+func.def @adjacent_f32_run_to_full_vector_load(%view: view<8xf32>) -> (f32, f32, f32, f32) {
+  %9 = vector.load %view[0] : view<8xf32> -> vector<4xf32>
+  %a = vector.extract %9[0] : vector<4xf32> -> f32
+  %b = vector.extract %9[1] : vector<4xf32> -> f32
+  %c = vector.extract %9[2] : vector<4xf32> -> f32
+  %d = vector.extract %9[3] : vector<4xf32> -> f32
+  func.return %a, %b, %c, %d : f32, f32, f32, f32
+}
+
+// ====
+
+func.def @adjacent_i64_pair_loads(%view: view<4xi64>) -> (i64, i64) {
+  %a = view.load %view[0] : view<4xi64> -> i64
+  %b = view.load %view[1] : view<4xi64> -> i64
+  func.return %a, %b : i64, i64
+}
+
+// ----
+func.def @adjacent_i64_pair_loads(%view: view<4xi64>) -> (i64, i64) {
+  %5 = vector.load %view[0] : view<4xi64> -> vector<2xi64>
+  %a = vector.extract %5[0] : vector<2xi64> -> i64
+  %b = vector.extract %5[1] : vector<2xi64> -> i64
+  func.return %a, %b : i64, i64
+}
+
+// ====
+
+func.def @adjacent_i8_load_run(%view: view<16xi8>) -> (i8, i8, i8, i8) {
+  %a = view.load %view[0] : view<16xi8> -> i8
+  %b = view.load %view[1] : view<16xi8> -> i8
+  %c = view.load %view[2] : view<16xi8> -> i8
+  %d = view.load %view[3] : view<16xi8> -> i8
+  func.return %a, %b, %c, %d : i8, i8, i8, i8
+}
+
+// ----
+func.def @adjacent_i8_load_run(%view: view<16xi8>) -> (i8, i8, i8, i8) {
+  %9 = vector.load %view[0] : view<16xi8> -> vector<4xi8>
+  %a = vector.extract %9[0] : vector<4xi8> -> i8
+  %b = vector.extract %9[1] : vector<4xi8> -> i8
+  %c = vector.extract %9[2] : vector<4xi8> -> i8
+  %d = vector.extract %9[3] : vector<4xi8> -> i8
+  func.return %a, %b, %c, %d : i8, i8, i8, i8
+}
+
+// ====
+
+func.def @adjacent_f16_stores_to_vector_store(%view: view<8xf16>, %a: f16, %b: f16) {
+  view.store %a, %view[0] : f16, view<8xf16>
+  view.store %b, %view[1] : f16, view<8xf16>
+  func.return
+}
+
+// ----
+func.def @adjacent_f16_stores_to_vector_store(%view: view<8xf16>, %a: f16, %b: f16) {
+  %3 = vector.from_elements %a, %b : vector<2xf16>
+  vector.store %3, %view[0] : vector<2xf16>, view<8xf16>
+  func.return
+}
+
+// ====
+
+func.def @adjacent_f32_store_run_preserves_flags(%view: view<8xf32>, %a: f32, %b: f32, %c: f32, %d: f32) {
+  view.store<root_in_bounds|type_disjoint> %a, %view[0] : f32, view<8xf32>
+  view.store<root_in_bounds|type_disjoint> %b, %view[1] : f32, view<8xf32>
+  view.store<root_in_bounds|type_disjoint> %c, %view[2] : f32, view<8xf32>
+  view.store<root_in_bounds|type_disjoint> %d, %view[3] : f32, view<8xf32>
+  func.return
+}
+
+// ----
+func.def @adjacent_f32_store_run_preserves_flags(%view: view<8xf32>, %a: f32, %b: f32, %c: f32, %d: f32) {
+  %5 = vector.from_elements %a, %b, %c, %d : vector<4xf32>
+  vector.store<root_in_bounds|type_disjoint> %5, %view[0] : vector<4xf32>, view<8xf32>
+  func.return
+}
+
+// ====
+
+func.def @volatile_stores_stay_scalar(%view: view<4xi32>, %a: i32, %b: i32) {
+  view.store<volatile> %a, %view[0] : i32, view<4xi32>
+  view.store<volatile> %b, %view[1] : i32, view<4xi32>
+  func.return
+}
+
+// ====
+
+func.def @non_adjacent_stores_stay_scalar(%view: view<4xi32>, %a: i32, %b: i32) {
+  view.store %a, %view[0] : i32, view<4xi32>
+  view.store %b, %view[2] : i32, view<4xi32>
+  func.return
+}
+
+// ====
+
+func.def @different_store_cache_policies_stay_scalar(%view: view<4xf16>, %a: f16, %b: f16) {
+  view.store %a, %view[0] {cache_scope = device, cache_temporal = regular} : f16, view<4xf16>
+  view.store %b, %view[1] {cache_scope = system, cache_temporal = regular} : f16, view<4xf16>
+  func.return
+}
+
+// ====
+
+func.def @different_store_views_stay_scalar(%left: view<2xi32>, %right: view<2xi32>, %a: i32, %b: i32) {
+  view.store %a, %left[0] : i32, view<2xi32>
+  view.store %b, %right[1] : i32, view<2xi32>
+  func.return
+}

@@ -1348,6 +1348,18 @@ iree_status_t loom_amdgpu_materialize_low_vgpr_b32(
   if (is_vgpr && loom_low_register_type_unit_count(low_type) == 1) {
     return iree_ok_status();
   }
+  const uint16_t linear_class = loom_low_register_type_class_id(low_type);
+  if (loom_amdgpu_reg_class_id_is_agpr(linear_class) &&
+      loom_low_register_type_unit_count(low_type) == 1) {
+    loom_type_t vgpr_type = loom_type_none();
+    IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &vgpr_type));
+    loom_op_t* copy_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_copy_build(
+        loom_low_lower_context_builder(context), low_value, false, vgpr_type,
+        source_op->location, &copy_op));
+    *out_low_value = loom_low_copy_result(copy_op);
+    return iree_ok_status();
+  }
   const bool is_sgpr = loom_amdgpu_low_type_is_register_class(
       context, low_type, LOOM_AMDGPU_REG_CLASS_ID_SGPR);
   if (!is_sgpr || loom_low_register_type_unit_count(low_type) != 1) {
@@ -1380,6 +1392,18 @@ iree_status_t loom_amdgpu_materialize_low_vgpr_b32_registers(
     return iree_ok_status();
   }
 
+  const uint16_t linear_class = loom_low_register_type_class_id(low_type);
+  if (loom_amdgpu_reg_class_id_is_agpr(linear_class) && unit_count != 0) {
+    loom_type_t vgpr_range_type = loom_low_register_type(
+        loom_low_lower_context_descriptor_set(context)->stable_id,
+        LOOM_AMDGPU_REG_CLASS_ID_VGPR, unit_count);
+    loom_op_t* copy_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_copy_build(
+        loom_low_lower_context_builder(context), low_value, false,
+        vgpr_range_type, source_op->location, &copy_op));
+    *out_low_value = loom_low_copy_result(copy_op);
+    return iree_ok_status();
+  }
   const bool is_sgpr = loom_amdgpu_low_type_is_register_class(
       context, low_type, LOOM_AMDGPU_REG_CLASS_ID_SGPR);
   if (!is_sgpr || unit_count == 0) {

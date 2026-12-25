@@ -25,10 +25,8 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %input_view = resource<hal_binding> {extent = 128, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 128, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %18 = v_lshlrev_b32_src0_inline %lane, 1
-  %a = global_load_b32_saddr %18, %input_view
-  %b = v_lshrrev_b32_src0_inline %a, 16
-  global_store_short_saddr %18, %a, %output_view
-  global_store_short_saddr %18, %b, %output_view {offset = 2}
+  %19 = v_lshlrev_b32_src0_inline %lane, 1
+  %20 = global_load_b32_saddr %19, %input_view
+  global_store_b32_saddr %19, %20, %output_view
   return
 }

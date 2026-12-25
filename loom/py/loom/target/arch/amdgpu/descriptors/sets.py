@@ -862,8 +862,8 @@ def _cdna_core_overlays(
             include_u16_d16_loads=False,
         ),
         *_ds_crosslane_overlays(),
-        _v_dot2_f32_f16_overlay(),
-        *((_v_dot2_f32_bf16_overlay(),) if (isa_generation >= 4) else ()),
+        *_v_dot2_f32_f16_overlays(),
+        *(_v_dot2_f32_bf16_overlays() if (isa_generation >= 4) else ()),
         *_v_integer_dot_overlays(signedness_modifiers=False),
         *(_gfx950_ds_transpose_read_overlays() if (isa_generation >= 4) else ()),
         *matrix_overlays,
@@ -1515,8 +1515,8 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
             include_u16_d16_loads=True,
         ),
         *_ds_crosslane_overlays(),
-        _v_dot2_f32_f16_overlay(),
-        _v_dot2_f32_bf16_overlay(),
+        *_v_dot2_f32_f16_overlays(),
+        *_v_dot2_f32_bf16_overlays(),
         *_v_integer_dot_overlays(signedness_modifiers=True),
         *_with_zero_accumulator_form(_v_wmma_f32_16x16x16_f16_overlay(input_units=8)),
         *_with_zero_accumulator_form(
@@ -2337,8 +2337,8 @@ def _rdna4_core_overlays(
             fixed_encoding_fields=(),
             include_fetch_invalid=True,
         ),
-        _v_dot2_f32_f16_overlay(op_sel_hi_field="OPSEL_HI"),
-        _v_dot2_f32_bf16_overlay(op_sel_hi_field="OPSEL_HI"),
+        *_v_dot2_f32_f16_overlays(op_sel_hi_field="OPSEL_HI"),
+        *_v_dot2_f32_bf16_overlays(op_sel_hi_field="OPSEL_HI"),
         *_v_integer_dot_overlays(signedness_modifiers=True, op_sel_hi_field="OPSEL_HI"),
         _v_dot4_f32_packed8_overlay(
             lhs_type="fp8", rhs_type="bf8", op_sel_hi_field="OPSEL_HI"

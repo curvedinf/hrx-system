@@ -17,6 +17,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/target/arch/amdgpu/facts.h"
 #include "loom/target/arch/amdgpu/lower/source_representation.h"
 #include "loom/target/arch/amdgpu/lower/source_value_analysis.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
@@ -558,6 +559,45 @@ iree_status_t loom_amdgpu_map_value(void* user_data,
                                     loom_type_t source_type,
                                     loom_type_t* out_low_type) {
   (void)user_data;
+  (void)source_op;
+  // CDNA1 MFMA results live in the fixed AGPR accumulator bank. Retain that
+  // native carrier so chained and loop-carried accumulators avoid a VGPR
+  // read/write bridge on every contraction.
+  const loom_func_like_t source_function =
+      loom_low_lower_context_source_function(context);
+  const bool at_callable_boundary =
+      source_op == NULL || source_op == source_function.op ||
+      loom_low_lower_source_op_is_callable_exit(context, source_op);
+  if (!at_callable_boundary && loom_type_is_vector(source_type)) {
+    const loom_amdgpu_target_facts_t* target_facts =
+        loom_amdgpu_target_facts_cast(
+            loom_low_lower_context_target_facts(context));
+    const loom_amdgpu_target_properties_t* properties =
+        target_facts != NULL ? &target_facts->properties : NULL;
+    const loom_module_t* module = loom_low_lower_context_module(context);
+    const loom_value_t* value =
+        source_value_id < module->values.count
+            ? loom_module_value(module, source_value_id)
+            : NULL;
+    const loom_op_t* definition =
+        value != NULL && !loom_value_is_block_arg(value)
+            ? loom_value_def_op(value)
+            : NULL;
+    loom_amdgpu_vector_storage_t vector_storage = {0};
+    const uint8_t agpr_class_id = loom_amdgpu_agpr_reg_class_id(
+        loom_low_lower_context_descriptor_set(context));
+    if (properties != NULL && properties->processor != NULL &&
+        properties->processor->features.matrix ==
+            LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908 &&
+        agpr_class_id != UINT8_MAX && definition != NULL &&
+        loom_vector_mma_isa(definition) &&
+        source_value_id == loom_vector_mma_result(definition) &&
+        loom_amdgpu_type_vector_register_storage(source_type,
+                                                 &vector_storage)) {
+      return loom_low_lower_make_register_type(
+          context, agpr_class_id, vector_storage.register_count, out_low_type);
+    }
+  }
   const loom_view_region_table_t* view_regions = NULL;
   loom_amdgpu_source_value_analysis_t* analysis = NULL;
   if (loom_amdgpu_source_value_register_shape_needs_analysis(
@@ -622,11 +662,22 @@ loom_type_t loom_amdgpu_join_result_type(loom_type_t source_type,
     return loom_low_register_type(descriptor_set, LOOM_AMDGPU_REG_CLASS_ID_SGPR,
                                   unit_count);
   }
+  const bool left_agpr = loom_amdgpu_reg_class_id_is_agpr(left_class);
+  const bool right_agpr = loom_amdgpu_reg_class_id_is_agpr(right_class);
   if ((left_class != LOOM_AMDGPU_REG_CLASS_ID_SGPR &&
-       left_class != LOOM_AMDGPU_REG_CLASS_ID_VGPR) ||
+       left_class != LOOM_AMDGPU_REG_CLASS_ID_VGPR && !left_agpr) ||
       (right_class != LOOM_AMDGPU_REG_CLASS_ID_SGPR &&
-       right_class != LOOM_AMDGPU_REG_CLASS_ID_VGPR)) {
+       right_class != LOOM_AMDGPU_REG_CLASS_ID_VGPR && !right_agpr)) {
     return loom_type_none();
+  }
+  if (left_agpr || right_agpr) {
+    if (!loom_type_is_vector(source_type) ||
+        left_count != right_count ||
+        (left_agpr && right_agpr && left_class != right_class)) {
+      return loom_type_none();
+    }
+    const uint16_t agpr_class = left_agpr ? left_class : right_class;
+    return loom_low_register_type(descriptor_set, agpr_class, unit_count);
   }
   if (loom_amdgpu_type_is_address_scalar(source_type)) {
     if (unit_count > 2) {

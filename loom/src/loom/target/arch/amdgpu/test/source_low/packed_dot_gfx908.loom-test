@@ -12,3 +12,92 @@ low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna1_dot4i_modes(%lhs: 
   %u8u8 = v_dot4_u32_u8 %lhs, %rhs, %acc
   return %s8s8, %u8u8
 }
+
+// ====
+
+func.def @cdna1_dot4i_unit_and_mixed(%bytes: vector<4xi8>, %rhs: vector<4xi8>, %acc: vector<1xi32>) -> (vector<1xi32>, vector<1xi32>, vector<1xi32>) {
+  %unit = vector.splati 1 : vector<4xi8>
+  %sad = vector.dot4i<u8u8> %bytes, %unit, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %u8s8 = vector.dot4i<u8s8> %bytes, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %s8u8 = vector.dot4i<s8u8> %bytes, %rhs, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  func.return %sad, %u8s8, %s8u8 : vector<1xi32>, vector<1xi32>, vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna1_dot4i_unit_and_mixed(%bytes: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %sad = v_sad_u8_src1_inline %bytes, %acc, 0
+  %17 = copy %bytes : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %18 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %19 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %20 = v_mov_b32 2155905152
+  %21 = v_xor_b32 %17, %20
+  %22 = v_dot4_i32_i8_src2_inline %18, %20, 0
+  %23 = v_dot4_i32_i8 %18, %21, %19
+  %u8s8 = v_sub_u32 %23, %22
+  %25 = copy %bytes : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %26 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %27 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %29 = v_xor_b32 %26, %20
+  %30 = v_dot4_i32_i8_src2_inline %25, %20, 0
+  %31 = v_dot4_i32_i8 %25, %29, %27
+  %s8u8 = v_sub_u32 %31, %30
+  return %sad, %u8s8, %s8u8
+}
+
+// ====
+
+func.def @cdna1_dot8i4_modes(%lhs: vector<1xi32>, %rhs: vector<1xi32>, %acc: vector<1xi32>) -> (vector<1xi32>, vector<1xi32>, vector<1xi32>, vector<1xi32>) {
+  %s4s4 = vector.dot8i4<s4s4> %lhs, %rhs, %acc : vector<1xi32>
+  %u4u4 = vector.dot8i4<u4u4> %lhs, %rhs, %acc : vector<1xi32>
+  %u4s4 = vector.dot8i4<u4s4> %lhs, %rhs, %acc : vector<1xi32>
+  %s4u4 = vector.dot8i4<s4u4> %lhs, %rhs, %acc : vector<1xi32>
+  func.return %s4s4, %u4u4, %u4s4, %s4u4 : vector<1xi32>, vector<1xi32>, vector<1xi32>, vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna1_dot8i4_modes(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %s4s4 = v_dot8_i32_i4 %lhs, %rhs, %acc
+  %u4u4 = v_dot8_u32_u4 %lhs, %rhs, %acc
+  %20 = copy %lhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %21 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %22 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %23 = v_mov_b32 2290649224
+  %24 = v_xor_b32 %20, %23
+  %25 = v_dot8_i32_i4_src2_inline %21, %23, 0
+  %26 = v_dot8_i32_i4 %21, %24, %22
+  %u4s4 = v_sub_u32 %26, %25
+  %28 = copy %lhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %29 = copy %rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %30 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %32 = v_xor_b32 %29, %23
+  %33 = v_dot8_i32_i4_src2_inline %28, %23, 0
+  %34 = v_dot8_i32_i4 %28, %32, %30
+  %s4u4 = v_sub_u32 %34, %33
+  return %s4s4, %u4u4, %u4s4, %s4u4
+}
+
+// ====
+
+func.def @cdna1_dot2f_modes(%f16_lhs: vector<2xf16>, %f16_rhs: vector<2xf16>, %f16_acc: vector<1xf32>, %bf16_lhs: vector<2xbf16>, %bf16_rhs: vector<2xbf16>) -> (vector<1xf32>, vector<1xf32>, vector<1xf32>) {
+  %zero = vector.splatf 0.0 : vector<1xf32>
+  %f16_zero = vector.dot2f %f16_lhs, %f16_rhs, %zero : vector<2xf16>, vector<2xf16>, vector<1xf32>
+  %f16_acc_dot = vector.dot2f %f16_lhs, %f16_rhs, %f16_acc : vector<2xf16>, vector<2xf16>, vector<1xf32>
+  %bf16_fallback = vector.dot2f %bf16_lhs, %bf16_rhs, %f16_acc : vector<2xbf16>, vector<2xbf16>, vector<1xf32>
+  func.return %f16_zero, %f16_acc_dot, %bf16_fallback : vector<1xf32>, vector<1xf32>, vector<1xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna1_dot2f_modes(%f16_lhs: reg<amdgpu.vgpr>, %f16_rhs: reg<amdgpu.vgpr>, %f16_acc: reg<amdgpu.vgpr>, %bf16_lhs: reg<amdgpu.vgpr>, %bf16_rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %f16_zero = v_dot2_f32_f16_src2_inline %f16_lhs, %f16_rhs, "f32_0_0"
+  %f16_acc_dot = v_dot2_f32_f16 %f16_lhs, %f16_rhs, %f16_acc : reg<amdgpu.vgpr>
+  %22 = copy %bf16_lhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %23 = copy %bf16_rhs : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %24 = copy %f16_acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %25 = v_lshlrev_b32_lit %22, 16
+  %26 = v_lshlrev_b32_lit %23, 16
+  %27 = v_and_b32_lit %22, 4294901760
+  %28 = v_and_b32_lit %23, 4294901760
+  %29 = v_fma_f32 %25, %26, %24
+  %bf16_fallback = v_fma_f32 %27, %28, %29
+  return %f16_zero, %f16_acc_dot, %bf16_fallback
+}

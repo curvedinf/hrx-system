@@ -22,6 +22,13 @@ extern "C" {
 
 const loom_pass_info_t* loom_scf_pipeline_pass_info(void);
 
+// Creates pass state from options. `auto-depth=N` (N >= 2) enables conservative
+// inference of read-ahead schedules on leaf counted loops that contain a
+// global-like read and no explicit pipeline or unroll policy. Explicit policies
+// remain authoritative and retain their diagnostics.
+iree_status_t loom_scf_pipeline_create(loom_pass_t* pass,
+                                       iree_string_view_t options);
+
 iree_status_t loom_scf_pipeline_run(loom_pass_t* pass, loom_module_t* module,
                                     loom_func_like_t function);
 

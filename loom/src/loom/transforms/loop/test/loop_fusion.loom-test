@@ -335,3 +335,233 @@ func.def @fuses_refined_domains(%n: index, %a: i32, %b: i32) -> (i32, i32) {
   }
   func.return %sum_a, %sum_b : i32, i32
 }
+
+// ====
+
+// A pure producer loop feeds a lane-local epilogue that reads and writes
+// memory. Moving the producer body into the epilogue loop preserves the
+// producer's domain and removes the intermediate loop.
+func.def @fuses_pure_producer_with_epilogue_store(%n: index, %bias: buffer, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %bias_view = buffer.view %bias[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %produced = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %index = index.cast %i : index to i32
+    %lane = scalar.sitofp %index : i32 to f32
+    %next = vector.insert %lane into %acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %lane = vector.extract %produced[%j] : vector<[%n]xf32> -> f32
+    %bias_value = view.load %bias_view[%j] : view<[%n]xf32, %layout> -> f32
+    %sum = scalar.addf %lane, %bias_value : f32
+    view.store %sum, %output_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ----
+func.def @fuses_pure_producer_with_epilogue_store(%n: index, %bias: buffer, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %bias_view = buffer.view %bias[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  scf.for %20 = [%loop_begin to %n step %loop_step] {
+    %index = index.cast %20 : index to i32
+    %lane = scalar.sitofp %index : i32 to f32
+    %18 = view.load %bias_view[%20] : view<[%n]xf32, %layout> -> f32
+    %19 = scalar.addf %lane, %18 : f32
+    view.store %19, %output_view[%20] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ====
+
+// Read-only loops commute regardless of aliasing because neither observes
+// writes. Lane-local producer values remain available after fusion.
+func.def @fuses_read_only_producer_and_consumer(%n: index, %input: buffer, %bias: buffer, %offset: offset, %seed: vector<[%n]xf32>, %old: vector<[%n]xf32>) -> (vector<[%n]xf32>, vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %input_view = buffer.view %input[%offset] : buffer -> view<[%n]xf32, %layout>
+  %bias_view = buffer.view %bias[%offset] : buffer -> view<[%n]xf32, %layout>
+  %loaded = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %value = view.load %input_view[%i] : view<[%n]xf32, %layout> -> f32
+    %next = vector.insert %value into %acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  %summed = scf.for %j = [%loop_begin to %n step %loop_step](%acc = %old : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %lane = vector.extract %loaded[%j] : vector<[%n]xf32> -> f32
+    %bias_value = view.load %bias_view[%j] : view<[%n]xf32, %layout> -> f32
+    %sum = scalar.addf %lane, %bias_value : f32
+    %next = vector.insert %sum into %acc[%j] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  func.return %loaded, %summed : vector<[%n]xf32>, vector<[%n]xf32>
+}
+
+// ----
+func.def @fuses_read_only_producer_and_consumer(%n: index, %input: buffer, %bias: buffer, %offset: offset, %seed: vector<[%n]xf32>, %old: vector<[%n]xf32>) -> (vector<[%n]xf32>, vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %input_view = buffer.view %input[%offset] : buffer -> view<[%n]xf32, %layout>
+  %bias_view = buffer.view %bias[%offset] : buffer -> view<[%n]xf32, %layout>
+  %loaded, %summed = scf.for %27 = [%loop_begin to %n step %loop_step](%28 = %seed : vector<[%n]xf32>, %29 = %old : vector<[%n]xf32>) -> (vector<[%n]xf32>, vector<[%n]xf32>) {
+    %value = view.load %input_view[%27] : view<[%n]xf32, %layout> -> f32
+    %next = vector.insert %value into %28[%27] : f32, vector<[%n]xf32>
+    %21 = vector.extract %next[%27] : vector<[%n]xf32> -> f32
+    %22 = view.load %bias_view[%27] : view<[%n]xf32, %layout> -> f32
+    %23 = scalar.addf %21, %22 : f32
+    %24 = vector.insert %23 into %29[%27] : f32, vector<[%n]xf32>
+    scf.yield %next, %24 : vector<[%n]xf32>, vector<[%n]xf32>
+  }
+  func.return %loaded, %summed : vector<[%n]xf32>, vector<[%n]xf32>
+}
+
+// ====
+
+// Noalias inputs and outputs prove that epilogue stores cannot affect later
+// producer reads, allowing a read producer and writing epilogue to fuse.
+func.def @fuses_disjoint_producer_read_with_epilogue_store(%n: index, %input_buffer: buffer, %output_buffer: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %input_view = buffer.view %input[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %produced = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %value = view.load %input_view[%i] : view<[%n]xf32, %layout> -> f32
+    %next = vector.insert %value into %acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %lane = vector.extract %produced[%j] : vector<[%n]xf32> -> f32
+    view.store %lane, %output_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ----
+func.def @fuses_disjoint_producer_read_with_epilogue_store(%n: index, %input_buffer: buffer, %output_buffer: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %input, %output = buffer.assume.noalias %input_buffer, %output_buffer : buffer, buffer
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %input_view = buffer.view %input[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  scf.for %19 = [%loop_begin to %n step %loop_step] {
+    %value = view.load %input_view[%19] : view<[%n]xf32, %layout> -> f32
+    view.store %value, %output_view[%19] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ====
+
+// Without a disjointness proof the epilogue store may affect a later producer
+// read, so the loops remain separate.
+func.def @rejects_aliasing_epilogue_store(%n: index, %input: buffer, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %input_view = buffer.view %input[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %produced = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %value = view.load %input_view[%i] : view<[%n]xf32, %layout> -> f32
+    %next = vector.insert %value into %acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %lane = vector.extract %produced[%j] : vector<[%n]xf32> -> f32
+    view.store %lane, %output_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ====
+
+// Volatile observations keep their program ordering and are never moved across
+// loop boundaries by fusion.
+func.def @rejects_volatile_epilogue_load(%n: index, %bias: buffer, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %bias_view = buffer.view %bias[%offset] : buffer -> view<[%n]xf32, %layout>
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %produced = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %index = index.cast %i : index to i32
+    %lane = scalar.sitofp %index : i32 to f32
+    %next = vector.insert %lane into %acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next : vector<[%n]xf32>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %lane = vector.extract %produced[%j] : vector<[%n]xf32> -> f32
+    %bias_value = view.load<volatile> %bias_view[%j] : view<[%n]xf32, %layout> -> f32
+    %sum = scalar.addf %lane, %bias_value : f32
+    view.store %sum, %output_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ====
+
+// Writing producers are not reordered across a memory-accessing consumer.
+func.def @rejects_writing_producer_with_memory_consumer(%n: index, %first: buffer, %second: buffer, %offset: offset, %value: f32) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %first_view = buffer.view %first[%offset] : buffer -> view<[%n]xf32, %layout>
+  %second_view = buffer.view %second[%offset] : buffer -> view<[%n]xf32, %layout>
+  scf.for %i = [%loop_begin to %n step %loop_step] {
+    view.store %value, %first_view[%i] : f32, view<[%n]xf32, %layout>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %loaded = view.load %second_view[%j] : view<[%n]xf32, %layout> -> f32
+    view.store %loaded, %first_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return
+}
+
+// ====
+
+// Only the lane-consumed producer column is removed; a sibling vector result
+// returned to the caller remains as fused loop state.
+func.def @fuses_elided_column_with_retained_vector(%n: index, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>, %extra_seed: vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %produced, %extra = scf.for %i = [%loop_begin to %n step %loop_step](%acc = %seed : vector<[%n]xf32>, %extra_acc = %extra_seed : vector<[%n]xf32>) -> (vector<[%n]xf32>, vector<[%n]xf32>) {
+    %index = index.cast %i : index to i32
+    %lane = scalar.sitofp %index : i32 to f32
+    %next = vector.insert %lane into %acc[%i] : f32, vector<[%n]xf32>
+    %extra_next = vector.insert %lane into %extra_acc[%i] : f32, vector<[%n]xf32>
+    scf.yield %next, %extra_next : vector<[%n]xf32>, vector<[%n]xf32>
+  }
+  scf.for %j = [%loop_begin to %n step %loop_step] {
+    %lane = vector.extract %produced[%j] : vector<[%n]xf32> -> f32
+    view.store %lane, %output_view[%j] : f32, view<[%n]xf32, %layout>
+  }
+  func.return %extra : vector<[%n]xf32>
+}
+
+// ----
+func.def @fuses_elided_column_with_retained_vector(%n: index, %output: buffer, %offset: offset, %seed: vector<[%n]xf32>, %extra_seed: vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %loop_begin = index.constant 0 : index
+  %loop_step = index.constant 1 : index
+  %output_view = buffer.view %output[%offset] : buffer -> view<[%n]xf32, %layout>
+  %extra = scf.for %22 = [%loop_begin to %n step %loop_step](%23 = %extra_seed : vector<[%n]xf32>) -> (vector<[%n]xf32>) {
+    %index = index.cast %22 : index to i32
+    %lane = scalar.sitofp %index : i32 to f32
+    %extra_next = vector.insert %lane into %23[%22] : f32, vector<[%n]xf32>
+    view.store %lane, %output_view[%22] : f32, view<[%n]xf32, %layout>
+    scf.yield %extra_next : vector<[%n]xf32>
+  }
+  func.return %extra : vector<[%n]xf32>
+}

@@ -77,6 +77,18 @@ bool loom_amdgpu_memory_access_include_alloca_root_byte_offset(
         LOOM_AMDGPU_MEMORY_ACCESS_REJECTION_STATIC_OFFSET_RANGE;
     return false;
   }
+  uint64_t root_byte_alignment = 0;
+  if (loom_amdgpu_source_alloca_layout_lookup_alignment(
+          alloca_layout, source->memory_space, source->byte_origin_value_id,
+          &root_byte_alignment) &&
+      root_byte_alignment > source->root_minimum_alignment &&
+      root_byte_alignment <= UINT32_MAX) {
+    // Packed workgroup placement may tighten the source-declared root
+    // alignment. Retain that physical guarantee so bank-service residue and
+    // alignment proofs consult the emitted layout rather than the weaker
+    // authored attribute.
+    source->root_minimum_alignment = (uint32_t)root_byte_alignment;
+  }
   return true;
 }
 

@@ -416,4 +416,39 @@ TEST_F(DeviceGroupTest, SeparateBudgetsAndWholeGroupLifetime) {
   EXPECT_EQ(detached.cached_bytes, 2 * kSlabBytes);
 }
 
+TEST_F(DeviceGroupTest, SharedArenaReusesDeviceGroupRequest) {
+  const loom_runtime_device_options_t device_options = {
+      .driver = driver_,
+      .uri = loom_runtime_test_device()->device_uri,
+  };
+  IREE_ASSERT_OK(loom_runtime_device_group_allocate(
+      host_, 1, &device_options, iree_allocator_system(), &group_));
+  loom_runtime_shared_arena_t* arena = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_group_ensure_shared_arena(
+      group_, UINT64_C(1), 4096, &arena));
+  ASSERT_NE(arena, nullptr);
+  EXPECT_GE(loom_runtime_shared_arena_byte_length(arena), 4096u);
+  EXPECT_NE(loom_runtime_shared_arena_device_address(arena), 0u);
+  loom_runtime_shared_arena_t* reused = nullptr;
+  IREE_ASSERT_OK(loom_runtime_device_group_ensure_shared_arena(
+      group_, UINT64_C(1), 2048, &reused));
+  EXPECT_EQ(reused, arena);
+  EXPECT_EQ(loom_runtime_shared_arena_device_address(reused),
+            loom_runtime_shared_arena_device_address(arena));
+  loom_runtime_shared_arena_t* rejected = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_ALREADY_EXISTS,
+      loom_runtime_device_group_ensure_shared_arena(group_, UINT64_C(1), 8192,
+                                                    &rejected));
+  EXPECT_EQ(rejected, nullptr);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_device_group_ensure_shared_arena(group_, 0, 4096,
+                                                    &rejected));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_device_group_ensure_shared_arena(group_, UINT64_C(1) << 1,
+                                                    4096, &rejected));
+}
+
 }  // namespace

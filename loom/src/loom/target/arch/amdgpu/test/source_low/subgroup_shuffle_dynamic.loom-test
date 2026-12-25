@@ -283,9 +283,9 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %valid = s_and_b64 %68, %81
   %selected = v_cndmask_b32_src0_inline %shuffle, %valid {false_value = 0}
   %valid_bits = v_cndmask_b32_src0_lit_src1_inline %valid {imm32 = 0, true_value = 1}
-  %87 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %87, %selected, %output_view
-  global_store_b32_saddr %87, %valid_bits, %output_view {offset = 4}
+  %87 = concat(%selected, %valid_bits) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %88 = v_lshlrev_b32_src0_inline %item, 3
+  global_store_b64_saddr %88, %87, %output_view
   return
 }
 
@@ -393,9 +393,9 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %valid = s_and_b64 %137, %147
   %selected = v_cndmask_b32_src0_inline %shuffle, %valid {false_value = 0}
   %valid_bits = v_cndmask_b32_src0_lit_src1_inline %valid {imm32 = 0, true_value = 1}
-  %153 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %153, %selected, %output_view
-  global_store_b32_saddr %153, %valid_bits, %output_view {offset = 4}
+  %153 = concat(%selected, %valid_bits) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %154 = v_lshlrev_b32_src0_inline %item, 3
+  global_store_b64_saddr %154, %153, %output_view
   return
 }
 
@@ -451,9 +451,9 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %valid = s_and_b64 %61, %71
   %selected = v_cndmask_b32_src0_inline %shuffle, %valid {false_value = 0}
   %valid_bits = v_cndmask_b32_src0_lit_src1_inline %valid {imm32 = 0, true_value = 1}
-  %78 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %78, %selected, %output_view
-  global_store_b32_saddr %78, %valid_bits, %output_view {offset = 4}
+  %78 = concat(%selected, %valid_bits) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %79 = v_lshlrev_b32_src0_inline %item, 3
+  global_store_b64_saddr %79, %78, %output_view
   return
 }
 
@@ -486,14 +486,14 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %item = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %output_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %value = s_mov_b32 1
-  %48 = v_and_b32_src0_inline %item, 31
-  %49 = v_mov_b32_copy %value
-  %50 = v_lshlrev_b32_src0_inline %48, 2
-  %shuffle = ds_bpermute_b32 %50, %49
-  %53 = v_mov_b32 0
+  %47 = v_and_b32_src0_inline %item, 31
+  %48 = v_mov_b32_copy %value
+  %49 = v_lshlrev_b32_src0_inline %47, 2
+  %shuffle = ds_bpermute_b32 %49, %48
+  %51 = v_mov_b32 0
+  %53 = concat(%51, %51) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   %54 = v_lshlrev_b32_src0_inline %item, 3
-  global_store_b32_saddr %54, %53, %output_view
-  global_store_b32_saddr %54, %53, %output_view {offset = 4}
+  global_store_b64_saddr %54, %53, %output_view
   return
 }
 
@@ -527,85 +527,86 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %value = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %input_view = resource<hal_binding> {extent = 8, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %53 = s_mov_b32 0
-  %offset = s_load_dword %input_view, %53
-  %width = s_load_dword %input_view, %53 {offset = 4}
-  %58 = s_mov_b32 1
-  %59 = s_mov_b32 64
-  %60 = s_cmp_lg_i32 %width, %53
-  %61 = s_cmp_le_u32 %width, %59
-  %64 = s_cselect_b32 %58, %53, %60
-  %65 = s_cselect_b32 %58, %53, %61
-  %66 = s_and_b32 %64, %65
-  %67 = s_cmp_lg_i32 %66, %53
-  %68 = s_cselect_b32 %width, %58, %67
-  %69 = s_cmp_lt_u32 %offset, %68
-  %72 = s_cselect_b32 %58, %53, %67
-  %73 = s_cselect_b32 %58, %53, %69
-  %74 = s_and_b32 %72, %73
-  %75 = s_cmp_lg_i32 %74, %53
-  %76 = s_cselect_b32 %offset, %53, %75
-  %77 = v_mov_b32_copy %68
-  %78 = v_mov_b32 0
-  %79 = v_mov_b32 1
-  %80 = v_cvt_f32_u32 %77
-  %81 = v_rcp_f32 %80
-  %82 = v_mul_f32_lit %81, 1333788670
-  %83 = v_cvt_u32_f32 %82
-  %84 = v_mul_lo_u32 %77, %83
-  %85 = v_sub_u32 %78, %84
-  %86 = v_mul_hi_u32 %83, %85
-  %87 = v_add_u32 %83, %86
-  %88 = v_mul_hi_u32 %value, %87
-  %89 = v_mul_lo_u32 %88, %77
-  %90 = v_sub_u32 %value, %89
-  %91 = v_add_u32 %88, %79
-  %92, %93 = v_sub_co_u32 %90, %77
-  %94 = v_cndmask_b32 %91, %88, %93
-  %95 = v_cndmask_b32 %92, %90, %93
-  %96 = v_add_u32 %94, %79
-  %97, %98 = v_sub_co_u32 %95, %77
-  %99 = v_cndmask_b32 %96, %94, %98
-  %101 = v_mov_b32_copy %76
-  %102 = v_sub_u32 %value, %101
-  %114 = v_mul_hi_u32 %102, %87
-  %115 = v_mul_lo_u32 %114, %77
-  %116 = v_sub_u32 %102, %115
-  %117 = v_add_u32 %114, %79
-  %118, %119 = v_sub_co_u32 %116, %77
-  %120 = v_cndmask_b32 %117, %114, %119
-  %121 = v_cndmask_b32 %118, %116, %119
-  %122 = v_add_u32 %120, %79
-  %123, %124 = v_sub_co_u32 %121, %77
-  %125 = v_cndmask_b32 %122, %120, %124
-  %127 = v_cmp_eq_i32 %125, %99
-  %128 = v_cmp_lt_u32_src1_inline %102 {rhs = 64}
-  %130 = slice %127[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %131 = s_cselect_b32 %130, %53, %75
-  %132 = slice %127[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %133 = s_cselect_b32 %132, %53, %75
-  %134 = concat(%131, %133) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %135 = s_and_b64 %134, %128
-  %136 = v_cndmask_b32 %value, %102, %135
-  %137 = v_and_b32_src0_inline %136, 63
-  %138 = s_mov_b64_exec_read
-  %139 = slice %138[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %140 = v_mov_b32_copy %139
-  %141 = slice %138[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %142 = v_mov_b32_copy %141
-  %143 = concat(%140, %142) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %144 = v_lshrrev_b64 %137, %143
-  %145 = slice %144[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %146 = v_and_b32_src0_inline %145, 1
-  %148 = v_cmp_ne_i32 %146, %78
-  %149 = v_lshlrev_b32_src0_inline %137, 2
-  %shuffled = ds_bpermute_b32 %149, %value
-  %valid = s_and_b64 %135, %148
+  %56 = s_mov_b32 0
+  %57 = s_load_dwordx2 %input_view, %56
+  %offset = slice %57[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %width = slice %57[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %61 = s_mov_b32 1
+  %62 = s_mov_b32 64
+  %63 = s_cmp_lg_i32 %width, %56
+  %64 = s_cmp_le_u32 %width, %62
+  %67 = s_cselect_b32 %61, %56, %63
+  %68 = s_cselect_b32 %61, %56, %64
+  %69 = s_and_b32 %67, %68
+  %70 = s_cmp_lg_i32 %69, %56
+  %71 = s_cselect_b32 %width, %61, %70
+  %72 = s_cmp_lt_u32 %offset, %71
+  %75 = s_cselect_b32 %61, %56, %70
+  %76 = s_cselect_b32 %61, %56, %72
+  %77 = s_and_b32 %75, %76
+  %78 = s_cmp_lg_i32 %77, %56
+  %79 = s_cselect_b32 %offset, %56, %78
+  %80 = v_mov_b32_copy %71
+  %81 = v_mov_b32 0
+  %82 = v_mov_b32 1
+  %83 = v_cvt_f32_u32 %80
+  %84 = v_rcp_f32 %83
+  %85 = v_mul_f32_lit %84, 1333788670
+  %86 = v_cvt_u32_f32 %85
+  %87 = v_mul_lo_u32 %80, %86
+  %88 = v_sub_u32 %81, %87
+  %89 = v_mul_hi_u32 %86, %88
+  %90 = v_add_u32 %86, %89
+  %91 = v_mul_hi_u32 %value, %90
+  %92 = v_mul_lo_u32 %91, %80
+  %93 = v_sub_u32 %value, %92
+  %94 = v_add_u32 %91, %82
+  %95, %96 = v_sub_co_u32 %93, %80
+  %97 = v_cndmask_b32 %94, %91, %96
+  %98 = v_cndmask_b32 %95, %93, %96
+  %99 = v_add_u32 %97, %82
+  %100, %101 = v_sub_co_u32 %98, %80
+  %102 = v_cndmask_b32 %99, %97, %101
+  %104 = v_mov_b32_copy %79
+  %105 = v_sub_u32 %value, %104
+  %117 = v_mul_hi_u32 %105, %90
+  %118 = v_mul_lo_u32 %117, %80
+  %119 = v_sub_u32 %105, %118
+  %120 = v_add_u32 %117, %82
+  %121, %122 = v_sub_co_u32 %119, %80
+  %123 = v_cndmask_b32 %120, %117, %122
+  %124 = v_cndmask_b32 %121, %119, %122
+  %125 = v_add_u32 %123, %82
+  %126, %127 = v_sub_co_u32 %124, %80
+  %128 = v_cndmask_b32 %125, %123, %127
+  %130 = v_cmp_eq_i32 %128, %102
+  %131 = v_cmp_lt_u32_src1_inline %105 {rhs = 64}
+  %133 = slice %130[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %134 = s_cselect_b32 %133, %56, %78
+  %135 = slice %130[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %136 = s_cselect_b32 %135, %56, %78
+  %137 = concat(%134, %136) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %138 = s_and_b64 %137, %131
+  %139 = v_cndmask_b32 %value, %105, %138
+  %140 = v_and_b32_src0_inline %139, 63
+  %141 = s_mov_b64_exec_read
+  %142 = slice %141[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %143 = v_mov_b32_copy %142
+  %144 = slice %141[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %145 = v_mov_b32_copy %144
+  %146 = concat(%143, %145) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %147 = v_lshrrev_b64 %140, %146
+  %148 = slice %147[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %149 = v_and_b32_src0_inline %148, 1
+  %151 = v_cmp_ne_i32 %149, %81
+  %152 = v_lshlrev_b32_src0_inline %140, 2
+  %shuffled = ds_bpermute_b32 %152, %value
+  %valid = s_and_b64 %138, %151
   %selected = v_cndmask_b32_src0_inline %shuffled, %valid {false_value = 0}
-  %153 = v_mov_b32_copy %53
-  %valid_bits = v_cndmask_b32_src1_inline %153, %valid {true_value = 1}
-  %155 = v_lshlrev_b32_src0_inline %value, 3
-  global_store_dword_saddr %155, %selected, %output_view
-  global_store_dword_saddr %155, %valid_bits, %output_view {offset = 4}
+  %156 = v_mov_b32_copy %56
+  %valid_bits = v_cndmask_b32_src1_inline %156, %valid {true_value = 1}
+  %158 = concat(%selected, %valid_bits) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %159 = v_lshlrev_b32_src0_inline %value, 3
+  global_store_dwordx2_saddr %159, %158, %output_view
   return
 }
