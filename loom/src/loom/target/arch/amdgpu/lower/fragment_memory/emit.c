@@ -24,6 +24,7 @@
 #include "loom/target/arch/amdgpu/lower/fragment_memory/narrow.h"
 #include "loom/target/arch/amdgpu/lower/fragment_memory/packet.h"
 #include "loom/target/arch/amdgpu/lower/memory.h"
+#include "loom/target/arch/amdgpu/lower/materializers.h"
 #include "loom/target/arch/amdgpu/lower/subgroup.h"
 #include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/matrix/contract.h"
@@ -473,6 +474,25 @@ iree_status_t loom_amdgpu_lower_vector_fragment_load(
                                    loom_low_concat_result(concat_op));
 }
 
+// Fragment stores encode payload operands as VGPR packet lanes. Other carrier
+// classes retain the existing direct lookup path; an MFMA result may live in
+// the native AGPR bank and must cross the bank bridge before packet encoding.
+static iree_status_t loom_amdgpu_lookup_or_materialize_fragment_store_payload(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_value_id_t source_value, loom_value_id_t* out_low_payload) {
+  const loom_value_id_t low_value =
+      loom_low_lower_lookup_value(context, source_value);
+  const loom_type_t low_type = loom_module_value_type(
+      loom_low_lower_context_module(context), low_value);
+  if (loom_amdgpu_reg_class_id_is_agpr(
+          loom_low_register_type_class_id(low_type))) {
+    return loom_amdgpu_lookup_or_materialize_vgpr_registers(
+        context, source_op, source_value, out_low_payload);
+  }
+  *out_low_payload = low_value;
+  return iree_ok_status();
+}
+
 iree_status_t loom_amdgpu_lower_vector_fragment_store(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_fragment_memory_plan_t* plan) {
@@ -568,16 +588,15 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
               &low_publishing_lane_mask));
     }
 
-    loom_value_id_t low_payload = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t payload_source = plan->payload;
     if (plan->narrowed_result.packed_source != LOOM_VALUE_ID_INVALID) {
-      low_payload = loom_low_lower_lookup_value(
-          context, plan->narrowed_result.packed_source);
+      payload_source = plan->narrowed_result.packed_source;
     } else if (plan->narrowed_result.round_source != LOOM_VALUE_ID_INVALID) {
-      low_payload = loom_low_lower_lookup_value(
-          context, plan->narrowed_result.round_source);
-    } else {
-      low_payload = loom_low_lower_lookup_value(context, plan->payload);
+      payload_source = plan->narrowed_result.round_source;
     }
+    loom_value_id_t low_payload = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_lookup_or_materialize_fragment_store_payload(
+        context, source_op, payload_source, &low_payload));
     loom_value_id_t low_scale = LOOM_VALUE_ID_INVALID;
     loom_value_id_t low_paired_scale = LOOM_VALUE_ID_INVALID;
     if (plan->narrowed_result.scale_source != LOOM_VALUE_ID_INVALID) {
@@ -650,8 +669,9 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
     return iree_ok_status();
   }
 
-  loom_value_id_t low_payload =
-      loom_low_lower_lookup_value(context, plan->payload);
+  loom_value_id_t low_payload = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_lookup_or_materialize_fragment_store_payload(
+      context, source_op, plan->payload, &low_payload));
 
   if (plan->packetization ==
       LOOM_AMDGPU_FRAGMENT_MEMORY_PACKETIZATION_PACKED_SUBWORD) {

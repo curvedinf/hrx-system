@@ -1,0 +1,67 @@
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @loop_mfma_fragment_store(
+    %lhs_values: vector<1xf32>, %rhs_values: vector<1xf32>,
+    %init_values: vector<4xf32>, %output: buffer) {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%lhs_values: vector<1xf32>, %rhs_values: vector<1xf32>,
+         %init_values: vector<4xf32>, %output: buffer) {
+  %base = index.constant 0 : offset
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 4 : index
+  %k_begin = index.constant 0 : index
+  %k_step = index.constant 1 : index
+  %k_end = index.constant 4 : index
+  %output_global = buffer.assume.memory_space<global> %output : buffer
+  %output_aligned = buffer.assume.alignment %output_global {minimum_alignment = 16} : buffer
+  %output_view = buffer.view %output_aligned[%base] : buffer -> view<16x16xf32>
+  %lhs = vector.fragment<lhs> %lhs_values shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %rhs_values shape [%k, %n] : vector<1xf32>
+  %init = vector.fragment<init> %init_values shape [%m, %n] : vector<4xf32>
+  %result = scf.for %ki = [%k_begin to %k_end step %k_step](%acc = %init : vector<4xf32>) -> (vector<4xf32>) {
+    %next = vector.mma %lhs, %rhs, %acc : vector<1xf32>, vector<1xf32>, vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  }
+  vector.fragment.store<result> %result, %output_view[0, 0] shape [%m, %n] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 6, direct_arg_count = 3, direct_arg_names = {arg0 = "lhs_values", arg1 = "rhs_values", arg2 = "init_values"}, direct_arg_offsets = [0, 4, 8], direct_arg_parameter_indices = [0, 1, 2], direct_arg_sizes = [4, 4, 16], parameter_count = 4, resource_count = 1, resource_offsets = [24], resource_parameter_indices = [3], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @loop_mfma_fragment_store(%lhs: reg<amdgpu.sgpr>, %rhs: reg<amdgpu.sgpr>, %init: reg<amdgpu.sgpr x4>) asm {
+  %38 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %output_view = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %k = s_mov_b32 4
+  %k_begin = s_mov_b32 0
+  %k_step = s_mov_b32 1
+  %43 = copy %init : reg<amdgpu.sgpr x4> -> reg<amdgpu.agpr x4>
+  low.br ^_bb1(%k_begin: reg<amdgpu.sgpr>, %43: reg<amdgpu.agpr x4>)
+^_bb1(%ki: reg<amdgpu.sgpr>, %acc: reg<amdgpu.agpr x4>):
+  %44 = s_cmp_lt_i32 %ki, %k
+  low.cond_br %44, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %45 = v_mov_b32_copy %lhs
+  %46 = v_mov_b32_copy %rhs
+  %next = v_mfma_f32_16x16x4f32 %45, %46, %acc
+  %48 = s_add_u32 %ki, %k_step
+  low.br ^_bb1(%48: reg<amdgpu.sgpr>, %next: reg<amdgpu.agpr x4>)
+^_bb3:
+  %49 = v_and_b32_src0_inline %38, 15
+  %50 = v_lshlrev_b32_src0_inline %49, 2
+  %51 = v_lshrrev_b32_src0_inline %38, 4
+  %52 = v_lshl_add_u32_shift_imm %51, %50, 8
+  %53 = copy %acc : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  %54 = slice %53[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %52, %54, %output_view
+  %55 = slice %53[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %52, %55, %output_view {offset = 64}
+  %56 = slice %53[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %52, %56, %output_view {offset = 128}
+  %57 = slice %53[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  global_store_dword_saddr %52, %57, %output_view {offset = 192}
+  return
+}

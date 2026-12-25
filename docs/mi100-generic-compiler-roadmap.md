@@ -146,6 +146,10 @@ Changes:
   `emit_support.c`, `materializers.c`: materialize AGPR values into VGPR when a
   consumer requires VGPR and materialize VGPR/AGPR into AGPR at loop entry or
   contraction boundaries.
+- `loom/src/loom/target/arch/amdgpu/lower/fragment_memory/emit.c`: materialize
+  an AGPR fragment-store payload to VGPR packet lanes before store packet
+  encoding; retaining the native bank through a loop-carried MFMA accumulator
+  previously let the store encode AGPR operands as if they were VGPRs.
 - `loom/src/loom/target/arch/amdgpu/refs/target_refs.{h,c}`: added
   `loom_amdgpu_reg_class_id_is_agpr` for descriptor-set-independent AGPR
   class checks in the join callback.
@@ -153,6 +157,9 @@ Changes:
   and a two-accumulator loop; both keep accumulators in AGPR across loop
   backedges with only entry and exit conversions. Direct `f32_mfma` and
   `chained_f32_mfma` retain callable VGPR results and chained MFMA reuse.
+  `mma_cdna1_fragment_store.loom-test` covers a loop-carried MFMA result stored
+  through `vector.fragment.store<result>`, verifying one AGPR-to-VGPR copy
+  before the result packet stores.
 
 Targeted verification:
 - `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (463 runnable
