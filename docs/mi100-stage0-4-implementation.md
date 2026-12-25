@@ -192,44 +192,64 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   - Bound the target weight root to the `mistral5_mtp_accept` stage during
     preparation and addressed compact proposal anchors by resident row.
   - Added `lib/kernels/mistral5/verify.loom`:
-    - `verify_prepare` builds the single-span verification packet, copies the
-      resident page-map slice when pooling is active, and initializes the
-      verification row table with the committed recurrent anchor and the
-      reserved shadow GDP origin.
-    - `verify_replay_plan` applies output-credit truncation and the first
-      emitted EOS stop, publishes the host-visible accepted count and token
-      bank (`results` word 0 and token bank at +64 bytes), and rewrites the
-      replay metadata and committed row origin.
-  - `@mistral5_mtp_accept` now runs target trunk pass 1 into the reserved GDP
-    shadow region, produces greedy predictions for every candidate position
-    through the shared output head, runs the acceptance-vector kernel, and
-    replays only the admitted prefix through trunk pass 2 into the committed
-    recurrent origin. The KV tail beyond the new frontier is unreachable and
-    overwritten by later positions.
-  - Control dispatch now uses `execute_6` for proposal and `execute_7` for
+    - `verify_prepare` builds the verification packet for the addressed span
+      ordinal, copies the resident page-map slice when pooling is active, and
+      initializes the verification row table with the committed recurrent
+      anchor and reserved shadow GDP origin.
+    - `verify_results_clear` clears the shared results count vector and 16x16
+      token bank once before the span loop.
+    - `verify_replay_plan` applies output credit, first emitted EOS and
+      per-span verification stop records, publishes the accepted count and
+      token bank row for that span, and rewrites the replay metadata and
+      committed row origin. Per-span accepted counts use `results` words 0..15
+      and token rows use the 16x16 bank at +64 bytes; stop records live in
+      metadata descriptor rows 16..63 at byte offset 332.
+  - `@mistral5_mtp_accept` loops over runtime `span_count` (1..16). For each
+    span it runs target trunk pass 1 into the reserved GDP shadow region,
+    produces greedy predictions for every candidate position through the
+    shared output head, runs acceptance-vector selection under credit/EOS/stop
+    limits, and replays only the admitted prefix through trunk pass 2 into the
+    committed recurrent origin. The KV tail beyond the new frontier is
+    unreachable and overwritten by later positions.
+  - Control dispatch uses `execute_6` for proposal and `execute_7` for
     verification/acceptance, and transfers accepted counts from `results`
     offset 0 (slot 1) and tokens from `results` offset 64 (slot 2).
-  - Extended `epoch_control_test` to assert the `execute_6`/`execute_7`
+  - `speculation_epoch` admits 1..16 spans; `encode_epoch_stops` copies
+    per-span stop records (`count + up to 4 stop ids`, 20 bytes per span) into
+    the metadata stop region at byte offset 332.
+  - Added gfx908 scenarios `gfx908.mtp_verify_transaction` (shadow
+    preparation, credit truncation, result publication and committed-origin
+    replay), `gfx908.mtp_verify_eos_stop` (EOS prefix truncation),
+    `gfx908.mtp_verify_span_stop` (per-span stop-token truncation) and
+    `gfx908.mtp_verify_second_span` (span 1 packet, origin, option and result
+    routing). Extended `epoch_control_test` with
+    `Mistral5DraftEncoderCarriesMultipleSpansAndStops` covering source and
+    bytecode control products and asserting the `execute_6`/`execute_7`
     dispatch arities and feedback slots/lengths.
-  - Added gfx908 scenarios `gfx908.mtp_verify_transaction` (shadow preparation,
-    credit truncation, result publication and committed-origin replay) and
-    `gfx908.mtp_verify_eos_stop` (EOS prefix truncation).
+- Added gfx908 scenario `gfx908.sample_logits_recipe`: the ordinary output
+  path's enabled sampling branch executes with `temperature=1.0`, `top_p=0.95`,
+  `top_k=20`, `min_p=0`, `seed=7`, selecting the unambiguous highest-logit
+  token. This is a deterministic kernel correctness test, not a W1–W5 serving
+  capture.
 - Remaining Stage 4 gaps:
-  - Speculative epochs are validated as single-span for now, matching the
-    single-span transaction contract; packed multi-span/multi-row draft epochs
-    are not yet admitted. The verification transaction is exercised by
-    contract/kernel tests, not yet by a live NemoChonk checkpoint serving run
-    (no new benchmarks were permitted).
-  - Verification stop-token sequences are not yet propagated through Mistral5
-    `encode_epoch_stops`; acceptance truncates on output credit and EOS.
-  - A recipe-sampling multi-session W1–W5 run remains absent. The accepted
-    tool gate covers only recorded greedy diagnostics with explicit opt-in
-    (`recipe_sampling: False`), so full recipe-sampling final acceptance is
-    still open and requires that workload evidence.
+  - The multi-span verification stage and per-span stop propagation are
+    exercised by kernel/control/contract tests, but not by a live NemoChonk
+    checkpoint draft-serving run (no new benchmarks were permitted). The paged
+    KV map copy in `verify_prepare` is also implemented without a paged=true
+    kernel scenario; current gfx908 coverage uses dense (`paged=false`).
+  - A recipe-sampling multi-session W1–W5 serving capture remains absent. The
+    accepted tool gate covers only recorded greedy diagnostics with explicit
+    opt-in (`recipe_sampling: False`; `diagnostic_only: True`), so full
+    recipe-sampling final acceptance is still open and requires that workload
+    evidence. The kernel-level recipe-sampling test does not substitute for
+    that serving capture.
 
 ## Validation performed (no new benchmarks)
 
-- `//tools/mi100:acceptance_test`: PASS
+- `//tools/mi100:acceptance_test`, `w1_w5_gate_test` and
+  `final_acceptance_test`: PASS. Recorded-capture tool gates with explicit
+  `--allow-greedy-diagnostic` report `accepted: True | recipe_sampling: False
+  | diagnostic_only: True` (final acceptance tool also reports `captures: 1`).
 - `//loom/py/loom/target/arch/amdgpu:target_info_test`: PASS
 - `//loom/py/loom/gen/target/arch/amdgpu:target_info_test`: PASS
 - `//loom/py/loom/target/arch/amdgpu:descriptor_integration_test`: PASS
@@ -239,29 +259,22 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
 - `//loom/src/loom/target/arch/amdgpu/test/source_low:packed_dot_gfx908`: PASS
 - `//loom/src/loom/serve/service/text:source_lifecycle_tests` and
   `:source_cache_tests`: build PASS
-- `//lib/serving:sampling_policy` and `//lib/serving:compiled_assets`:
-  build PASS
-- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS after the changes
-  (projection 102 scenarios, routing 6, expert 4 including the new fused
-  latent scenario and the deterministic top-1 sampler scenario,
-  projection_mma 20).
-- `//lib/serving:compiled_assets` and `//lib/loom_port:gguf_model_builder`:
-  build PASS with the sampling policy linked and the sampling output path.
-- `//lib/serving/testing:epoch_control_test`: 50 tests, PASS (including new
-  Mistral5 draft encode/publish/propose-accept dispatch tests for source and
-  bytecode products; Mistral5 verification asserts `execute_6` proposal and
-  `execute_7` acceptance dispatch).
-- `//lib/loom_port/testing:mistral5_prepare_draft_test`: PASS.
+- `//lib/serving:sampling_policy`: build PASS
+- `//lib/serving/testing:epoch_control_test`: 60 tests, PASS (28 runnable
+  Mistral5 source/bytecode cases passed, other family parameterizations
+  skipped; includes `Mistral5DraftEncoderCarriesMultipleSpansAndStops` and
+  asserts `execute_6` proposal / `execute_7` acceptance dispatch).
+- `//lib/loom_port/testing:mistral5_prepare_draft_test`: 2/2 PASS.
 - `//lib/serving/testing:assembly_contract_test`: 4/4 shards PASS.
-- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS (expert 9 including
-  `mtp_verify_transaction` and `mtp_verify_eos_stop`, projection 102,
-  routing 6, projection_mma 20).
-- `//lib/architectures/mistral5:{implementation,prepare_library,execution}` and
-  `//lib/loom_port:gguf_model_builder`: build PASS.
-- Recorded evidence only: `//tools/mi100:w1_w5_gate_test` and
-  `//tools/mi100:final_acceptance_test` PASS; the existing capture still
-  reports `accepted: True | recipe_sampling: False | diagnostic_only: True`
-  with explicit `--allow-greedy-diagnostic`.
+- `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 test targets PASS with
+  expert 12 (`latent_grouped_weighted_topk`, `sample_logits_top1`,
+  `sample_logits_recipe`, `mtp_accept_vector`, `mtp_propose_repeat`,
+  `mtp_propose_accept_pipeline`, `mtp_verify_transaction`,
+  `mtp_verify_eos_stop`, `mtp_verify_span_stop`, `mtp_verify_second_span`),
+  projection 102, routing 6, projection_mma 20.
+- `//lib/architectures/mistral5:{implementation,prepare_library,execution}`,
+  `//lib/serving:compiled_assets` and `//lib/loom_port:gguf_model_builder`:
+  build PASS with the sampling policy linked and the sampling output path.
 
 ## Previously recorded benchmark evidence (not re-run)
 
