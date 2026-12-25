@@ -1,0 +1,28 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:python.bzl", "iree_py_binary", "iree_py_library", "iree_py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+iree_py_library(
+    name = "acceptance",
+    srcs = ["acceptance.py"],
+)
+
+iree_py_binary(
+    name = "mi100_acceptance",
+    srcs = ["acceptance.py"],
+    main = "acceptance.py",
+    deps = [":acceptance"],
+)
+
+iree_py_test(
+    name = "acceptance_test",
+    srcs = ["acceptance_test.py"],
+    main = "acceptance_test.py",
+    deps = [":acceptance"],
+)

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from loom.target.arch.amdgpu.lds_bank_service import (
+    AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA1,
     AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA3,
     AMDGPU_LDS_BANK_SERVICE_MODELS_GFX942,
     AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1100,
@@ -637,6 +638,10 @@ def test_lds_bank_service_models_are_structural_target_data() -> None:
         == AMDGPU_LDS_BANK_SERVICE_MODELS_WAVE32_B128_QUAD_PHASES
     )
     assert gfx1250_a0.semantics.lds_bank_service_models is None
+    assert (
+        processors["gfx908"].features.lds_bank_service_models
+        == AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA1
+    )
     for name in ("gfx940", "gfx941"):
         assert (
             processors[name].features.lds_bank_service_models

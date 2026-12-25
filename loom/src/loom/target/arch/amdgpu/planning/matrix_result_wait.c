@@ -501,7 +501,10 @@ void loom_amdgpu_matrix_result_wait_collect(
                        : 0),
               .count = (uint16_t)result->location_count,
               .descriptor_ref =
-                  state->profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A
+                  (state->profile ==
+                       LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A ||
+                   state->profile ==
+                       LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908)
                       ? 0
                       : reference,
           },
@@ -540,6 +543,7 @@ void loom_amdgpu_matrix_result_wait_collect(
             (loom_amdgpu_matrix_instruction_t){.pipeline = (uint8_t)i});
   }
   if (state->profile != LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A &&
+      state->profile != LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908 &&
       source->instruction.pass_count == 2) {
     source->floor_ordinal = 1;
   } else if (source->instruction.pipeline ==
@@ -684,7 +688,8 @@ static void loom_amdgpu_matrix_result_wait_match(
       .base = base,
       .count = (uint16_t)count,
       .descriptor_ref =
-          state->profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A
+          (state->profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A ||
+           state->profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908)
               ? 0
               : consumer.descriptor_ref,
   };

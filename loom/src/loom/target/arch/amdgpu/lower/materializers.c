@@ -380,22 +380,47 @@ iree_status_t loom_amdgpu_lookup_or_materialize_vgpr_registers(
       *out_low_value);
 }
 
+iree_status_t loom_amdgpu_cache_agpr_materialization(
+    loom_low_lower_context_t* context, loom_value_id_t source_value,
+    loom_value_id_t agpr_value) {
+  return loom_amdgpu_cache_register_materialization(
+      context, LOOM_AMDGPU_REGISTER_MATERIALIZATION_DOMAIN_AGPR, source_value,
+      agpr_value);
+}
+
 iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_value_id_t source_value, loom_value_id_t* out_low_value) {
   *out_low_value = LOOM_VALUE_ID_INVALID;
   const loom_low_descriptor_set_t* descriptor_set =
       loom_low_lower_context_descriptor_set(context);
-  const uint16_t agpr_class_id =
-      loom_amdgpu_agpr_reg_class_id(descriptor_set);
+  const uint16_t agpr_class_id = loom_amdgpu_agpr_reg_class_id(descriptor_set);
   const loom_value_id_t low_value =
       loom_low_lower_lookup_value(context, source_value);
-  const loom_type_t low_type =
-      loom_module_value_type(loom_low_lower_context_module(context), low_value);
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  const loom_type_t low_type = loom_module_value_type(module, low_value);
   if (loom_low_type_is_register(low_type) &&
       loom_low_register_type_class_id(low_type) == agpr_class_id) {
     *out_low_value = low_value;
     return iree_ok_status();
+  }
+  // A source-level result may be bound to the VGPR adaptation copy of an
+  // MFMA accumulator. Recover the original AGPR through that single copy so a
+  // chained contraction does not write the value back across the bank bridge.
+  const loom_value_t* low_value_info = loom_module_value(module, low_value);
+  if (low_value_info != NULL && !loom_value_is_block_arg(low_value_info)) {
+    const loom_op_t* definition = loom_value_def_op(low_value_info);
+    if (definition != NULL && loom_low_copy_isa(definition)) {
+      const loom_value_id_t source = loom_low_copy_source(definition);
+      const loom_type_t source_type = loom_module_value_type(module, source);
+      if (loom_low_type_is_register(source_type) &&
+          loom_low_register_type_class_id(source_type) == agpr_class_id &&
+          loom_low_register_type_unit_count(source_type) ==
+              loom_low_register_type_unit_count(low_type)) {
+        *out_low_value = source;
+        return iree_ok_status();
+      }
+    }
   }
   IREE_RETURN_IF_ERROR(loom_amdgpu_lookup_cached_register_materialization(
       context, LOOM_AMDGPU_REGISTER_MATERIALIZATION_DOMAIN_AGPR, source_value,
@@ -403,8 +428,7 @@ iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
   if (*out_low_value != LOOM_VALUE_ID_INVALID) {
     return iree_ok_status();
   }
-  if (!loom_low_type_is_register(low_type) ||
-      agpr_class_id == UINT8_MAX) {
+  if (!loom_low_type_is_register(low_type) || agpr_class_id == UINT8_MAX) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "AMDGPU AGPR materializer requires a register value and AGPR class");
@@ -413,9 +437,9 @@ iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
   const loom_type_t agpr_type = loom_low_register_type(
       descriptor_set->stable_id, agpr_class_id, unit_count);
   loom_op_t* copy_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_copy_build(
-      loom_low_lower_context_builder(context), low_value, false, agpr_type,
-      source_op->location, &copy_op));
+  IREE_RETURN_IF_ERROR(
+      loom_low_copy_build(loom_low_lower_context_builder(context), low_value,
+                          false, agpr_type, source_op->location, &copy_op));
   *out_low_value = loom_low_copy_result(copy_op);
   return loom_amdgpu_cache_register_materialization(
       context, LOOM_AMDGPU_REGISTER_MATERIALIZATION_DOMAIN_AGPR, source_value,

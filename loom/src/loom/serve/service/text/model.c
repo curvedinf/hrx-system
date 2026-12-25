@@ -2182,6 +2182,22 @@ iree_status_t loom_serve_text_row_submit_decode(
   return iree_ok_status();
 }
 
+void loom_serve_text_row_record_speculation(loom_serve_text_row_t* row,
+                                            uint32_t verification_count,
+                                            uint32_t proposal_count,
+                                            uint64_t accepted_count) {
+  if (row == NULL) {
+    return;
+  }
+  row->metrics.verification_steps += verification_count;
+  row->metrics.accepted_drafts += accepted_count;
+  if (proposal_count == UINT32_MAX) {
+    row->metrics.proposed_tokens = UINT64_MAX;
+  } else if (row->metrics.proposed_tokens != UINT64_MAX) {
+    row->metrics.proposed_tokens += proposal_count;
+  }
+}
+
 iree_status_t loom_serve_text_row_complete_step(loom_serve_text_row_t* row) {
   loom_serve_text_model_t* model = row->model;
   if (model->source.packed_rows) {

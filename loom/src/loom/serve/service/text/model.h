@@ -253,6 +253,13 @@ typedef struct loom_serve_text_metrics_t {
   uint64_t decode_steps;
   // Host-observed decode submission, execution and readback nanoseconds.
   iree_duration_t decode_duration;
+  // Speculative verification epochs completed for this row.
+  uint64_t verification_steps;
+  // Device-presented draft candidates for this row. Saturates when a source
+  // reports verification without proposal counts.
+  uint64_t proposed_tokens;
+  // Draft candidates accepted into retained state for this row.
+  uint64_t accepted_drafts;
 } loom_serve_text_metrics_t;
 
 // Logical pool capacity measured in token positions, including page
@@ -916,6 +923,13 @@ iree_host_size_t loom_serve_text_row_index(const loom_serve_text_row_t* row);
 iree_host_size_t loom_serve_text_row_position(const loom_serve_text_row_t* row);
 loom_serve_text_metrics_t loom_serve_text_row_metrics(
     const loom_serve_text_row_t* row);
+
+// Accumulates one completed span's speculative verification/acceptance facts
+// into the row metrics. UINT32_MAX marks an unknown source proposal count.
+void loom_serve_text_row_record_speculation(loom_serve_text_row_t* row,
+                                            uint32_t verification_count,
+                                            uint32_t proposal_count,
+                                            uint64_t accepted_count);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -370,6 +370,9 @@ void loom_serve_text_lifecycle_epoch(
                                       results[i].known_count -
                                       results[i].verification_count;
     accepted_drafts += accepted;
+    loom_serve_text_row_record_speculation(session->row,
+                                           results[i].verification_count,
+                                           results[i].proposal_count, accepted);
     session->request.completed.processed_input_tokens +=
         prefill ? results[i].known_count : 0;
     if (results[i].output_count) {

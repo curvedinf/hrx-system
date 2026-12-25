@@ -119,6 +119,7 @@ def _b128_octet_model(
 _B128_OCTET_MODELS = tuple(
     _b128_octet_model(family, wave_size, direction, evidence)
     for family, wave_sizes, evidence in (
+        ("cdna1", (64,), AMDGPU_LDS_BANK_SERVICE_EVIDENCE_PUBLIC_VENDOR_DOCUMENTATION),
         ("cdna3", (64,), AMDGPU_LDS_BANK_SERVICE_EVIDENCE_PUBLIC_VENDOR_DOCUMENTATION),
         (
             "gfx942",
@@ -302,6 +303,7 @@ def _family_model_keys(family: str) -> tuple[str, ...]:
     )
 
 
+AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA1 = _family_model_keys("cdna1")
 AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA3 = _family_model_keys("cdna3")
 AMDGPU_LDS_BANK_SERVICE_MODELS_GFX942 = _family_model_keys("gfx942")
 AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1100 = _family_model_keys("gfx1100")

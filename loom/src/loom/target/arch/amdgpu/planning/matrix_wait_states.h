@@ -27,6 +27,9 @@ typedef enum loom_amdgpu_matrix_wait_profile_e {
   LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX940 = 2,
   // CDNA4 extends XDL and DGEMM result windows.
   LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX950 = 3,
+  // CDNA1 (gfx908) keeps its own wait contract. Its MFMA datapath and fixed
+  // accumulator bank are modeled separately from CDNA2.
+  LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908 = 4,
   // Number of matrix wait profiles.
   LOOM_AMDGPU_MATRIX_WAIT_PROFILE_COUNT_,
 } loom_amdgpu_matrix_wait_profile_t;

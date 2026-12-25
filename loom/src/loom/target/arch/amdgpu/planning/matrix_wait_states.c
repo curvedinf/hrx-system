@@ -41,6 +41,24 @@ static const loom_amdgpu_matrix_result_window_t
                                        {{11, 18, 11}, {0, 0, 9}},
                                        {{11, 18, 11}, {0, 0, 9}}},
                               },
+                          [LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908 - 1] =
+                              {
+                                  [LOOM_AMDGPU_MATRIX_PIPELINE_SGEMM] =
+                                      {{{5, 5, 5}, {2, 2, 3}},
+                                       {{7, 7, 7}, {4, 4, 5}},
+                                       {{11, 11, 11}, {8, 8, 9}},
+                                       {{19, 19, 19}, {16, 16, 17}}},
+                                  [LOOM_AMDGPU_MATRIX_PIPELINE_XDL] =
+                                      {{{5, 5, 5}, {2, 2, 3}},
+                                       {{7, 7, 7}, {4, 4, 5}},
+                                       {{11, 11, 11}, {8, 8, 9}},
+                                       {{19, 19, 19}, {16, 16, 17}}},
+                                  [LOOM_AMDGPU_MATRIX_PIPELINE_DGEMM] =
+                                      {{{0, 0, 0}, {0, 0, 0}},
+                                       {{6, 9, 6}, {0, 0, 4}},
+                                       {{11, 18, 11}, {0, 0, 9}},
+                                       {{11, 18, 11}, {0, 0, 9}}},
+                              },
                           [LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX940 - 1] =
                               {
                                   [LOOM_AMDGPU_MATRIX_PIPELINE_SGEMM] =
@@ -83,7 +101,7 @@ static const uint8_t kWaitProfiles[] = {
     [LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_NONE] =
         LOOM_AMDGPU_MATRIX_WAIT_PROFILE_UNKNOWN,
     [LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX908] =
-        LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A,
+        LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908,
     [LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX90A] =
         LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A,
     [LOOM_AMDGPU_MATRIX_FEATURE_PROFILE_MFMA_GFX940] =
@@ -103,10 +121,8 @@ static const uint8_t kWaitProfiles[] = {
 };
 
 static const iree_string_view_t kProfileNames[] = {
-    IREE_SVL("unknown"),
-    IREE_SVL("mfma_gfx90a"),
-    IREE_SVL("mfma_gfx940"),
-    IREE_SVL("mfma_gfx950"),
+    IREE_SVL("unknown"),     IREE_SVL("mfma_gfx90a"), IREE_SVL("mfma_gfx940"),
+    IREE_SVL("mfma_gfx950"), IREE_SVL("mfma_gfx908"),
 };
 
 static const iree_string_view_t kResultUseNames[] = {
@@ -144,8 +160,11 @@ uint16_t loom_amdgpu_matrix_wait_result_cycle_count(
   if (use == LOOM_AMDGPU_MATRIX_WAIT_RESULT_USE_ACCUMULATOR_WRITE) {
     // DGEMM and gfx940+ SGEMM need no SrcC overwrite separation. The other
     // pipelines retain their input through the final execution pass.
+    const bool legacy_mfma_profile =
+        profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A ||
+        profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908;
     return producer.pipeline == LOOM_AMDGPU_MATRIX_PIPELINE_DGEMM ||
-                   (profile != LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A &&
+                   (!legacy_mfma_profile &&
                     producer.pipeline != LOOM_AMDGPU_MATRIX_PIPELINE_XDL)
                ? 0
                : producer.pass_count - 1;
@@ -164,19 +183,21 @@ uint16_t loom_amdgpu_matrix_wait_result_cycle_count(
   if (use == LOOM_AMDGPU_MATRIX_WAIT_RESULT_USE_MATRIX_SRCC_OVERLAP) {
     return overlap;
   }
+  const bool legacy_mfma_profile =
+      profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A ||
+      profile == LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX908;
   uint16_t exact = 0;
   if (producer.pipeline == LOOM_AMDGPU_MATRIX_PIPELINE_DGEMM &&
       consumer.pipeline == LOOM_AMDGPU_MATRIX_PIPELINE_DGEMM &&
       producer.pass_count == 4 && consumer.pass_count == 4) {
     exact = 4;
-  } else if (profile != LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A &&
-             producer.pass_count == 2) {
+  } else if (!legacy_mfma_profile && producer.pass_count == 2) {
     exact = 2;
   }
   // Later pipelines forward a full accumulator only within one instruction
   // form, even when a different matrix instruction uses exactly the same
   // registers.
-  if (profile != LOOM_AMDGPU_MATRIX_WAIT_PROFILE_MFMA_GFX90A &&
+  if (!legacy_mfma_profile &&
       producer.descriptor_ref != consumer.descriptor_ref && overlap > exact) {
     exact = overlap;
   }

@@ -19,6 +19,7 @@ from typing import Protocol
 
 from loom.dialect.cache import CacheScope, CacheTemporal
 from loom.target.arch.amdgpu.lds_bank_service import (
+    AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA1,
     AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA3,
     AMDGPU_LDS_BANK_SERVICE_MODELS_GFX942,
     AMDGPU_LDS_BANK_SERVICE_MODELS_GFX1100,
@@ -1795,6 +1796,7 @@ _TARGETS = (
             max_wave_scratch_bytes=AMDGPU_GFX9_MAX_WAVE_SCRATCH_BYTES,
             scheduling_bits=AMDGPU_PROCESSOR_SCHEDULING_CDNA_FIXED_WAIT_STATES,
             occupancy=AMDGPU_OCCUPANCY_CDNA1,
+            lds_bank_service_models=AMDGPU_LDS_BANK_SERVICE_MODELS_CDNA1,
         ),
         default=True,
     ),

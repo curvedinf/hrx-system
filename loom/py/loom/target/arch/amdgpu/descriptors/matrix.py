@@ -761,11 +761,34 @@ def _cdna_matrix_rows(
     return tuple(rows)
 
 
+# Measured on CDNA1 (gfx908) with dependent chains at four waves/CU. These
+# replace the portable pass-plus-advance estimate for the hot contraction
+# shapes while keeping the ISA execution-pass counts intact.
+_CDNA1_MEASURED_MFMA_LATENCY_CYCLES = {
+    "amdgpu.v_mfma_f32_16x16x16_f16": 56,
+    "amdgpu.v_mfma_f32_32x32x8_f16": 64,
+    "amdgpu.v_mfma_i32_16x16x16i8": 44,
+    "amdgpu.v_mfma_i32_32x32x8i8": 64,
+}
+
+
 @cache
 def _cdna1_matrix_rows() -> tuple[
     tuple[AmdgpuDescriptorOverlay, _AmdgpuMatrixTiming], ...
 ]:
-    return _cdna_matrix_rows("mfma_gfx908", fixed_accumulator_bank=True)
+    rows = _cdna_matrix_rows("mfma_gfx908", fixed_accumulator_bank=True)
+    return tuple(
+        (
+            overlay,
+            _AmdgpuMatrixTiming(
+                latency_cycles=_CDNA1_MEASURED_MFMA_LATENCY_CYCLES.get(
+                    overlay.descriptor_key, timing.latency_cycles
+                ),
+                execution_passes=timing.execution_passes,
+            ),
+        )
+        for overlay, timing in rows
+    )
 
 
 @cache
