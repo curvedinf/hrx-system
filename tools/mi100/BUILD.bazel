@@ -45,3 +45,30 @@ iree_py_test(
     main = "acceptance_test.py",
     deps = [":acceptance"],
 )
+
+iree_py_library(
+    name = "final_acceptance",
+    srcs = ["final_acceptance.py"],
+    deps = [
+        ":acceptance",
+        ":w1_w5_gate",
+    ],
+)
+
+iree_py_binary(
+    name = "final_acceptance_tool",
+    srcs = ["final_acceptance.py"],
+    main = "final_acceptance.py",
+    deps = [":final_acceptance"],
+)
+
+iree_py_test(
+    name = "final_acceptance_test",
+    srcs = ["final_acceptance_test.py"],
+    main = "final_acceptance_test.py",
+    deps = [
+        ":acceptance",
+        ":final_acceptance",
+        ":w1_w5_gate",
+    ],
+)

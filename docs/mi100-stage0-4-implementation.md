@@ -140,11 +140,18 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   offsets, and emits accepted draft tokens plus the target replacement token.
   Added `gfx908.mtp_accept_vector` correctness scenario covering zero matches,
   partial matches and full matches.
+- Added `tools/mi100/final_acceptance.py` and `final_acceptance_test.py`
+  combining recorded W1–W5 capture validation across multiple arms with
+  optional profile baseline/candidate comparison. It rejects corpus or content
+  hash disagreements and reports recipe-sampling versus diagnostic-only status.
+  `//tools/mi100:final_acceptance_test` PASS and the existing greedy capture
+  reports `accepted: True | recipe_sampling: False | diagnostic_only: True |
+  captures: 1` with explicit diagnostic opt-in.
 - Remaining Stage 4 gaps: NemoChonk drafter proposal execution is not yet wired
   into the package control program, and a recipe-sampling multi-session W1–W5
-  run remains; the gate currently accepts only recorded greedy diagnostics with
-  explicit opt-in. Full multi-row service-level concurrency validation still
-  requires running that recipe workload.
+  run remains; the acceptance tool currently accepts only recorded greedy
+  diagnostics with explicit opt-in. Full multi-row service-level concurrency
+  validation still requires running that recipe workload.
 
 ## Validation performed (no new benchmarks)
 
