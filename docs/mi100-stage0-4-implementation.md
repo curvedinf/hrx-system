@@ -92,7 +92,7 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
     and inactive rows, missing/negative group mappings, and slot-order weighted
     summation.
 
-## Stage 4 — sampling policy entry and acceptance plumbing
+## Stage 4 — sampling policy and output path, acceptance plumbing
 
 - Added `lib/serving/sampling.loom` and exported it as the
   `sampling_policy` serving product (`kSamplingPolicy` in
@@ -100,17 +100,28 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   - Validates JSON request policy fields before admission:
     `temperature >= 0`, `0 < top_p <= 1`, `0 <= top_k <= 262208`,
     `0 <= min_p < 1`, and nonnegative integer `seed`.
-  - Returns the validated request unchanged so an opt-in sampler can parse
-    canonical parameters without mutating shared defaults.
+  - Encodes a canonical 32-byte record (temperature, top_p, top_k, min_p,
+    seed, reserved, enabled flag) and `bind_request` copies it into the
+    control-state sampling tail. `ordinary_control.encode_epoch` copies that
+    record into the unused metadata option rows (offset 1556), and the greedy
+    policy zeroes the tail for deterministic greedy requests.
+- Wired sampling into the shared ordinary output path
+  (`lib/programs/output/last_greedy.loom`):
+  - When the metadata flag is clear the existing greedy fast path is unchanged.
+  - When set, the output head computes logits and launches
+    `@llm.output.sample_logits_f32` with deterministic seeded sampling,
+    temperature scaling, top-k and top-p threshold search, min-p filtering and
+    a prefix-sum token selection. The package builder now links
+    `kSamplingPolicy` for non-qwen4exp families, so rebuilt Mistral5 packages
+    can service sampling requests.
 - Extended `loom_serve_text_metrics_t` with per-row `verification_steps`,
   `proposed_tokens` and `accepted_drafts`, populated from the existing
   speculative publication path in `lifecycle.c` via
   `loom_serve_text_row_record_speculation`.
-- Not yet wired into the Mistral5 package output path: the current NemoChonk
-  model still emits greedy output; enabling stochastic sampling and a
-  NemoChonk MTP/drafter stage requires changing the package output/control
-  contract and creating new packages. Multi-row/multi-session admission is
-  still bounded by the ordinary single-resident-row control contract.
+- Remaining Stage 4 gaps: NemoChonk drafter/MTP execution, multi-row/multi-
+  session model admission beyond the one-resident-row contract, and the full
+  W1–W5 sample/concurrency validation matrix. These require model-package and
+  service-control changes beyond the sampling/output path landed here.
 
 ## Validation performed (no new benchmarks)
 
@@ -127,8 +138,11 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
 - `//lib/serving:sampling_policy` and `//lib/serving:compiled_assets`:
   build PASS
 - `//lib/platforms/amdgpu/gfx908/testing:all`: 4/4 PASS after the changes
-  (projection 102 scenarios, routing 6, expert 3 including the new fused
-  latent scenario, projection_mma 20).
+  (projection 102 scenarios, routing 6, expert 4 including the new fused
+  latent scenario and the deterministic top-1 sampler scenario,
+  projection_mma 20).
+- `//lib/serving:compiled_assets` and `//lib/loom_port:gguf_model_builder`:
+  build PASS with the sampling policy linked and the sampling output path.
 
 ## Previously recorded benchmark evidence (not re-run)
 
