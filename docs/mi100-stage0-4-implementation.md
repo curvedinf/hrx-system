@@ -127,11 +127,16 @@ previously recorded greedy C1 diagnostics in `docs/mi100-4xgmi-evaluation.md`.
   `//tools/mi100:w1_w5_gate_tool -- /tmp/opt_probe_ep4w64offc/results.json
   --allow-greedy-diagnostic` reports `accepted: True | recipe_sampling: False |
   diagnostic_only: True`.
-- Remaining Stage 4 gaps: NemoChonk drafter/MTP execution, multi-row/multi-
-  session model admission beyond the one-resident-row contract, and a
-  recipe-sampling W1–W5 run (the gate currently accepts only recorded greedy
-  diagnostics with explicit opt-in). These require model-package and
-  service-control changes beyond the sampling/output path landed here.
+- Multi-row/multi-session admission path: relaxed the ordinary single-row
+  guards in `ordinary_prepare.loom`, `ordinary_plan.loom`, and
+  `ordinary_control.loom` to admit up to 16 resident rows / 32 spans, with
+  bounded row validation, multi-row state encoding, span-count validation,
+  and metadata sampling records moved to offset 1804 to avoid per-span option
+  collisions. Updated `epoch_control_test.cc` for the widened contract.
+- Remaining Stage 4 gaps: NemoChonk drafter/MTP execution and a recipe-sampling
+  multi-session W1–W5 run (the gate currently accepts only recorded greedy
+  diagnostics with explicit opt-in). Full multi-row service-level concurrency
+  validation still requires running that recipe workload.
 
 ## Validation performed (no new benchmarks)
 
