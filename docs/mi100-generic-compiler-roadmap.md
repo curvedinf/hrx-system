@@ -1233,3 +1233,57 @@ UTC, compared against `r7probe` revision `8a328ab31a`):
   52.860 -> 52.807 ms/step (-0.10%). All content hashes identical. Neutral
   within single-arm sequential run variance on the 105 W-capped host; the
   isolated wait-instruction reduction above is the direct structural evidence.
+
+## Round 9 — Model CDNA VALU-to-SGPR/VCC read separation
+
+Date: 2026-12-26
+
+### Close the CDNA VALU SGPR timing gap
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/api.py`: set
+  `valu_sgpr_separation_cycles=3` on the CDNA1, CDNA2, CDNA3, CDNA4, and
+  gfx9_4_generic descriptor-set builders. Previously only the RDNA3+ builders
+  enabled the existing `_with_valu_sgpr_timing` projection (with separation
+  5); CDNA left it at 0 even though CDNA carries fixed VALU_SGPR_READ and
+  VMEM_SGPR_READ wait-state windows. The CDNA fixed-data-wait rule records a
+  2-plane `VALU_SGPR_READ` window from a VALU SGPR/VCC result, which requires
+  two intervening issue slots before a VALU consumer; a 3-cycle scheduler
+  event separation models that boundary and lets the low scheduler fill the
+  slots with independent work instead of leaving `s_nop 1` to the post-pass.
+- `loom/py/loom/target/arch/amdgpu/descriptors/finalization.py` already applies
+  `_with_valu_sgpr_timing` through the builder's value; this change reuses the
+  same `amdgpu.valu.sgpr.write`/`amdgpu.sgpr.read` events and preserves the
+  existing state read-before-clobber and lane-crossing timing models from
+  Rounds 7–8. No target-specific pass or NemoChonk kernel is added.
+- Tests: added
+  `timing_test.py::test_cdna_builders_model_valu_sgpr_read_separation`; updated
+  two source-low goldens whose CDNA carry/mask scheduling now interleaves
+  independent work (`low_mask_allocation` cdna3 carry chain,
+  `low_mask_modes` cdna3/cdna4 mask retention).
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS
+  (709 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (469 passed,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/codegen/low/schedule/test:all` PASS (19 tests)
+- `//loom/src/loom/transforms/view/test:all` PASS (11 tests)
+- Differential hardware checks: `/tmp/workgroup_reduce_barrier_check.loom`,
+  `/tmp/strided_store_check.loom`, `/tmp/bf16_pack_check.loom`,
+  `/tmp/att_linked.loom`, and
+  `/tmp/route_u4/route_triple_bench.loom @fc_main.both_checker
+  --scenario-correctness=true` all PASS bitwise.
+- Served package compile smoke: `ep4multi10` boots `models=4 kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence (`/tmp/gdp_conv.loom`,
+`llm.mistral5.gdp.convolution_tiled`, gfx908, batch 8, warmup 1, 8 measured
+iterations with `dispatch_complete`; same binary parameters before/after):
+- Before: 456 instructions, `s_nop` 29, VGPR 22, occupancy 100%, p50 382855 ns,
+  mean 380610 ns (min 370361, max 386369).
+- After: 436 instructions, `s_nop` 8, VGPR 21, occupancy 100%, p50 372151 ns
+  (-2.8%), mean 371883 ns (-2.3%, min 364420, max 374626).
+- The carry-chain and mask/transcendental blocks now fill the two-slot SGPR
+  read windows with independent work; the remaining eight nops are serial
+  dependent `v_exp_f32`/`v_rcp_f32` chains with no independent ready work.

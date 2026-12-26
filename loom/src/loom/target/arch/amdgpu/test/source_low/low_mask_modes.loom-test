@@ -234,9 +234,9 @@ low.func.def target<amdgpu.cdna3.core>(@target) @retained_mask_mode(%value: reg<
 
 // ----
   v_cmp_eq_i32 s[0:1], v0, v0
-  s_nop 1
+  s_mov_b32 s2, 1
+  s_nop 0
   v_cndmask_b32 v0, v0, v0, s[0:1]
-  s_mov_b32 s0, 1
   s_endpgm
 
 // ====
@@ -254,7 +254,7 @@ low.func.def target<amdgpu.cdna4.core>(@target) @retained_mask_mode(%value: reg<
 
 // ----
   v_cmp_eq_i32 s[0:1], v0, v0
-  s_nop 1
+  s_mov_b32 s2, 1
+  s_nop 0
   v_cndmask_b32 v0, v0, v0, s[0:1]
-  s_mov_b32 s0, 1
   s_endpgm

@@ -1454,26 +1454,31 @@ _GFX125X_EXTRA_DESCRIPTORS = (
 
 _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS = {
     "cdna1": _AmdgpuCoreDescriptorSetBuilder(
+        valu_sgpr_separation_cycles=3,
         base=_AMDGPU_CDNA1_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx908_core_overlays,
         overlay_descriptors=_gfx908_core_overlay_descriptors,
     ),
     "cdna2": _AmdgpuCoreDescriptorSetBuilder(
+        valu_sgpr_separation_cycles=3,
         base=_AMDGPU_CDNA2_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx90a_core_overlays,
         overlay_descriptors=_gfx90a_core_overlay_descriptors,
     ),
     "cdna3": _AmdgpuCoreDescriptorSetBuilder(
+        valu_sgpr_separation_cycles=3,
         base=_AMDGPU_CDNA3_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx940_core_overlays,
         overlay_descriptors=_gfx940_core_overlay_descriptors,
     ),
     "cdna4": _AmdgpuCoreDescriptorSetBuilder(
+        valu_sgpr_separation_cycles=3,
         base=_AMDGPU_CDNA4_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx950_core_overlays,
         overlay_descriptors=_gfx950_core_overlay_descriptors,
     ),
     "gfx9_4_generic": _AmdgpuCoreDescriptorSetBuilder(
+        valu_sgpr_separation_cycles=3,
         base=_AMDGPU_GFX9_4_GENERIC_CORE_DESCRIPTOR_SET_BASE,
         overlay_rows=_gfx9_4_generic_core_overlays,
         overlay_descriptors=_gfx9_4_generic_core_overlay_descriptors,

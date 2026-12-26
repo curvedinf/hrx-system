@@ -21,6 +21,9 @@ from loom.target.arch.amdgpu.descriptors.alu import (
     _v_readfirstlane_b32_overlay,
     _v_readlane_b32_src1_inline_overlay,
 )
+from loom.target.arch.amdgpu.descriptors.api import (
+    _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS,
+)
 from loom.target.arch.amdgpu.descriptors.common import (
     _REG_EXEC,
     _REG_M0,
@@ -307,3 +310,9 @@ def test_lane_crossing_vgpr_reads_model_two_intervening_slots() -> None:
     )
     assert all(operand.write_event is None for operand in dpp.operands[1:3])
     assert dpp.operands[3].read_event is None
+
+
+def test_cdna_builders_model_valu_sgpr_read_separation() -> None:
+    for target in ("cdna1", "cdna2", "cdna3", "cdna4", "gfx9_4_generic"):
+        builder = _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target]
+        assert builder.valu_sgpr_separation_cycles == 3, target
