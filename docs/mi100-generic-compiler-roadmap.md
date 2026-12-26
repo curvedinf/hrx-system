@@ -2222,3 +2222,99 @@ in `r19probe` vs 1235 MHz in `r18probe` and 1363 MHz in `r17probe`).
   (`-2.43%`), warm-prefix decode `49.876 -> 48.643` (`-2.47%`), warmed decode
   `50.392 -> 49.051` (`-2.66%`), and warmed prompt `391.92 -> 383.84`
   (`-2.06%`) despite a lower recorded peak Sclk (1283 vs 1363 MHz).
+
+## Round 20 — Fuse shift/mask/OR chains into CDNA ternary bitwise ops
+
+Date: 2026-12-26
+
+### Contract-level `v_lshl_or_b32` / `v_and_or_b32` / `v_or3_b32` fusion
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py`,
+  `descriptors/contracts.py`, `descriptors/sets.py`: added CDNA VOP3
+  immediate-source descriptor forms `amdgpu.v_lshl_or_b32.shift_imm`
+  (`SRC1` inline shift, 0..31), `amdgpu.v_add_lshl_u32.shift_imm` (`SRC2`
+  inline shift), and `amdgpu.v_and_or_b32.mask_imm` (`SRC1` inline mask,
+  0..64), with no VOP3 literal forms on CDNA. Registered the forms in the
+  contract projection and CDNA core overlays.
+- `loom/py/loom/target/arch/amdgpu/contracts/arithmetic.py`: added vector
+  fusion rules that consume a single-use same-block source-node producer:
+  `vector.shli(x, exact 0..31)` feeding `vector.ori(..., other)` becomes
+  `v_lshl_or_b32.shift_imm`; `vector.andi(x, exact mask 0..64)` feeding
+  `vector.ori(..., other)` becomes `v_and_or_b32.mask_imm`; and a same-block
+  single-use `vector.ori` feeding another `vector.ori` becomes one
+  `v_or3_b32`. Both commutative operand positions and mask sides are
+  covered; exact constant `other` operands are left to existing
+  inline/literal rules.
+- `loom/py/loom/target/arch/amdgpu/contracts/integer.py`: added matching
+  scalar i32 rules for VGPR `scalar.ori` after single-use `scalar.shli` /
+  `scalar.andi` with exact shifts/masks, using
+  `DescriptorOperandMaterialization.TARGET` for CDNA VOP3 scalar-source
+  legalization.
+- `loom/py/loom/target/arch/amdgpu/contracts/arithmetic_test.py`: excluded
+  source-node fusion rows from the existing singleton rule-order assertions.
+- `loom/src/loom/target/arch/amdgpu/test/source_low/ternary_bitwise_fusion.loom-test`:
+  added 11 source-low cases covering vector and scalar shift+OR, mask+OR,
+  OR tree fusion, swapped operand positions/mask sides, shared-producer
+  fallback, dynamic-shift fallback, and large-mask fallback.
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu:descriptors_test`,
+  `descriptor_integration_test`, and
+  `//loom/py/loom/target/arch/amdgpu/contracts:contracts_test` PASS.
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:ternary_bitwise_fusion`
+  PASS (11 cases); broad
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1152 passed, 4 skipped).
+- Hardware differential checks on gfx908:
+  `/tmp/ternary_vec_check.loom --scenario-correctness=true` PASS across 192
+  varied i32 inputs (shift+or in both orders, mask+or in both orders, and
+  or3 chain) against an independent widened-i64 reference;
+  `/tmp/ternary_scalar_check.loom --scenario-correctness=true` PASS across
+  128 varied i32 inputs for scalar fusion and widened-i64 reference.
+
+Model-root instruction-count evidence (standalone compilation of roots from
+`/tmp/model_ep4multi10.loom` with `/tmp/loom-compile-r19` vs committed
+`/tmp/loom-compile-r20`, target gfx908, all with status OK):
+- `llm.portable.rows_q5_0`: 844 -> 808 instructions (-36, -4.27%)
+- `llm.portable.packed_singleton_gemv`: 1624 -> 1588 (-36, -2.22%)
+- `llm.portable.head_logits_rows`: 5405 -> 5384 (-21, -0.39%)
+- `llm.embedding.ordinary_f32_kernel`: 1829 -> 1811 (-18, -0.98%)
+- `llm.portable.rows_q6_k`: 784 -> 771 (-13, -1.66%)
+- `llm.portable.rows_q5_k`: 779 -> 766 (-13, -1.66%)
+- `llm.portable.rows_q4_k`: 735 -> 732 (-3, -0.41%)
+- `llm.portable.scaled_projection_q4k`: 374 -> 371 (-3, -0.80%)
+- `mistral5.publish_bf16`: 361 -> 360 (-1, -0.28%)
+- Unchanged roots: `rows_q8_0` 548, `rows_f16` 500, `rows_bf16` 500,
+  `gemv_q4_0` 1758, `gemv_q8_0` 1410, `mistral5.rms_rows` 312,
+  `mistral5.add_rows` 104, `ffn.relu2_bf16_rows` 108. Isolated macro64
+  (`607`), grouped MXFP4 (`2380`), and GDP convolution (`423`) listings remain
+  byte-identical to Round 19. Disassembly of `rows_q5_k` shows new
+  `v_and_or_b32` and `v_lshl_or_b32` immediate-source packets replacing
+  separate `v_and_b32` + `v_or_b32` and `v_lshlrev_b32` + `v_or_b32` pairs.
+
+##### Generated server diagnostic (Round 20 vs Round 19)
+
+Source committed at `7f2c442f9f` before the probe. Four-rank `ep4multi10`
+booted at 06:38:57-06:39:05 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 06:40:28-06:42:34 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all eight
+content hashes are identical to `r19probe`/`r18probe`/`r17probe`. This is a
+single-arm greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (recorded peak Sclk
+1404 MHz in `r20probe` vs 1283 MHz in `r19probe` and 1363 MHz in `r17probe`).
+- W5 cold prompt median `5658.55 -> 5476.02 ms` (`-3.23%`; per-prompt
+  `5605.76/5658.55/5711.17 -> 5436.50/5476.02/5521.97`), decode median
+  `45.768 -> 44.964 ms/step` (`-1.76%`; `45.455/45.768/46.112 ->
+  44.672/44.964/45.288`).
+- 17.5k warm-prefix prompt median `35336.19 -> 34215.58 ms` (`-3.17%`),
+  warmed decode median `48.643 -> 48.002 ms/step` (`-1.32%`).
+- Warmed prompt median `383.84 -> 370.31 ms` (`-3.52%`; per-trial
+  `379.54/385.50/383.84 -> 370.31/368.69/378.02 ms`), warmed decode median
+  `49.051 -> 48.348 ms/step` (`-1.43%`; `48.785/49.051/49.199 ->
+  48.087/48.348/48.461`).
+- Relative to `r17probe`, `r20probe` cold prompt improves `5676.62 ->
+  5476.02` (`-3.53%`), cold decode `46.907 -> 44.964` (`-4.14%`),
+  warm-prefix prompt `35318.76 -> 34215.58` (`-3.13%`), warm-prefix decode
+  `49.876 -> 48.002` (`-3.76%`), warmed prompt `391.92 -> 370.31`
+  (`-5.51%`), and warmed decode `50.392 -> 48.348` (`-4.06%`).
