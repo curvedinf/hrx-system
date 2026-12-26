@@ -3380,3 +3380,36 @@ evidence (GDN kernel `-1.8%`, other kernels unchanged, long-prompt
 non-collective device time `-1.4%`) stands, so `hoist-region-loads` is
 restored. Served figures for the current best state (Round 34 probe): cold
 decode 30.82 tok/s, cold prefill 625 tok/s, warm-prefix prefill 538 tok/s.
+
+## Round 37 — Exact conflict-free RHS tile swizzle for MFMA 16x16x16 f16 (design)
+
+Date: 2026-12-26
+
+Access pattern of `vector.fragment.load<rhs>` on a [K][N] f16 tile (gfx908,
+wave64): lane l reads column `c + l%16` at K row `br + 4*(l/16) + j`, two bytes
+per lane, four instructions (j = 0..3). Per instruction the four quarter-waves
+read rows `br + 4q + j` (q = 0..3), each quarter a contiguous 32-byte window.
+
+- Dense 128-byte rows: all four windows start on bank 0 -> 4-way conflicts
+  (measured +70% when the pad was removed).
+- 8-byte pad (stride 136 B): window starts advance 8 banks per row -> the
+  four quarters occupy disjoint 8-bank ranges -> conflict-free, but the tile
+  is 8704 B and macro64 reaches only 3 workgroups/CU.
+- 4-byte pad (stride 132 B): windows advance 4 banks -> 2-way conflicts.
+
+**Space-free equivalent**: permute 32-byte blocks within each 128-byte row by
+the row-group index. With `rg = row >> 2` (0..15) and `cb = col >> 4` (0..3),
+store logical block `cb` of row `r` at physical block `cb ^ (rg & 3)`. In
+instruction `j`, quarter `q` reads rows `br + 4q + j`, whose group index is
+`br/4 + q` (br is a multiple of 16), so the four quarters land on the four
+distinct 32-byte blocks of the 128-byte period -> conflict-free; every window
+is 32-byte aligned and 32 bytes long, so nothing wraps a row, and staging
+`vector<16xf16>` (32-byte) stores stay contiguous. Tile size is exactly 8192 B,
+so macro64 LDS becomes 16384 (4 workgroups/CU, 80% occupancy).
+
+Representation: not expressible as `encoding.layout.strided` (block index is
+an XOR of the row-group and column-block bits). It needs an address layout
+carrying the base strides plus `{xor_shift = 4 elements, xor_mask = 3,
+xor_source_shift = 2 rows}`, consumed by `linearize_view_accesses` (staging
+stores) and the AMDGPU `fragment_memory` address builder (fragment loads);
+`workgroup-rhs-layout` selects it when the bank-period path would pad.
