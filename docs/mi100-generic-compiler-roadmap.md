@@ -792,3 +792,27 @@ Targeted verification:
 - `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (477 pass,
   3 skipped)
 - `//loom/src/loom/target:pipeline_test` PASS
+
+### Final Round 2 served diagnostics (greedy C1, diagnostic only)
+
+Two sequential greedy C1 diagnostic probes on the four-rank `ep4multi10`
+package (`agents/tmp/route_tune/run_c1_probe.sh`, 256 output tokens, four-rank
+fan-out, frozen corpus) were captured after the commits above:
+
+- pre-layout commit `ddbe42d56e` (00:47-00:49 UTC) vs final commit `a7a7165786`
+  (01:05-01:07 UTC); known-answer four-rank output identical and correct in
+  both, all 8 probe request content hashes identical across the two runs.
+- W5-shaped ~3.2k cold prompts: median prompt `6364.98 -> 6210.47 ms`
+  (`-2.43%`), median decode `49.17 -> 49.56 ms/step` (`+0.79%`, per-prompt
+  ranges `48.75-49.67` vs `49.10-49.99 ms/step`).
+- 17.5k warm-prefix fill: median prompt `39374.0 -> 38460.6 ms` (`-2.32%`),
+  warmed-turn prompt median `443.71 -> 436.36 ms` (`-1.66%`).
+- 17.5k warmed decode: median `52.89 -> 53.16 ms/step` (`+0.51%`, ranges
+  `52.59-53.03` vs `52.83-53.27 ms/step`).
+
+These are **greedy diagnostics, not recipe W1-W5 throughput claims**; they are
+single-arm sequential boots on the 105 W-capped host with idle-start clocks
+around 300 MHz on several cards, so prefill deltas of ~2% and decode deltas
+under ~1% include clock/warm-load drift rather than a both-orders A/B
+acceptance. The isolated fixture and compile evidence above remain the direct
+evidence for the layout change.
