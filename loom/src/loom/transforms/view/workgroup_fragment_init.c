@@ -899,6 +899,91 @@ static bool loom_wfi_fill_loop(loom_module_t* module,
   return true;
 }
 
+static bool loom_wfi_simulate_fill_region(
+    loom_module_t* module, const loom_block_t* block,
+    const loom_wfi_view_t* view, const loom_wfi_env_t* env,
+    loom_wfi_coverage_t* coverage, bool* out_saw_store) {
+  *out_saw_store = false;
+  for (const loom_op_t* op = block->first_op; op != NULL; op = op->next_op) {
+    if (loom_scf_yield_isa(op)) {
+      continue;
+    }
+    if (loom_wfi_store_is_simple(op, view->view_value, module)) {
+      if (*out_saw_store) {
+        return false;
+      }
+      if (!loom_wfi_simulate_zero_store(module, op, view, env, coverage)) {
+        return false;
+      }
+      *out_saw_store = true;
+      continue;
+    }
+    const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
+    if (loom_traits_may_read(traits) || loom_traits_may_write(traits) ||
+        loom_scf_for_isa(op) || loom_scf_if_isa(op) ||
+        loom_kernel_barrier_isa(op)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool loom_wfi_fill_if(loom_module_t* module,
+                             const loom_op_t* if_op,
+                             const loom_wfi_view_t* view,
+                             const loom_wfi_env_t* base_env,
+                             loom_wfi_fill_t* out_fill,
+                             loom_wfi_coverage_t* coverage) {
+  if (!loom_scf_if_isa(if_op) || if_op->result_count != 0) {
+    return false;
+  }
+  const loom_region_t* then_region = loom_scf_if_then_region(if_op);
+  if (then_region == NULL || then_region->block_count != 1) {
+    return false;
+  }
+  const loom_block_t* then_block =
+      loom_region_const_entry_block(then_region);
+  const loom_region_t* else_region = loom_scf_if_else_region(if_op);
+  const loom_block_t* else_block = NULL;
+  if (else_region != NULL) {
+    if (else_region->block_count != 1) {
+      return false;
+    }
+    else_block = loom_region_const_entry_block(else_region);
+  }
+  bool any_store = false;
+  for (int64_t tid = 0; tid < base_env->threads; ++tid) {
+    loom_wfi_env_t env = *base_env;
+    env.tid = tid;
+    env.var_count = 0;
+    int64_t condition = 0;
+    if (!loom_wfi_eval_i64(module, loom_scf_if_condition(if_op), &env,
+                           &condition)) {
+      return false;
+    }
+    const loom_block_t* chosen = condition != 0 ? then_block : else_block;
+    if (chosen == NULL) {
+      continue;
+    }
+    bool saw_store = false;
+    if (!loom_wfi_simulate_fill_region(module, chosen, view, &env, coverage,
+                                       &saw_store)) {
+      return false;
+    }
+    any_store |= saw_store;
+  }
+  if (!any_store) {
+    return false;
+  }
+  *out_fill = (loom_wfi_fill_t){
+      .fill_op = (loom_op_t*)if_op,
+      .zero_store = NULL,
+      .fill_view_op = view->view_op,
+      .is_loop = false,
+  };
+  return true;
+}
+
 static bool loom_wfi_recognize_fill(loom_module_t* module,
                                     loom_op_t* candidate_op,
                                     const loom_wfi_view_t* view,
@@ -909,6 +994,10 @@ static bool loom_wfi_recognize_fill(loom_module_t* module,
   if (loom_scf_for_isa(candidate_op)) {
     return loom_wfi_fill_loop(module, candidate_op, view, base_env, out_fill,
                               coverage);
+  }
+  if (loom_scf_if_isa(candidate_op)) {
+    return loom_wfi_fill_if(module, candidate_op, view, base_env, out_fill,
+                            coverage);
   }
   if (!loom_wfi_store_is_simple(candidate_op, view->view_value, module)) {
     return false;

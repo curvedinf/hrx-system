@@ -95,3 +95,72 @@ kernel.def target(@target) @keeps_partial_zero_fill() {
   vector.fragment.store<result> %init, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
   kernel.return
 }
+
+// ====
+
+// A thread-guarded zero fill canonicalized to scf.if still covers the whole
+// tile when the active threads write every vector chunk.
+// RUN: pass workgroup-fragment-init
+
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @folds_guarded_zero_fill() {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : index
+  %offset_zero = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %chunks = index.constant 64 : index
+  %four = index.constant 4 : index
+  %two = index.constant 2 : index
+  %fifteen = index.constant 15 : index
+  %bytes = index.constant 1024 : offset
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %tile_view = buffer.view %storage[%offset_zero] : buffer -> view<16x16xf32>
+  %zero4 = vector.splatf 0.0 : vector<4xf32>
+  %thread = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %thread, %chunks : index
+  scf.if %active {
+    %elem = index.mul %thread, %four : index
+    %row0 = index.shrui %thread, %two : index
+    %row = index.assume %row0 [lt(%row0, %tile)] : index
+    %col0 = index.andi %elem, %fifteen : index
+    %col = index.assume %col0 [range(%col0, 0, 12), multiple_of(%col0, 4)] : index
+    vector.store %zero4, %tile_view[%row, %col] : vector<4xf32>, view<16x16xf32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %init = vector.fragment.load<init> %tile_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<4xf32>
+  %out = buffer.view %output[%offset_zero] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %init, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @folds_guarded_zero_fill() {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : index
+  %offset_zero = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %chunks = index.constant 64 : index
+  %four = index.constant 4 : index
+  %two = index.constant 2 : index
+  %fifteen = index.constant 15 : index
+  %bytes = index.constant 1024 : offset
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %tile_view = buffer.view %storage[%offset_zero] : buffer -> view<16x16xf32>
+  %zero4 = vector.splatf 0.0 : vector<4xf32>
+  %thread = kernel.workitem.id<x> : index
+  %active = index.cmp ult, %thread, %chunks : index
+  %23 = vector.splatf 0.0 : vector<4xf32>
+  %24 = vector.fragment<init> %23 shape [%tile, %tile] : vector<4xf32>
+  %out = buffer.view %output[%offset_zero] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %24, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}
