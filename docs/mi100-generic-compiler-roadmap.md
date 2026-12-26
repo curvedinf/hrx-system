@@ -2653,3 +2653,56 @@ recipe W1-W5 throughput, and includes clock/thermal drift.
   same 877 samples; `grouped_mxfp4_mma_wave64` normal totals stayed near the
   prior `27-30 ms` plus `12-13 ms` decode variant (two isolated 55 ms
   outliers in rank sessions 1 and 3 are capture noise, not code-path signal).
+
+## Round 25 — Fold power-of-two scaled index shifts
+
+Date: 2026-12-26
+
+### Scaled-coordinate right-shift canonicalization
+
+- `loom/src/loom/ops/index/canonicalize.c`: added a `index.shrui`
+  canonicalization for power-of-two scaled coordinates. When the shifted value
+  is proven non-negative in the unsigned target carrier and its producer is
+  `index.madd(x, 2^s, d)` or a scaled multiply/shift with `0 <= d < 2^s` and
+  `s <= k`, `(x * 2^s + d) >> k` folds to `x >> (k - s)` (or `x` when equal).
+  This removes the redundant high/block address chain produced by Q8_0 GEMV and
+  head-logits dequant loops: `block = ((block_index * 32 + 16) >> 5)` becomes
+  `block_index`, allowing the second weight payload address to CSE with the
+  first.
+- `loom/src/loom/ops/index/test/fold.loom-test`: added five cases covering full
+  and partial scaled shifts, explicit multiply scaling, bounded non-constant
+  addends below the scale, large addends that change the quotient, and unknown
+  ranges that must stay conservative.
+
+Targeted verification:
+- `//loom/src/loom/ops/index/test:fold` PASS and
+  `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1365 passed, 4 skipped).
+- Standalone model-root instruction counts (gfx908, Round 24 baseline vs
+  Round 25): `llm.portable.head_logits_rows` `2988 -> 2965` (-23),
+  `llm.portable.gemv_q8_0` `664 -> 652` (-12); `rows_q8_0`, `rows_q5_k`,
+  `packed_singleton_gemv`, `scaled_projection_q4k`, and `gemv_q4_0` were
+  unchanged.
+- Interleaved single-GPU `/tmp/gemv_bench.loom` A/B runs (3 alternating
+  pairs, dispatch-complete mean): Round 24 `89.04 us` average vs Round 25
+  `86.35 us` average (`-3.0%`).
+
+##### Generated server diagnostic (Round 25 vs Round 24)
+
+Source committed at `55d28871d0` before the probe. Four-rank `ep4multi10`
+booted at 09:53:08-09:53:16 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 09:56:03-09:58:05 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes are identical to `r24final`/`r23final`.
+Clock samples in this capture peaked at 1189 MHz (mean ~940 MHz) versus
+1404 MHz (mean ~970 MHz) in `r24final`, so the single-arm whole-model probe is
+clock-confounded and does not resolve the smaller canonicalization saving:
+cold prompt median `5444.05 -> 5676.97 ms`, warm-prefix prompt
+`33933.06 -> 35258.27 ms`, warmed prompt `375.01 -> 375.90 ms`; decode medians
+`40.9387 -> 41.8713`, `43.5346 -> 44.7044`, and
+`43.8346 -> 44.8504 ms/step`. The structural instruction reduction and
+controlled fixture A/B are the Round 25 evidence; bitwise identity across all
+prompts confirms the shift fold preserves results.
