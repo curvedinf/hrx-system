@@ -1057,6 +1057,72 @@ def _v_add3_u32_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_ternary_bitwise_overlay(
+    *,
+    descriptor_key: str,
+    instruction_name: str,
+    mnemonic: str,
+    semantic_tag: str,
+    source_names: tuple[str, str, str],
+) -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key=descriptor_key,
+        instruction_name=instruction_name,
+        mnemonic=mnemonic,
+        encoding_name="ENC_VOP3",
+        semantic_tag=semantic_tag,
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand(source_names[0])),
+            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand(source_names[1])),
+            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand(source_names[2])),
+        ),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_lshl_or_b32_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_ternary_bitwise_overlay(
+        descriptor_key="amdgpu.v_lshl_or_b32",
+        instruction_name="V_LSHL_OR_B32",
+        mnemonic="v_lshl_or_b32",
+        semantic_tag="integer.shl.or.u32",
+        source_names=("value", "shift", "other"),
+    )
+
+
+def _v_add_lshl_u32_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_ternary_bitwise_overlay(
+        descriptor_key="amdgpu.v_add_lshl_u32",
+        instruction_name="V_ADD_LSHL_U32",
+        mnemonic="v_add_lshl_u32",
+        semantic_tag="integer.add.shl.u32",
+        source_names=("lhs", "rhs", "shift"),
+    )
+
+
+def _v_and_or_b32_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_ternary_bitwise_overlay(
+        descriptor_key="amdgpu.v_and_or_b32",
+        instruction_name="V_AND_OR_B32",
+        mnemonic="v_and_or_b32",
+        semantic_tag="integer.and.or.u32",
+        source_names=("lhs", "mask", "other"),
+    )
+
+
+def _v_or3_b32_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_ternary_bitwise_overlay(
+        descriptor_key="amdgpu.v_or3_b32",
+        instruction_name="V_OR3_B32",
+        mnemonic="v_or3_b32",
+        semantic_tag="integer.or3.u32",
+        source_names=("lhs", "rhs", "third"),
+    )
+
+
 def _v_add_co_u32_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_add_co_u32",
@@ -8538,6 +8604,7 @@ __all__ = (
     "_v_add_co_u32_overlay",
     "_v_add3_u32_literal_overlay",
     "_v_add3_u32_overlay",
+    "_v_add_lshl_u32_overlay",
     "_v_add_f16_overlay",
     "_v_add_f32_literal_overlay",
     "_v_add_f32_overlay",
@@ -8549,6 +8616,7 @@ __all__ = (
     "_v_and_b32_literal_overlay",
     "_v_and_b32_overlay",
     "_v_and_b32_src0_inline_overlay",
+    "_v_and_or_b32_overlay",
     "_v_ashrrev_i32_literal_overlay",
     "_v_ashrrev_i32_overlay",
     "_v_ashrrev_i32_src0_inline_overlay",
@@ -8703,6 +8771,7 @@ __all__ = (
     "_v_permlanex16_b32_src12_inline_overlay",
     "_v_lshl_add_u32_shift_immediate_overlay",
     "_v_lshl_add_u32_shift_immediate_src2_literal_overlay",
+    "_v_lshl_or_b32_overlay",
     "_v_lshlrev_b32_literal_overlay",
     "_v_lshlrev_b32_overlay",
     "_v_lshlrev_b32_src0_16_low16_overlay",
@@ -8762,6 +8831,7 @@ __all__ = (
     "_v_or_b32_literal_overlay",
     "_v_or_b32_overlay",
     "_v_or_b32_src0_inline_overlay",
+    "_v_or3_b32_overlay",
     "_v_rcp_f32_overlay",
     "_v_rcp_f64_overlay",
     "_v_readfirstlane_b32_overlay",

@@ -226,6 +226,10 @@ _AMDGPU_CONTRACT_DESCRIPTOR_OVERLAY_BUILDERS: dict[
     **_contract_overlay_builders_from_overlays(_integer_bit_count_overlays()),
     "amdgpu.v_alignbit_b32": _v_alignbit_b32_overlay,
     **_contract_overlay_builders_from_overlays(_integer_bitwise_shift_overlays()),
+    "amdgpu.v_lshl_or_b32": _v_lshl_or_b32_overlay,
+    "amdgpu.v_add_lshl_u32": _v_add_lshl_u32_overlay,
+    "amdgpu.v_and_or_b32": _v_and_or_b32_overlay,
+    "amdgpu.v_or3_b32": _v_or3_b32_overlay,
     **_contract_overlay_builders_from_overlays(
         _v_cvt_f32_packed8_selection_overlays("ocp", op_sel_field="OPSEL")
     ),

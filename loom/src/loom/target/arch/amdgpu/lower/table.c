@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "loom/codegen/low/builder.h"
 #include "loom/ir/context.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amdgpu/lower/bitpack.h"
@@ -844,6 +845,81 @@ static iree_status_t loom_amdgpu_table_lookup_emit_permute(
   return iree_ok_status();
 }
 
+typedef struct loom_amdgpu_table_lookup_selector_cache_t {
+  // Low block containing the materialized selector constants.
+  const loom_block_t* block;
+  // VGPR holding 0x04040404 for the shifted per-byte index mask.
+  loom_value_id_t mask_register;
+  // SGPR holding 0x03020100 for the per-byte merge base selector.
+  loom_value_id_t base_register;
+} loom_amdgpu_table_lookup_selector_cache_t;
+
+static int loom_amdgpu_table_lookup_selector_cache_state_key;
+
+static iree_status_t loom_amdgpu_table_lookup_selector_cache(
+    loom_low_lower_context_t* context,
+    loom_amdgpu_table_lookup_selector_cache_t** out_cache) {
+  *out_cache = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_lower_get_or_allocate_target_state(
+      context, &loom_amdgpu_table_lookup_selector_cache_state_key,
+      sizeof(**out_cache), (void**)out_cache));
+  const loom_block_t* block =
+      loom_low_lower_context_builder(context)->ip.block;
+  if ((*out_cache)->block != block) {
+    **out_cache = (loom_amdgpu_table_lookup_selector_cache_t){
+        .block = block,
+        .mask_register = LOOM_VALUE_ID_INVALID,
+        .base_register = LOOM_VALUE_ID_INVALID,
+    };
+  }
+  return iree_ok_status();
+}
+
+static uint32_t loom_amdgpu_table_lookup_permute_tree_merge_count(
+    const loom_amdgpu_table_lookup_plan_t* plan) {
+  if (plan->table_register_count <= 2u) {
+    return 0;
+  }
+  uint32_t level_count = (plan->table_register_count + 1u) / 2u;
+  uint32_t merge_count = 0;
+  while (level_count > 1u) {
+    const uint32_t next_count = (level_count + 1u) / 2u;
+    merge_count += next_count;
+    level_count = next_count;
+  }
+  return merge_count * plan->result_register_count;
+}
+
+static iree_status_t loom_amdgpu_table_lookup_prepare_selector_constants(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_value_id_t* out_mask_register, loom_value_id_t* out_base_register) {
+  *out_mask_register = LOOM_VALUE_ID_INVALID;
+  *out_base_register = LOOM_VALUE_ID_INVALID;
+  loom_amdgpu_table_lookup_selector_cache_t* cache = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_table_lookup_selector_cache(context, &cache));
+  if (cache->mask_register != LOOM_VALUE_ID_INVALID &&
+      cache->base_register != LOOM_VALUE_ID_INVALID) {
+    *out_mask_register = cache->mask_register;
+    *out_base_register = cache->base_register;
+    return iree_ok_status();
+  }
+
+  loom_type_t vgpr_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(loom_amdgpu_make_vgpr_type(context, &vgpr_type));
+  loom_type_t sgpr_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &sgpr_type));
+  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
+      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32,
+      UINT32_C(0x04040404), vgpr_type, &cache->mask_register));
+  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
+      context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B32,
+      UINT32_C(0x03020100), sgpr_type, &cache->base_register));
+  *out_mask_register = cache->mask_register;
+  *out_base_register = cache->base_register;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_amdgpu_table_lookup_emit_permute_tree_register(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_table_lookup_plan_t* plan,
@@ -856,6 +932,30 @@ static iree_status_t loom_amdgpu_table_lookup_emit_permute_tree_register(
     return loom_amdgpu_table_lookup_emit_permute(
         context, source_op, plan, high_table, table_registers[0],
         index_register, lane_type, out_result_register);
+  }
+
+  loom_low_lower_resolved_descriptor_t and_or_descriptor = {0};
+  bool and_or_present = false;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
+      context, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_OR_B32, &and_or_descriptor,
+      &and_or_present));
+  loom_value_id_t mask_register = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t base_register = LOOM_VALUE_ID_INVALID;
+  bool use_fused_merge_selector = false;
+  if (and_or_present) {
+    loom_amdgpu_table_lookup_selector_cache_t* cache = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_table_lookup_selector_cache(context, &cache));
+    const bool constants_ready =
+        cache->mask_register != LOOM_VALUE_ID_INVALID &&
+        cache->base_register != LOOM_VALUE_ID_INVALID;
+    if (constants_ready ||
+        loom_amdgpu_table_lookup_permute_tree_merge_count(plan) >= 2u) {
+      IREE_RETURN_IF_ERROR(
+          loom_amdgpu_table_lookup_prepare_selector_constants(
+              context, source_op, &mask_register, &base_register));
+      use_fused_merge_selector = true;
+    }
   }
 
   loom_value_id_t low_selector = LOOM_VALUE_ID_INVALID;
@@ -879,19 +979,29 @@ static iree_status_t loom_amdgpu_table_lookup_emit_permute_tree_register(
   loom_value_id_t* next = next_level;
   uint32_t selection_bit = 3u;
   while (level_count > 1u) {
-    const uint32_t selection_mask = UINT32_C(0x01010101) << selection_bit;
-    loom_value_id_t selected_bits = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
-        index_register, selection_mask, lane_type, &selected_bits));
-    loom_value_id_t selector_offset = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_shift(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHRREV_B32_LIT,
-        selection_bit - 2u, selected_bits, lane_type, &selector_offset));
     loom_value_id_t merge_selector = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32_LIT,
-        selector_offset, UINT32_C(0x03020100), lane_type, &merge_selector));
+    if (use_fused_merge_selector) {
+      loom_value_id_t selector_offset = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_shift(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHRREV_B32_LIT,
+          selection_bit - 2u, index_register, lane_type, &selector_offset));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_resolved_vgpr_ternary(
+          context, source_op, &and_or_descriptor, selector_offset, mask_register,
+          base_register, lane_type, &merge_selector));
+    } else {
+      const uint32_t selection_mask = UINT32_C(0x01010101) << selection_bit;
+      loom_value_id_t selected_bits = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_LIT,
+          index_register, selection_mask, lane_type, &selected_bits));
+      loom_value_id_t selector_offset = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_shift(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_LSHRREV_B32_LIT,
+          selection_bit - 2u, selected_bits, lane_type, &selector_offset));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32_LIT,
+          selector_offset, UINT32_C(0x03020100), lane_type, &merge_selector));
+    }
 
     uint32_t next_count = 0;
     for (uint32_t i = 0; i < level_count; i += 2u) {

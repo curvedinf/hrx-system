@@ -328,6 +328,10 @@ def _cdna_core_overlays(
             include_vop3_literal_forms=False, shift_b64_register_count=255
         ),
         *_integer_bitwise_permute_overlays(include_vop3_literal_forms=False),
+        _v_lshl_or_b32_overlay(),
+        _v_add_lshl_u32_overlay(),
+        _v_and_or_b32_overlay(),
+        _v_or3_b32_overlay(),
         *_v_binary_f32_overlays(),
         *_v_binary_f64_overlays(),
         *_floating_arithmetic_support_overlays(null_destination=False),

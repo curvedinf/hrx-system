@@ -7631,6 +7631,92 @@ def test_cdna_sdwa_f16_output_descriptors_pack_low_and_preserve_high() -> None:
         assert descriptor_keys.isdisjoint(keys), target
 
 
+def test_cdna_ternary_bitwise_descriptors_cover_vop3_sources() -> None:
+    expected = {
+        "amdgpu.v_lshl_or_b32": (
+            "V_LSHL_OR_B32",
+            "integer.shl.or.u32",
+            ("value", "shift", "other"),
+        ),
+        "amdgpu.v_add_lshl_u32": (
+            "V_ADD_LSHL_U32",
+            "integer.add.shl.u32",
+            ("lhs", "rhs", "shift"),
+        ),
+        "amdgpu.v_and_or_b32": (
+            "V_AND_OR_B32",
+            "integer.and.or.u32",
+            ("lhs", "mask", "other"),
+        ),
+        "amdgpu.v_or3_b32": (
+            "V_OR3_B32",
+            "integer.or3.u32",
+            ("lhs", "rhs", "third"),
+        ),
+    }
+    rematerializable_result = Constraint(
+        ConstraintKind.REMATERIALIZABLE,
+        lhs_operand_index=0,
+    )
+    for target in ("cdna1", "cdna2", "cdna3", "cdna4", "gfx9_4_generic"):
+        overlays = {
+            overlay.descriptor_key: overlay
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        for descriptor_key, (
+            instruction_name,
+            semantic_tag,
+            source_names,
+        ) in expected.items():
+            descriptor = overlays[descriptor_key]
+            assert descriptor.instruction_name == instruction_name, target
+            assert descriptor.mnemonic == descriptor_key.removeprefix("amdgpu."), (
+                target
+            )
+            assert descriptor.semantic_tag == semantic_tag, target
+            assert descriptor.encoding_name == "ENC_VOP3", target
+            assert tuple(
+                operand.xml_field_name for operand in descriptor.operands
+            ) == ("VDST", "SRC0", "SRC1", "SRC2"), target
+            assert tuple(
+                operand.descriptor_operand.field_name
+                for operand in descriptor.operands
+            ) == ("dst", *source_names), target
+            result = descriptor.operands[0].descriptor_operand
+            assert {alt.reg_class for alt in result.reg_alts} == {_REG_VGPR}, target
+            for source in descriptor.operands[1:]:
+                assert {alt.reg_class for alt in source.descriptor_operand.reg_alts} == {
+                    _REG_SGPR,
+                    _REG_VGPR,
+                }, (target, descriptor_key)
+            assert descriptor.operand_forms == (), (target, descriptor_key)
+            assert rematerializable_result in descriptor.constraints, (
+                target,
+                descriptor_key,
+            )
+            assert DescriptorFlag.DEAD_REMOVABLE in descriptor.flags, (
+                target,
+                descriptor_key,
+            )
+
+    for target in (
+        "rdna3",
+        "gfx11_generic",
+        "gfx12_generic",
+        "rdna3_5",
+        "rdna4m",
+        "rdna4",
+        "rdna4_gfx125x",
+        "rdna4_gfx1250_a0",
+        "rdna4_gfx1251",
+    ):
+        descriptor_keys = {
+            overlay.descriptor_key
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        assert not any(key in descriptor_keys for key in expected), target
+
+
 def test_cdna_sdwa_conversion_descriptors_select_subword_sources() -> None:
     expected = {
         "amdgpu.v_cvt_f32_i32.sdwa": (
