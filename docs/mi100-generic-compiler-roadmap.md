@@ -3330,3 +3330,38 @@ Served verification:
   loop still issues between them; the iter-arg prefetch design was measured
   first on the fixture and was slower (`3890.6 -> 4007.7 us`), so it was not
   adopted. Next lever for this kernel is reduction interleaving.
+
+## Round 36 — Measurements that scope the remaining macro64 work (no landing)
+
+Date: 2026-12-26
+
+- **K-loop ordering (fixture `/tmp/macro64_swap.loom`, hand-edited copy of
+  `/tmp/route_u4/macro64_bench_new.loom`)**: the macro64 K loop issues the
+  next-panel staging (`scf.if %more { mma.stage }`: global loads, dependent
+  LDS stores and their `s_waitcnt`) *before* the four MFMAs, so in-order issue
+  stalls the MFMAs on the staging loads. Moving the staging block after the
+  MFMAs (before the workgroup barrier):
+  - `q8_m512_k768_n4096` (24 panels): `194.3 -> 206.6 us` (`+6.3%`)
+  - `q8_m512_k4096_n1024` (128 panels): `450.1 -> 422.7 us` (`-6.1%`)
+  The right order depends on panel count; a shape-keyed order (compute first
+  when the static panel count is large) is the follow-up, not an unconditional
+  swap.
+- **Why the swizzle is not a constant change**: for the MFMA 16x16x16 f16 RHS
+  fragment a wave reads 16 rows x 8 B at one K offset; with a 128 B row stride
+  all 16 lanes hit the same bank pair (16-way conflict, the measured +70% when
+  the pad was removed), and the 8 B pad makes row r start at bank 2r. A
+  space-free equivalent must rotate/XOR the K offset by the row index, which
+  is not expressible in `encoding.layout.strided`; it needs a new address
+  layout encoding consumed by `linearize_view_accesses` and the AMDGPU
+  `fragment_memory` address code (layout/address/plan), i.e. a cross-cutting
+  representation change rather than a tuning knob.
+- **GDN reduction interleave ceiling** (fixture `/tmp/gdn_1red.loom`, norm
+  reduction removed as a bound): `3656.5 -> 3276.4 us` (`-10.4%` at idle
+  clocks, ~4-5% served) for sharing `ds_bpermute` round trips and `lgkmcnt`
+  waits between the dot and norm reductions.
+
+Served baseline for the next rounds (Round 35, `4d8118d5d5`): cold decode
+`32.60 ms/step` (~30.7 tok/s), cold prefill `5224 ms` (~620 tok/s),
+warm-prefix prefill `32.9 s` (~533 tok/s); long-prompt non-collective device
+time `6205 ms` per capture (macro64 31%, GDN 20%, grouped 18%, convolution
+8%, attention 7%, topk 5%).
