@@ -1390,3 +1390,116 @@ compiler binary vs Round 10 compiler binary interleaved base/new three times):
   320 vector ALU instructions in the hot packed-dequant/replay body; the
   fixture timing has expected single-dispatch variance on the 105 W-capped
   host and is recorded as codegen evidence rather than a served-model claim.
+
+## Round 11 — Transpose small RHS workgroup tiles and coalesce interleaved disjoint views
+
+Date: 2026-12-26
+
+### In-place RHS tile transpose and disjoint-stream store coalescing
+
+- `loom/src/loom/transforms/view/workgroup_rhs_layout.c`: extended the
+  bank-aware RHS workgroup layout pass beyond bank-period row strides. When
+  an allocation's views are only consumed by one RHS fragment load and
+  ordinary view accesses (no LHS fragment load or fragment store), a rank-2
+  view with `columns <= rows` and a non-bank-period stride is transposed in
+  place to `encoding.layout.strided [1, columns]`. The transposed footprint is
+  checked to fit inside the original row-major footprint, so views with zero,
+  dynamic, or distinct base offsets and multiple disjoint slices can be
+  transposed without growing or rebasing the allocation. Bank-period strides
+  retain the existing padded/expanded path. This turns RHS fragment gathers
+  (four strided `ds_read_u16` plus mask/shift/pack ops) into one contiguous
+  `ds_read_b64`, and makes scalar column stores contiguous along the tile
+  rows.
+- `loom/src/loom/transforms/view/memory_coalescing.c`: store coalescing now
+  skips interleaved ordinary stores to provably disjoint views while collecting
+  adjacent stores for one view. Disjointness uses exact symbolic base-offset
+  differences when available, plus a bounded structural offset-addition
+  difference modulo 2^64 that remains valid for wrapping offset carriers;
+  only rank-1 unencoded static views of the same `buffer.view` root are
+  considered. The combined store is still emitted at the last member's
+  position, preserving order against every non-disjoint operation.
+- `loom/src/loom/ops/vector/construction.{h,c}` and
+  `loom/src/loom/transforms/vector/combine_patterns.c`: added a pre-legalize
+  combine pattern folding `vector.from_elements` of contiguous static lane
+  extracts (including fact-proven constant dynamic indices) into
+  `vector.slice` of the source. Keeping this out of canonicalization preserves
+  the `vector-to-scalar,canonicalize` fallback contract, while post-unroll
+  combine removes the extract/repack round trip when coalescing builds a
+  wider vector from sliced stores.
+- Tests: expanded
+  `loom/src/loom/transforms/view/test/workgroup_rhs_layout.loom-test`
+  (in-place 16x16 transpose with nonzero view offsets, unchanged 16x32
+  growing transpose, and LHS-fragment exclusion), added interleaved
+  disjoint/overlapping/dynamic-offset cases to
+  `loom/src/loom/transforms/view/test/load_coalescing.loom-test`, added
+  `loom/src/loom/transforms/vector/test/from_elements_slice.loom-test`
+  (static/constant-dynamic slices, non-contiguous, mixed-source, and truly
+  dynamic index cases), and updated the source-combine pattern count in
+  `loom/src/loom/transforms/cleanup/patterns_test.cc`.
+- Updated goldens: `transpose_gfx950.loom-test` now emits one
+  `ds_read_b128` for the transposed BF16 RHS view instead of two
+  `ds_read_b64_tr_b16` loads; `native_invocation_facts.loom-test` records the
+  existing adjacent-view store coalescing as one `global_store_b64` (its
+  previous golden also failed on the pre-change tree); six
+  grouped-MXFP4-related goldens were already updated in Round 10.
+
+Targeted verification:
+- `//loom/src/loom/transforms/cleanup:patterns_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/lower/fragment_memory:transpose_gfx950_loom_test`
+  PASS
+- `//loom/src/loom/target/arch/amdgpu/test:native_invocation_facts` PASS
+- `//loom/src/loom/transforms/view/test:all` PASS
+- `//loom/src/loom/transforms/vector/test:all` PASS
+- `//loom/src/loom/ops/vector:all` PASS
+- `//loom/src/loom/transforms/scf/test:all` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (470 passed,
+  3 skipped)
+- `//loom/src/loom/transforms/... //loom/src/loom/ops/... //loom/src/loom/target/arch/amdgpu/...`
+  PASS (1139 passed, 4 skipped)
+- Differential hardware check (`/tmp/r11_frag_check.loom`): a 64-thread gfx908
+  kernel stages a 16x16 tile through two disjoint workgroup views with
+  interleaved unrolled scalar stores, reads both with RHS fragment loads, and
+  writes all 512 i16 outputs; compared bitwise against an independent scalar
+  oracle: PASS. Compiled assembly contains `ds_write_b16 = 0`,
+  `ds_write_b128 = 4`, `ds_write_b64 = 0`, `ds_read_u16 = 0`,
+  `ds_read_b64 = 2`, `v_swap_b32 = 0` (112 instructions total).
+- Served package compile smoke: `ep4multi10` four-rank package boots
+  `models=4 kernels=712 compile_errors=0 compile_warnings=0`.
+
+##### Generated server diagnostic (Round 10 + Round 11 cumulative)
+
+Source committed at `8e63bdefa0` before the probe. Source at `9fc0bb7ea7`
+(Round 10) had no served probe, so the `r11probe` probe (04:02–04:04 UTC)
+is compared with `r9probe` at `f67e97224e` and measures Rounds 10–11
+cumulatively; four-rank `ep4multi10`, known-answer request correct and
+identical on all ranks (sha `d085963076de7bb2`), all content hashes identical.
+This is a greedy C1 diagnostic on the 105 W-capped host, not recipe W1–W5
+throughput, and includes clock/thermal drift.
+  - W5 cold prompt median `6118.07 -> 5854.27 ms` (`-4.31%`; per-prompt
+    `6048.13/6118.07/6190.04 -> 5820.21/5854.27/5912.59 ms`), decode median
+    `49.702 -> 47.091 ms/step` (`-5.25%`; `49.216/49.702/50.075 ->
+    46.705/47.091/47.508`).
+  - 17.5k warm-prefix prompt median `37920.31 -> 36358.55 ms` (`-4.12%`),
+    warmed decode median `52.573 -> 50.294 ms/step` (`-4.34%`).
+  - Warmed prompt median `428.58 -> 401.59 ms` (`-6.30%`), warmed decode
+    median `53.177 -> 50.634 ms/step` (`-4.78%`).
+
+Isolated code-generation evidence (`/tmp/group_linked3.loom`,
+`@timing_grp_active64`, gfx908, compile report details):
+- Before (Round 10, `/tmp/grp_r10_new2`): 2662 instructions, 1993 vector ALU,
+  77 local-memory descriptors, 101 VGPR / 20% occupancy, spills 0; inner MMA
+  loop used 16 `ds_read_u16` gathers and 32 scalar `ds_write_b16` stores.
+- After (Round 11, `/tmp/grp_r11d_new`): 2580 instructions (`-82`, `-3.1%`),
+  1929 vector ALU (`-64`, `-3.2%`), 37 local-memory descriptors (`-40`),
+  101 scheduled peak live units -> 98, final allocation 112 VGPR with 14
+  alignment overhead units, spills 0, occupancy 20% unchanged; inner MMA loop
+  uses 8 `ds_read_b64` and 4 `ds_write_b128` with no `ds_read_u16`/
+  `ds_write_b16`.
+- Isolated fixture A/B (`@timing_grp_active64`, dispatch_complete, batch 1,
+  warmup 1, one measured iteration, clean-HEAD Round 10 binary `/tmp/lb_r10_new`
+  vs Round 11 binary `/tmp/lb_r11c_new`, interleaved three times):
+  p50 ns old `[117049, 114360, 99429]` median `114360`, new `[109410, 107110,
+  107800]` median `107800` (`-5.74%`); mean ns old median `115322.3`, new
+  median `109432.0` (`-5.11%`). Single-dispatch fixture variance on the
+  105 W-capped host is large (one old outlier at 99.4 us), so the structural
+  instruction/local-memory reduction is the direct evidence.
