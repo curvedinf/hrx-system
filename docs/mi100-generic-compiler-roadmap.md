@@ -2706,3 +2706,73 @@ cold prompt median `5444.05 -> 5676.97 ms`, warm-prefix prompt
 `43.8346 -> 44.8504 ms/step`. The structural instruction reduction and
 controlled fixture A/B are the Round 25 evidence; bitwise identity across all
 prompts confirms the shift fold preserves results.
+
+## Round 26 — Pad bank-conflicting workgroup vector groups
+
+Date: 2026-12-26
+
+### Aligned group padding for 128-bit workgroup vector reads
+
+- `loom/src/loom/transforms/view/workgroup_vector_layout.{h,c}`: added the
+  `workgroup-vector-layout` function pass for AMDGPU workgroup scratch
+  allocations shared by rank-2 linear views and a rank-3 grouped vector view.
+  When the grouped view has a dense 32-element innermost group, its group
+  dimension is the width shifted right by five, and accesses are scalar
+  `view.load`/`view.store` on the linear views plus 32-lane `vector.load` or
+  `vector.store` starting at the group origin of the grouped view, the pass
+  rewrites every view to a dense `[outer][groups][36]` shape. Linear scalar
+  indices are rewritten as `[outer_index, k >> 5, k & 31]`; the extra four
+  32-bit elements (16 bytes) per group preserve 16-byte alignment and rotate
+  the starting bank by four banks per group so 128-bit LDS reads avoid the
+  bank-period collision. The workgroup allocation byte length is widened to
+  the padded footprint. Other view ranks, non-zero view offsets, non-32-lane
+  vectors, non-origin vector accesses, and mismatched width/group expressions
+  are rejected.
+- `loom/src/loom/transforms/view/test/workgroup_vector_layout.loom-test`:
+  added positive padding coverage plus negative cases for a wrong width shift,
+  a narrow vector read, and a non-zero linear view byte offset.
+- `loom/src/loom/target/pipeline.c`: runs `workgroup-vector-layout` after
+  `workgroup-rhs-layout` during source preparation before legalization and
+  view linearization. Registered in the builtin pass registry.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:test` and
+  `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1366 passed, 4 skipped).
+- Standalone `/tmp/topk_bench.loom` (gfx908; `topk_bench_kernel` with width
+  3072, experts 512, topk 10):
+  - tiles 11: Round 25 baseline p50 `1006.9/1018.3/1022.5 us` (three runs)
+    -> Round 26 `522.2/517.9 us` (two runs), ~`-49%`.
+  - 512-token tiles 171 fixture: p50 `2166.0` -> `1042.9 us` (`-51.8%`),
+    mean `2162.6` -> `1036.8 us`; correctness PASS.
+  - Direct fixture ablation replacing the grouped-view LDS `vector.load` with
+    a splatted scalar dropped p50 `1011` -> `508 us`, confirming LDS bank
+    service was the dominant cost; replacing the global `w` load left runtime
+    unchanged (`1043 us`).
+  - ELF metadata: `.group_segment_fixed_size` rose `55776 -> 61920` bytes
+    (still under the 65536-byte target limit), VGPR `80 -> 76`, code size
+    `2368 -> 2541` instructions; the padded view trades extra address
+    arithmetic for conflict-free 128-bit LDS service.
+
+##### Generated server diagnostic (Round 26 vs Round 24/25)
+
+Source committed at `21ca636441` before the probe. Four-rank `ep4multi10`
+booted at 10:20:54-10:21:02 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 10:22:23-10:24:20 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes are identical to `r25final`/`r24final`.
+- W5 cold prompt median: `5444.05` (r24) / `5676.97` (r25) ->
+  `5248.76 ms` (r26; trials `5216.05/5248.76/5291.72`), `-3.6%` vs r24 and
+  `-7.5%` vs r25.
+- 17.5k warm-prefix prompt median: `33933.06` (r24) / `35258.27` (r25) ->
+  `32811.75 ms`, `-3.3%` vs r24 and `-6.9%` vs r25.
+- Warmed prompt median: `375.01` (r24) / `375.90` (r25) ->
+  `352.62 ms` (trials `351.77/352.62/357.46`), `-6.0%` vs r24.
+- Decode medians stayed flat within clock/drift, as expected for an
+  allocation-local layout pass: W5 cold `40.9387 -> 40.6081 ms/step`,
+  warm-prefix `43.5346 -> 43.4414`, warmed `43.8346 -> 43.8596`.
+- Clock samples averaged ~956 MHz (peak 1189) vs r24 ~970 MHz (peak 1404), so
+  the prompt improvement occurred despite slightly lower average clock.
