@@ -1,0 +1,165 @@
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+func.def @vector_lshl_or_shift_imm(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %shift = vector.splati 4 : vector<1xi32>
+  %shifted = vector.shli %a, %shift : vector<1xi32>
+  %result = vector.ori %shifted, %b : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_lshl_or_shift_imm(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_lshl_or_b32_shift_imm %a, %b, 4
+  return %result
+}
+
+// ====
+
+func.def @vector_and_or_mask_imm(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %mask = vector.splati 3 : vector<1xi32>
+  %masked = vector.andi %a, %mask : vector<1xi32>
+  %result = vector.ori %b, %masked : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_and_or_mask_imm(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_and_or_b32_mask_imm %a, %b, 3
+  return %result
+}
+
+// ====
+
+func.def @vector_or3_chain(%a: vector<1xi32>, %b: vector<1xi32>, %c: vector<1xi32>) -> (vector<1xi32>) {
+  %partial = vector.ori %a, %b : vector<1xi32>
+  %result = vector.ori %partial, %c : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_or3_chain(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_or3_b32 %a, %b, %c
+  return %result
+}
+
+// ====
+
+func.def @vector_lshl_or_shared_not_fused(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>, vector<1xi32>) {
+  %shift = vector.splati 4 : vector<1xi32>
+  %shifted = vector.shli %a, %shift : vector<1xi32>
+  %result = vector.ori %shifted, %b : vector<1xi32>
+  func.return %result, %shifted : vector<1xi32>, vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_lshl_or_shared_not_fused(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %shifted = v_lshlrev_b32_src0_inline %a, 4
+  %result = v_or_b32 %shifted, %b
+  return %result, %shifted
+}
+
+// ====
+
+func.def @scalar_lshl_or_shift_imm(%a: i32, %b: i32) -> (i32) {
+  %shift = scalar.constant 4 : i32
+  %shifted = scalar.shli %a, %shift : i32
+  %result = scalar.ori %b, %shifted : i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @scalar_lshl_or_shift_imm(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_lshl_or_b32_shift_imm %a, %b, 4
+  return %result
+}
+
+// ====
+
+func.def @scalar_and_or_mask_imm(%a: i32, %b: i32) -> (i32) {
+  %mask = scalar.constant 15 : i32
+  %masked = scalar.andi %a, %mask : i32
+  %result = scalar.ori %masked, %b : i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @scalar_and_or_mask_imm(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_and_or_b32_mask_imm %a, %b, 15
+  return %result
+}
+
+// ====
+
+func.def @vector_and_or_large_mask_falls_back(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %mask = vector.splati 252645135 : vector<1xi32>
+  %masked = vector.andi %a, %mask : vector<1xi32>
+  %result = vector.ori %masked, %b : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_and_or_large_mask_falls_back(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %masked = v_and_b32_lit %a, 252645135
+  %result = v_or_b32 %masked, %b
+  return %result
+}
+
+// ====
+
+func.def @vector_lshl_or_dynamic_shift_falls_back(%a: vector<1xi32>, %shift: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %shifted = vector.shli %a, %shift : vector<1xi32>
+  %result = vector.ori %shifted, %b : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_lshl_or_dynamic_shift_falls_back(%a: reg<amdgpu.vgpr>, %shift: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %shifted = v_lshlrev_b32 %shift, %a
+  %result = v_or_b32 %shifted, %b
+  return %result
+}
+
+// ====
+
+func.def @vector_lshl_or_rhs_operand(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %shift = vector.splati 2 : vector<1xi32>
+  %shifted = vector.shli %a, %shift : vector<1xi32>
+  %result = vector.ori %b, %shifted : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_lshl_or_rhs_operand(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_lshl_or_b32_shift_imm %a, %b, 2
+  return %result
+}
+
+// ====
+
+func.def @vector_and_or_mask_lhs(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %mask = vector.splati 48 : vector<1xi32>
+  %masked = vector.andi %mask, %a : vector<1xi32>
+  %result = vector.ori %masked, %b : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @vector_and_or_mask_lhs(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_and_or_b32_mask_imm %a, %b, 48
+  return %result
+}
+
+// ====
+
+func.def @scalar_and_or_mask_lhs(%a: i32, %b: i32) -> (i32) {
+  %mask = scalar.constant 48 : i32
+  %masked = scalar.andi %mask, %a : i32
+  %result = scalar.ori %b, %masked : i32
+  func.return %result : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @scalar_and_or_mask_lhs(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_and_or_b32_mask_imm %a, %b, 48
+  return %result
+}

@@ -140,6 +140,8 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_mad_u32_u24.src0_inline",
     "amdgpu.v_mad_u32_u24.src1_inline",
     "amdgpu.v_lshl_add_u32.shift_imm",
+    "amdgpu.v_lshl_or_b32.shift_imm",
+    "amdgpu.v_and_or_b32.mask_imm",
     "amdgpu.v_min_i32",
     "amdgpu.v_min_i32.src0_inline",
     "amdgpu.v_min_i32.lit",
@@ -1897,6 +1899,111 @@ def _scalar_add3_rules() -> tuple[DescriptorRule, ...]:
         )
     return tuple(rules)
 
+def _scalar_bitwise_ternary_rules() -> tuple[DescriptorRule, ...]:
+    lshl_or = _descriptor("amdgpu.v_lshl_or_b32.shift_imm")
+    and_or = _descriptor("amdgpu.v_and_or_b32.mask_imm")
+    rules: list[DescriptorRule] = []
+    for parent_field, other_field in (("lhs", "rhs"), ("rhs", "lhs")):
+        producer = SourceNode.exclusive_definition(
+            "producer",
+            source_op=scalar_bitwise.scalar_shli,
+            parent_operand=ValueRef.operand(parent_field),
+            node_result=ValueRef.result("result"),
+            guards=(
+                Guard.value_type("lhs", _I32),
+                Guard.value_type("rhs", _I32),
+                Guard.value_type("result", _I32),
+                Guard.value_exact_i64("rhs"),
+                Guard.value_i64_range("rhs", 0, 31),
+            ),
+        )
+        rules.append(
+            DescriptorRule(
+                source_op=scalar_bitwise.scalar_ori,
+                descriptor=lshl_or,
+                source_nodes=(producer,),
+                priority=2,
+                guards=(
+                    *_typed_binary_guards(_I32),
+                    Guard.low_value_register_class("result", "amdgpu.vgpr"),
+                    Guard.value_not_exact_i64(other_field),
+                    Guard.descriptor_available(lshl_or),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=lshl_or,
+                        operands={
+                            "value": ValueRef.operand(
+                                "lhs", source_node="producer"
+                            ),
+                            "other": ValueRef.operand(other_field),
+                        },
+                        results={"dst": ValueRef.result("result")},
+                        immediates={
+                            "shift": ValueProject.exact_i64(
+                                "rhs"
+                            ).in_source_node("producer")
+                        },
+                        form=DescriptorEmitForm.OP,
+                        operand_materialization=(
+                            DescriptorOperandMaterialization.TARGET
+                        ),
+                    ),
+                ),
+            )
+        )
+        for mask_field, value_field in (("rhs", "lhs"), ("lhs", "rhs")):
+            producer = SourceNode.exclusive_definition(
+                "producer",
+                source_op=scalar_bitwise.scalar_andi,
+                parent_operand=ValueRef.operand(parent_field),
+                node_result=ValueRef.result("result"),
+                guards=(
+                    Guard.value_type("lhs", _I32),
+                    Guard.value_type("rhs", _I32),
+                    Guard.value_type("result", _I32),
+                    Guard.value_exact_i64(mask_field),
+                    Guard.value_i64_range(mask_field, 0, 64),
+                ),
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=scalar_bitwise.scalar_ori,
+                    descriptor=and_or,
+                    source_nodes=(producer,),
+                    priority=2,
+                    guards=(
+                        *_typed_binary_guards(_I32),
+                        Guard.low_value_register_class("result", "amdgpu.vgpr"),
+                        Guard.value_not_exact_i64(other_field),
+                        Guard.descriptor_available(and_or),
+                    ),
+                    emit=(
+                        EmitDescriptorOp(
+                            descriptor=and_or,
+                            operands={
+                                "lhs": ValueRef.operand(
+                                    value_field, source_node="producer"
+                                ),
+                                "other": ValueRef.operand(other_field),
+                            },
+                            results={"dst": ValueRef.result("result")},
+                            immediates={
+                                "mask": ValueProject.exact_i64(
+                                    mask_field
+                                ).in_source_node("producer")
+                            },
+                            form=DescriptorEmitForm.OP,
+                            operand_materialization=(
+                                DescriptorOperandMaterialization.TARGET
+                            ),
+                        ),
+                    ),
+                )
+            )
+    return tuple(rules)
+
+
 def _rules() -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = list(integer64_rules(_DESCRIPTOR_SET))
     for source_op, suffix in (
@@ -1953,6 +2060,7 @@ def _rules() -> tuple[DescriptorRule, ...]:
         )
     )
     rules.extend(_scalar_add3_rules())
+    rules.extend(_scalar_bitwise_ternary_rules())
     rules.extend(_scalar_fmai_rules())
     rules.extend(
         _i1_scalar_bool_bitwise_rules(

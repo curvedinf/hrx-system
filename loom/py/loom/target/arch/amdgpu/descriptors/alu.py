@@ -1123,6 +1123,91 @@ def _v_or3_b32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_lshl_or_b32_shift_immediate_overlay() -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.v_lshl_or_b32.shift_imm",
+        instruction_name="V_LSHL_OR_B32",
+        mnemonic="v_lshl_or_b32",
+        encoding_name="ENC_VOP3",
+        semantic_tag="integer.shl.or.u32",
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("value")),
+            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("other")),
+        ),
+        asm_forms=_v_source_immediate_asm(
+            "v_lshl_or_b32",
+            "SRC1",
+            mnemonic="v_lshl_or_b32_shift_imm",
+            operands=("value", "other"),
+            immediate="shift",
+        ),
+        immediate_fields=("SRC1",),
+        immediates=(
+            replace(_source_inline_u32_immediate("shift"), unsigned_max=31),
+        ),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_add_lshl_u32_shift_immediate_overlay() -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.v_add_lshl_u32.shift_imm",
+        instruction_name="V_ADD_LSHL_U32",
+        mnemonic="v_add_lshl_u32",
+        encoding_name="ENC_VOP3",
+        semantic_tag="integer.add.shl.u32",
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("lhs")),
+            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("rhs")),
+        ),
+        asm_forms=_v_source_immediate_asm(
+            "v_add_lshl_u32",
+            "SRC2",
+            mnemonic="v_add_lshl_u32_shift_imm",
+            operands=("lhs", "rhs"),
+            immediate="shift",
+        ),
+        immediate_fields=("SRC2",),
+        immediates=(
+            replace(_source_inline_u32_immediate("shift"), unsigned_max=31),
+        ),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_and_or_b32_mask_immediate_overlay() -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.v_and_or_b32.mask_imm",
+        instruction_name="V_AND_OR_B32",
+        mnemonic="v_and_or_b32",
+        encoding_name="ENC_VOP3",
+        semantic_tag="integer.and.or.u32",
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("lhs")),
+            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("other")),
+        ),
+        asm_forms=_v_source_immediate_asm(
+            "v_and_or_b32",
+            "SRC1",
+            mnemonic="v_and_or_b32_mask_imm",
+            operands=("lhs", "other"),
+            immediate="mask",
+        ),
+        immediate_fields=("SRC1",),
+        immediates=(_source_inline_u32_immediate("mask"),),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
 def _v_add_co_u32_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_add_co_u32",
@@ -8772,6 +8857,9 @@ __all__ = (
     "_v_lshl_add_u32_shift_immediate_overlay",
     "_v_lshl_add_u32_shift_immediate_src2_literal_overlay",
     "_v_lshl_or_b32_overlay",
+    "_v_lshl_or_b32_shift_immediate_overlay",
+    "_v_add_lshl_u32_shift_immediate_overlay",
+    "_v_and_or_b32_mask_immediate_overlay",
     "_v_lshlrev_b32_literal_overlay",
     "_v_lshlrev_b32_overlay",
     "_v_lshlrev_b32_src0_16_low16_overlay",

@@ -67,6 +67,7 @@ from loom.target.contracts import (
     OrdinalValueAliasRule,
     RecipeRule,
     Scalar,
+    SourceNode,
     SourceValueKind,
     TypePattern,
     ValueAliasRule,
@@ -253,6 +254,13 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_lshlrev_b32.src0_16_low16",
     "amdgpu.v_lshlrev_b32.vop3_imm",
     "amdgpu.v_lshl_add_u32.shift_imm",
+    "amdgpu.v_lshl_or_b32",
+    "amdgpu.v_lshl_or_b32.shift_imm",
+    "amdgpu.v_add_lshl_u32",
+    "amdgpu.v_add_lshl_u32.shift_imm",
+    "amdgpu.v_and_or_b32",
+    "amdgpu.v_and_or_b32.mask_imm",
+    "amdgpu.v_or3_b32",
     "amdgpu.v_bfe_i32.offset_0_width_inline_low16",
     "amdgpu.v_bfe_u32.offset_0_width_inline_low16",
     "amdgpu.v_bfe_i32.offset_width_inline",
@@ -4358,6 +4366,159 @@ def _minmax_family_rules() -> tuple[DescriptorRule | RecipeRule, ...]:
     return tuple(rules)
 
 
+def _materialized_vector_operand(field: str, *, source_node: str = "") -> ValueRef:
+    return replace(
+        ValueRef.operand(field, source_node=source_node),
+        materializer=REGISTERS_VGPR_MATERIALIZER.name,
+    )
+
+
+def _vector_lshl_or_fusion_rules() -> tuple[DescriptorRule, ...]:
+    descriptor = _descriptor("amdgpu.v_lshl_or_b32.shift_imm")
+    rules: list[DescriptorRule] = []
+    for parent_field, other_field in (("lhs", "rhs"), ("rhs", "lhs")):
+        producer = SourceNode.exclusive_definition(
+            "producer",
+            source_op=vector.vector_shli,
+            parent_operand=ValueRef.operand(parent_field),
+            node_result=ValueRef.result("result"),
+            guards=(
+                *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                Guard.value_exact_i64("rhs"),
+                Guard.value_i64_range("rhs", 0, 31),
+            ),
+        )
+        rules.append(
+            DescriptorRule(
+                source_op=vector.vector_ori,
+                descriptor=descriptor,
+                source_nodes=(producer,),
+                priority=2,
+                guards=(
+                    *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                    Guard.value_not_exact_i64(other_field),
+                    Guard.descriptor_available(descriptor),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor,
+                        operands={
+                            "value": _materialized_vector_operand(
+                                "lhs", source_node="producer"
+                            ),
+                            "other": _materialized_vector_operand(other_field),
+                        },
+                        results={"dst": ValueRef.result("result")},
+                        immediates={
+                            "shift": ValueProject.exact_i64(
+                                "rhs"
+                            ).in_source_node("producer")
+                        },
+                        form=DescriptorEmitForm.PER_LANE,
+                    ),
+                ),
+            )
+        )
+    return tuple(rules)
+
+
+def _vector_and_or_fusion_rules() -> tuple[DescriptorRule, ...]:
+    descriptor = _descriptor("amdgpu.v_and_or_b32.mask_imm")
+    rules: list[DescriptorRule] = []
+    for parent_field, other_field in (("lhs", "rhs"), ("rhs", "lhs")):
+        for mask_field, value_field in (("rhs", "lhs"), ("lhs", "rhs")):
+            producer = SourceNode.exclusive_definition(
+                "producer",
+                source_op=vector.vector_andi,
+                parent_operand=ValueRef.operand(parent_field),
+                node_result=ValueRef.result("result"),
+                guards=(
+                    *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                    Guard.value_exact_i64(mask_field),
+                    Guard.value_i64_range(mask_field, 0, 64),
+                ),
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=vector.vector_ori,
+                    descriptor=descriptor,
+                    source_nodes=(producer,),
+                    priority=2,
+                    guards=(
+                        *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                        Guard.value_not_exact_i64(other_field),
+                        Guard.descriptor_available(descriptor),
+                    ),
+                    emit=(
+                        EmitDescriptorOp(
+                            descriptor=descriptor,
+                            operands={
+                                "lhs": _materialized_vector_operand(
+                                    value_field, source_node="producer"
+                                ),
+                                "other": _materialized_vector_operand(other_field),
+                            },
+                            results={"dst": ValueRef.result("result")},
+                            immediates={
+                                "mask": ValueProject.exact_i64(
+                                    mask_field
+                                ).in_source_node("producer")
+                            },
+                            form=DescriptorEmitForm.PER_LANE,
+                        ),
+                    ),
+                )
+            )
+    return tuple(rules)
+
+
+def _vector_or3_fusion_rules() -> tuple[DescriptorRule, ...]:
+    descriptor = _descriptor("amdgpu.v_or3_b32")
+    rules: list[DescriptorRule] = []
+    for parent_field, other_field in (("lhs", "rhs"), ("rhs", "lhs")):
+        producer = SourceNode.exclusive_definition(
+            "producer",
+            source_op=vector.vector_ori,
+            parent_operand=ValueRef.operand(parent_field),
+            node_result=ValueRef.result("result"),
+            guards=(
+                *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                Guard.value_not_exact_i64("lhs"),
+                Guard.value_not_exact_i64("rhs"),
+            ),
+        )
+        rules.append(
+            DescriptorRule(
+                source_op=vector.vector_ori,
+                descriptor=descriptor,
+                source_nodes=(producer,),
+                priority=2,
+                guards=(
+                    *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                    Guard.value_not_exact_i64(other_field),
+                    Guard.descriptor_available(descriptor),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor,
+                        operands={
+                            "lhs": _materialized_vector_operand(
+                                "lhs", source_node="producer"
+                            ),
+                            "rhs": _materialized_vector_operand(
+                                "rhs", source_node="producer"
+                            ),
+                            "third": _materialized_vector_operand(other_field),
+                        },
+                        results={"dst": ValueRef.result("result")},
+                        form=DescriptorEmitForm.PER_LANE,
+                    ),
+                ),
+            )
+        )
+    return tuple(rules)
+
+
 def _rules() -> tuple[ContractCase, ...]:
     rules: list[ContractCase] = list(exponent_rules(_DESCRIPTOR_SET))
     for type_pattern, type_suffix in ((_F16, "f16"), (_F32, "f32")):
@@ -5093,6 +5254,9 @@ def _rules() -> tuple[ContractCase, ...]:
             ),
         )
     )
+    rules.extend(_vector_lshl_or_fusion_rules())
+    rules.extend(_vector_and_or_fusion_rules())
+    rules.extend(_vector_or3_fusion_rules())
     return tuple(rules)
 
 

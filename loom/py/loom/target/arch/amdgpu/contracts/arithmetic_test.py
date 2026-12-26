@@ -794,7 +794,8 @@ def test_scalar_i32_bitwise_rules_prefer_encoded_constants() -> None:
         descriptor_sequences = tuple(
             _rule_descriptor_keys(compiled, rule)
             for rule in _rules_for_source_op(compiled, source_op)
-            if set(_rule_type_patterns(compiled, rule)) == {Scalar("i32")}
+            if rule.source_node_count == 0
+            and set(_rule_type_patterns(compiled, rule)) == {Scalar("i32")}
         )
         assert descriptor_sequences == (
             (f"amdgpu.s_{suffix}.rhs_inline",),
@@ -875,7 +876,8 @@ def test_vector_i32_constants_prefer_inline_without_changing_operand_storage() -
         rules = tuple(
             rule
             for rule in _rules_for_source_op(compiled, source_op)
-            if set(_rule_type_patterns(compiled, rule)) == {word_vectors}
+            if rule.source_node_count == 0
+            and set(_rule_type_patterns(compiled, rule)) == {word_vectors}
         )
         assert tuple(_rule_descriptor_keys(compiled, rule) for rule in rules) == (
             (f"amdgpu.v_{mnemonic}.src0_inline",),
