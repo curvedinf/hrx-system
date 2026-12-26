@@ -2416,3 +2416,98 @@ includes clock/thermal drift (recorded peak Sclk 1319 MHz in `r21final` vs
   `r20probe` 5476.02 ms), confirming that only the consistent structural
   code changes, bitwise correctness, occupancy restoration, and same-period
   comparisons should be treated as signal.
+
+## Round 22 — Fuse integer DPP row combines in AMDGPU collectives
+
+Date: 2026-12-26
+
+### Native integer DPP reduces and scans
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py`: extracted the shared
+  VOP2 DPP packet builder and added native legacy DPP and RDNA3+ DPP16
+  descriptors for integer `v_add_u32` (`V_ADD_NC_U32` on DPP16 targets),
+  `v_min_i32`, `v_max_i32`, `v_min_u32`, `v_max_u32`, `v_and_b32`, `v_or_b32`,
+  and `v_xor_b32`. `v_mul_lo_u32` has no DPP encoding and keeps the existing
+  fallback. `alu_test.py` checks each overlay's instruction, encoding, operand
+  fields, DPP immediate, and unordered lane-crossing effect across every core
+  descriptor set.
+- `loom/py/loom/target/arch/amdgpu/descriptors/sets.py`: added the integer
+  legacy DPP overlays to the CDNA core descriptor set and the DPP16 overlays
+  to the gfx11 and rdna4 core sets (which also feed gfx115x/rdna4m/other
+  derived targets).
+- `loom/src/loom/target/arch/amdgpu/lower/collective_combine.c`: integer
+  combine rows now carry legacy/DPP16 descriptor references for addi, minsi,
+  maxsi, minui, maxui, andi, ori, and xori; muli keeps `NONE` and falls back to
+  move-plus-multiply. The existing row-reduction/scan planner already prefers
+  a fused combine when the descriptor set provides one, so integer row trees
+  now emit one `v_*_dpp` packet per stage instead of `v_mov_b32_dpp` plus a
+  separate ALU instruction.
+- Updated affected source-low goldens: `scan_dpp`,
+  `subgroup_collective`, `subgroup_collective_cdna3`,
+  `subgroup_collective_gfx12`, `subgroup_reduce_integer_wave64`,
+  `workgroup_reduce_tree_cdna3`, `workgroup_reduce_tree_gfx11`,
+  `workgroup_reduce_tree_gfx12`, `workgroup_scan_wave64`, and
+  `workgroup_storage_bank_layout`. The `workgroup_reduce_tree` CHECK fixtures
+  now expect fused integer DPP ops for the leader results.
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS and
+  `//loom/py/loom/target/arch/amdgpu/...` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test` plus the AMDGPU Python tests PASS
+  (1365 passed, 4 skipped).
+- Hardware differential `/tmp/dpp_int_check.loom` (`workgroup_size=64`,
+  `vector<4xi32>`, four randomized trials, `--scenario-correctness=true` on
+  gfx908): bitwise PASS against scalar oracles for `addi`, `muli`, `minsi`,
+  `maxsi`, `minui`, `maxui`, `andi`, `ori`, `xori`, forward
+  inclusive/exclusive scans, and reverse inclusive scan. Disassembly of the
+  actual kernel contains 16 each of `v_min_i32_dpp`, `v_max_i32_dpp`,
+  `v_min_u32_dpp`, `v_max_u32_dpp`, `v_and_b32_dpp`, `v_or_b32_dpp`, 64
+  `v_add_u32_dpp`, and 32 `v_xor_b32_dpp`; only the unsupported `muli`
+  fallback retains 16 `v_mov_b32_dpp` instructions.
+- Standalone model-root instruction counts (gfx908, old vs new):
+  `qwen38_greedy_argmax_partial_rows_f32` 427 -> 419 (-8, `v_mov_b32_dpp`
+  8 -> 0, 8 `v_max_f32_dpp` + 8 `v_min_i32_dpp`);
+  `qwen38_greedy_argmax_reduce_rows_f32` 97 -> 93 (-4, `v_mov_b32_dpp`
+  4 -> 0); `llm.experts.group64_pack_filtered` 167 -> 163 (-4, 4
+  `v_or_b32_dpp`); `llm.experts.group64_counts_filtered` 284 -> 280 (-4, 4
+  `v_add_u32_dpp`); `llm.routing.wide_singleton_logits`,
+  `mistral5.sparse_qk`, and `mistral5.attend_selected` unchanged. VGPR/SGPR
+  counts were unchanged on all compared roots.
+- Served ELF structural comparison from profiler captures (`/tmp/served_elfs`
+  vs `/tmp/served_elfs_r22`): the exercised
+  `probability_topk_wide_triple` variant dropped 1219 -> 1198 instructions
+  with all 21 `v_mov_b32_dpp` + `v_min_i32_e32` pairs replaced by 21
+  `v_min_i32_dpp`; exercised `mistral5.index_select` variants dropped 8
+  instructions each (1277 -> 1269, 1444 -> 1436) with 8
+  `v_add_u32_dpp`/variant and `v_mov_b32_dpp` 8 -> 0; exercised
+  `group64_counts_filtered` and `group64_pack_filtered` variants likewise
+  replaced their 4 move+integer pairs with fused DPP packets.
+
+##### Generated server diagnostic (Round 22 vs Round 21)
+
+Source committed at `ceb69a7107` before the probe. Four-rank `ep4multi10`
+booted at 08:28:10-08:28:18 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 08:29:56-08:32:01 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold/warmed
+content hashes are identical to `r21final`/`r20probe`. This is a single-arm
+greedy C1 diagnostic on the shared 105 W-capped host, not recipe W1-W5
+throughput, and includes clock/thermal drift (recorded peak Sclk 1363 MHz in
+`r22final` vs 1319 MHz in `r21final`; active-sample mean clock ~1019 vs ~1018
+MHz). Whole-model probe movement is within drift:
+- W5 cold prompt median `5447.93 -> 5447.15 ms` (`-0.01%`; per-prompt
+  `5407.10/5447.93/5500.26 -> 5405.75/5447.15/5498.35`), decode median
+  `44.2667 -> 44.2860 ms/step` (`+0.04%`; `43.9716/44.2667/44.6263 ->
+  43.9551/44.2860/44.6134`).
+- 17.5k warm-prefix prompt median `34009.97 -> 33996.52 ms` (`-0.04%`),
+  warmed decode median `47.1963 -> 47.2083 ms/step` (`+0.03%`).
+- Warmed prompt median `368.34 -> 368.88 ms` (`+0.15%`; per-trial
+  `368.09/368.34/374.91 -> 367.27/368.88/374.01`), warmed decode median
+  `47.6201 -> 47.6375 ms/step` (`+0.04%`; `47.3731/47.6201/47.7309 ->
+  47.3640/47.6375/47.7483`).
+- The structural codegen reduction is confirmed in the served kernels and
+  source-low tests; the whole-model greedy probe does not resolve the smaller
+  subsystem saving above host/clock noise. A separate `/tmp/prof_r22final_3k`
+  capture was used only to extract the compiled served ELFs, not for timing
+  comparison.
