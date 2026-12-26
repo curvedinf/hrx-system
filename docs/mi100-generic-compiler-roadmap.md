@@ -2876,3 +2876,76 @@ warmed content hashes are identical to `r27final`.
 - Clock observations were comparable/slightly higher on the fixed run
   (peak 1363 -> 1404 MHz), so the cross-metric improvement is not a clock
   artifact.
+
+## Round 29 — Stage replicated subgroup row loads in workgroup memory
+
+Date: 2026-12-26
+
+### Workgroup LDS row staging for repeated subgroup vector loads
+
+- `loom/src/loom/transforms/view/workgroup_load_staging.{h,c}`: added the
+  `workgroup-load-staging` function pass for static multi-subgroup workgroups
+  (`y = z = 1`, `x > subgroup_size`) that repeatedly load the same rank-3
+  `[outer][blocks][32]xf32` row through `vector<16xf32>` accesses at static
+  columns `0` and `16`. When the outer row selector is workgroup-uniform and
+  the source buffer is read-only, the pass cooperatively copies the row's
+  blocks once into padded workgroup `[128][36]xf32` storage (18432 bytes,
+  36-element stride to rotate bank service) with `vector<4xf32>` transfers,
+  inserts a workgroup barrier, and rewrites each matching load into a guard
+  between the staged LDS vector load and the original global load. Supports
+  dynamic and static outer and block dimensions, materializes simple address
+  expressions, resolves variadic `buffer.assume.alignment`/`noalias`
+  result-index operands used by runtime-specialized kernels, and verifies
+  source read-onlyness through write-effect traits and alias-root traversal.
+  Rejects single-subgroup workgroups, written source buffers, subgroup-varying
+  rows, and partial half-block access patterns.
+- `loom/src/loom/transforms/view/test/workgroup_load_staging.loom-test`: added
+  seven golden cases: shared-row, guarded-row, and static block-extent staging
+  positives, plus single-subgroup, written-source, subgroup-row, and
+  partial-block negatives.
+- Registered the pass in `loom/src/loom/pass/builtin_registry.c`, linked it in
+  `loom/src/loom/pass/BUILD.bazel` and
+  `loom/src/loom/transforms/view/BUILD.bazel`, and ran it after
+  `workgroup-vector-layout` in `loom/src/loom/target/pipeline.c`.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:test` PASS and
+  `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1367 passed, 4 skipped).
+- Served ELF structural comparison (`/tmp/prof_r29profile`, extracted
+  `/tmp/elf_r29`): only `llm.portable.gemv_q8_0` and both
+  `llm.portable.head_logits_rows` variants changed. `gemv_q8_0` VGPR `60 -> 79`,
+  SGPR `16`, LDS `0 -> 18432`, instructions `244 -> 286`; the
+  `head_logits_rows` variants moved VGPR `60/61 -> 83`, LDS `0 -> 18432`,
+  instructions `230/238 -> 262/271`.
+- Standalone `/tmp/gemv_bench.loom` (gfx908, K=3072, N=3072) device-profiled
+  mean `27.2-27.68 us` versus Round 28 unstaged `35.6 us` (`-23%`), with
+  compile report VGPR `79`, SGPR `22`, LDS `18432`, occupancy `30%`,
+  resident `3` subgroups, instructions `303`; tightening attempt and accept
+  both recorded as `1`. The narrower LDS/GPR footprint needed to restore
+  occupancy remains a follow-up, and the wide-width `gemv_q8_0` launch
+  (`width = 12288`, 384 blocks) still allocates the staged buffer despite
+  falling back to the global-load branch.
+
+##### Generated server diagnostic (Round 29 vs Round 28)
+
+Source committed at `623bf2a01e` before the probe. Four-rank `ep4multi10`
+booted at 12:42:47-12:42:56 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 12:45:01-12:46:52 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes match `rtight` (`e656b63b6b8a`/`da8879d822c0`/
+`60845e21e4be`, `854881cb0aca`, `dcb3a2bb5b42`/`32e24577fbd1`/
+`807a44667ce3`).
+- W5 cold decode median `39.288 -> 34.860 ms/step` (`-11.3%`; trials
+  `34.645/34.860/35.049`), warm-prefix decode `41.952 -> 37.931` (`-9.6%`),
+  warmed decode `42.398 -> 37.567 ms/step` (`-11.4%`; trials
+  `37.412/37.567/37.605`), and short-warmup predicted time `247.77 -> 216.62
+  ms` (`-12.6%`).
+- Prompt medians moved higher in this capture: cold `5250.14 -> 5637.41 ms`,
+  warm-prefix `32724.57 -> 35162.34 ms`, warmed `351.92 -> 369.51 ms`.
+  Average sampled clock was lower (~909 MHz vs ~961 MHz; peak 1404 MHz in
+  both), so the prompt regression is not fully explained and remains under
+  investigation; decode gains are large and consistent across trials.
