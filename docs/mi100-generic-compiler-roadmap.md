@@ -2511,3 +2511,78 @@ MHz). Whole-model probe movement is within drift:
   subsystem saving above host/clock noise. A separate `/tmp/prof_r22final_3k`
   capture was used only to extract the compiled served ELFs, not for timing
   comparison.
+
+## Round 23 — Preserve scalar operands in AMDGPU index scales
+
+Date: 2026-12-26
+
+### Mixed-bank `index.scale` rules keep uniform strides in SGPRs
+
+- `loom/py/loom/target/arch/amdgpu/contracts/integer.py`: the VGPR-result
+  `index.scale` rule materialized both `index` and `stride` with the vector
+  address materializer, so a subgroup-uniform stride such as `row_bytes` was
+  copied into a VGPR with `v_mov_b32_copy` before `v_mul_lo_u32`. The generic
+  VGPR rule now materializes the LHS `index` with
+  `ADDRESS_REGISTER_MATERIALIZER` (SRC0 accepts either bank and already holds
+  a VGPR unchanged), and a new commutative mixed-bank rule puts a scalar
+  `stride` directly in SRC0 while materializing the `index` in SRC1. Scalar
+  constant strides now stay in scalar moves instead of materializing VGPR
+  immediate moves where the scalar rule applies.
+- `loom/src/loom/target/arch/amdgpu/test/source_low/index.loom-test`: added
+  `index_scale_uniform_stride_lane_global_b32`, whose emitted low IR keeps the
+  uniform stride in `s_lshl_b32` and emits `v_mul_lo_u32 %stride, %lane` with
+  no copy. Updated source-low goldens for `atomic_addressing`, `index`,
+  `memory_mixed_wide_offsets`, `ml_attention`, `packed_payload_offsets`, and
+  `packed_q8_dequant_dot` (resulting from the selected ruling/binding order
+  and scalar-move changes).
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu/...` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test` plus the AMDGPU Python tests PASS
+  (1365 passed, 4 skipped).
+- Standalone model-root instruction counts (gfx908, Round 22 vs Round 23,
+  20 roots): total `-13` instructions. `llm.portable.head_logits_rows`
+  `5270 -> 5262` (`-8`, `v_mov_b32` `766 -> 754`, `s_mov_b32` `19 -> 23`),
+  `llm.embedding.ordinary_f32_kernel` `1811 -> 1808` (`-3`, `v_mov_b32`
+  `94 -> 91`), `mistral5.sparse_qk` `683 -> 682` (`-1`), and
+  `mistral5.attend_selected` `1013 -> 1012` (`-1`). The other 16 roots
+  (`rows_*`, `gemv_*`, `packed_singleton_gemv`,
+  `scaled_projection_q4k`, `allreduce_large`, integer argmax/group64/wide
+  routing roots) were unchanged, and VGPR/SGPR counts were unchanged on the
+  changed roots.
+- Served ELF structural comparison (`/tmp/served_elfs_r22` vs
+  `/tmp/served_elfs_r23`): three served symbols changed and all others were
+  byte-identical. `llm.portable.experts.grouped_mxfp4_mma_wave64` variants
+  `2338 -> 2336` and `2333 -> 2331` (`-2` instructions each),
+  `llm.portable.gemv_q8_0` `1344 -> 1343` (`-1`), and
+  `llm.portable.mma.macro32` `576 -> 574` (`-2`). These are the served
+  kernels that carried the remaining scalar-stride copies.
+
+##### Generated server diagnostic (Round 23 vs Round 22)
+
+Source committed at `38c7b1a7e4` before the probe. Four-rank `ep4multi10`
+booted at 08:41:52-08:42:00 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 08:43:20-08:45:25 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold/warmed
+content hashes are identical to `r22final`/`r21final`/`r20probe`. This is a
+single-arm greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, with clock/thermal drift (recorded peak Sclk 1235 MHz in
+`r23final` vs 1363 MHz in `r22final`; active-sample mean clock ~1017 vs ~1019
+MHz).
+- W5 cold prompt median `5447.15 -> 5461.22 ms` (`+0.26%`; per-prompt
+  `5405.75/5447.15/5498.35 -> 5423.42/5461.22/5516.56`), decode median
+  `44.2860 -> 44.3031 ms/step` (`+0.04%`; `43.9551/44.2860/44.6134 ->
+  43.9997/44.3031/44.6689`).
+- 17.5k warm-prefix prompt median `33996.52 -> 34140.38 ms` (`+0.42%`),
+  warmed decode median `47.2083 -> 47.1605 ms/step` (`-0.10%`).
+- Warmed prompt median `368.88 -> 368.49 ms` (`-0.11%`; per-trial
+  `367.27/368.88/374.01 -> 368.49/368.03/374.53`), warmed decode median
+  `47.6375 -> 47.7037 ms/step` (`+0.14%`; `47.3640/47.6375/47.7483 ->
+  47.4403/47.7037/47.8636`).
+- The small served-kernel instruction reductions are confirmed structurally;
+  the whole-model greedy probe remains flat within host/clock variance, and
+  bitwise-identical content across all prompts confirms the mixed-bank multiply
+  reordering is correct end to end. `/tmp/prof_r23final_3k` was used only for
+  served ELF extraction, not timing comparison.
