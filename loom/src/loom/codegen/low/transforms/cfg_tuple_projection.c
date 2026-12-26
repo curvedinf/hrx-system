@@ -77,12 +77,12 @@ static bool loom_low_cfg_tuple_function_applies(
          body->block_count > 1;
 }
 
-static bool loom_low_cfg_tuple_slot_matches(
+static bool loom_low_cfg_tuple_slot_matches_with_min_units(
     const loom_boundary_projection_rule_t* rule,
     const loom_boundary_projection_plan_t* plan,
     const loom_boundary_projection_function_t* function,
     loom_boundary_projection_slot_role_t role, loom_value_id_t value_id,
-    loom_block_t* block) {
+    loom_block_t* block, uint32_t min_units) {
   (void)rule;
   if (role != LOOM_BOUNDARY_PROJECTION_SLOT_BLOCK_ARGUMENT || !block) {
     return false;
@@ -96,7 +96,32 @@ static bool loom_low_cfg_tuple_slot_matches(
     return false;
   }
   const uint32_t component_count = loom_low_register_type_unit_count(type);
-  return component_count > 1 && component_count <= UINT16_MAX;
+  return component_count > 1 && component_count <= UINT16_MAX &&
+         component_count >= min_units;
+}
+
+static bool loom_low_cfg_tuple_slot_matches(
+    const loom_boundary_projection_rule_t* rule,
+    const loom_boundary_projection_plan_t* plan,
+    const loom_boundary_projection_function_t* function,
+    loom_boundary_projection_slot_role_t role, loom_value_id_t value_id,
+    loom_block_t* block) {
+  return loom_low_cfg_tuple_slot_matches_with_min_units(
+      rule, plan, function, role, value_id, block, 2);
+}
+
+static bool loom_low_cfg_tuple_continuation_slot_matches(
+    const loom_boundary_projection_rule_t* rule,
+    const loom_boundary_projection_plan_t* plan,
+    const loom_boundary_projection_function_t* function,
+    loom_boundary_projection_slot_role_t role, loom_value_id_t value_id,
+    loom_block_t* block) {
+  // Repeated decomposition is where forwarded tuples collapse into their
+  // consumers. Keep short register tuples (two to four units) grouped across
+  // those extra traversals: splitting them multiplies edge arguments and can
+  // raise peak pressure enough to lose a residency tier on large CFGs.
+  return loom_low_cfg_tuple_slot_matches_with_min_units(
+      rule, plan, function, role, value_id, block, 5);
 }
 
 static bool loom_low_cfg_tuple_match_slice(
@@ -432,7 +457,30 @@ static const loom_boundary_projection_rule_t kLowCfgTupleProjectionRule = {
         },
 };
 
+static const loom_boundary_projection_rule_t
+    kLowCfgTupleContinuationProjectionRule = {
+        .name = IREE_SVL("low-register-tuple-continuation"),
+        .type_kind_bits =
+            LOOM_BOUNDARY_PROJECTION_TYPE_KIND_BIT(LOOM_TYPE_REGISTER),
+        .slot_role_bits = LOOM_BOUNDARY_PROJECTION_SLOT_ROLE_BIT(
+            LOOM_BOUNDARY_PROJECTION_SLOT_BLOCK_ARGUMENT),
+        .function_applies = loom_low_cfg_tuple_function_applies,
+        .slot_matches = loom_low_cfg_tuple_continuation_slot_matches,
+        .plan_slot = loom_low_cfg_tuple_plan_slot,
+        .transport =
+            {
+                .plan_source = loom_low_cfg_tuple_plan_source,
+                .materialize_source = loom_low_cfg_tuple_materialize_source,
+                .eliminate = loom_low_cfg_tuple_eliminate,
+            },
+};
+
 const loom_boundary_projection_rule_t*
 loom_low_cfg_tuple_boundary_projection_rule(void) {
   return &kLowCfgTupleProjectionRule;
+}
+
+const loom_boundary_projection_rule_t*
+loom_low_cfg_tuple_continuation_boundary_projection_rule(void) {
+  return &kLowCfgTupleContinuationProjectionRule;
 }

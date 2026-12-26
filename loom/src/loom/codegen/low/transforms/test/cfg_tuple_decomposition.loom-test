@@ -739,3 +739,43 @@ low.func.def target<test.low.core>(@target) @project_suffix(%flag: reg<test.i32>
   %first = slice %pair[1] : reg<test.i32 x2> -> reg<test.i32>
   return %first, %9
 }
+
+// ====
+
+// A forwarded tuple chain can require several planning traversals before every
+// slice is hosted by scalar block arguments. One pass invocation must reach the
+// fixed point instead of leaving the outer forwarded tuple intact.
+// RUN: pass low-decompose-cfg-tuples,low-dce
+
+test.target<low_core> @test_target
+
+low.func.def target<test.low.core>(@test_target) @decomposes_forwarded_tuple_chain(%init: reg<test.i32 x8>) -> (reg<test.i32>) asm {
+  low.br ^forward(%init: reg<test.i32 x8>)
+^forward(%forwarded: reg<test.i32 x8>):
+  low.br ^join(%forwarded: reg<test.i32 x8>)
+^join(%state: reg<test.i32 x8>):
+  %low = slice %state[0] : reg<test.i32 x8> -> reg<test.i32>
+  %high = slice %state[1] : reg<test.i32 x8> -> reg<test.i32>
+  %sum = test.add.i32 %low, %high
+  return %sum
+}
+
+// ----
+test.target<low_core> @test_target
+
+low.func.def target<test.low.core>(@test_target) @decomposes_forwarded_tuple_chain(%init: reg<test.i32 x8>) -> (reg<test.i32>) asm {
+  %31 = slice %init[0] : reg<test.i32 x8> -> reg<test.i32>
+  %32 = slice %init[1] : reg<test.i32 x8> -> reg<test.i32>
+  %33 = slice %init[2] : reg<test.i32 x8> -> reg<test.i32>
+  %34 = slice %init[3] : reg<test.i32 x8> -> reg<test.i32>
+  %35 = slice %init[4] : reg<test.i32 x8> -> reg<test.i32>
+  %36 = slice %init[5] : reg<test.i32 x8> -> reg<test.i32>
+  %37 = slice %init[6] : reg<test.i32 x8> -> reg<test.i32>
+  %38 = slice %init[7] : reg<test.i32 x8> -> reg<test.i32>
+  low.br ^forward(%31: reg<test.i32>, %32: reg<test.i32>, %33: reg<test.i32>, %34: reg<test.i32>, %35: reg<test.i32>, %36: reg<test.i32>, %37: reg<test.i32>, %38: reg<test.i32>)
+^forward(%23: reg<test.i32>, %24: reg<test.i32>, %25: reg<test.i32>, %26: reg<test.i32>, %27: reg<test.i32>, %28: reg<test.i32>, %29: reg<test.i32>, %30: reg<test.i32>):
+  low.br ^join(%23: reg<test.i32>, %24: reg<test.i32>, %25: reg<test.i32>, %26: reg<test.i32>, %27: reg<test.i32>, %28: reg<test.i32>, %29: reg<test.i32>, %30: reg<test.i32>)
+^join(%7: reg<test.i32>, %8: reg<test.i32>, %9: reg<test.i32>, %10: reg<test.i32>, %11: reg<test.i32>, %12: reg<test.i32>, %13: reg<test.i32>, %14: reg<test.i32>):
+  %sum = test.add.i32 %7, %8
+  return %sum
+}

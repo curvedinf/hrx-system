@@ -20,6 +20,12 @@ extern "C" {
 const loom_boundary_projection_rule_t*
 loom_low_cfg_tuple_boundary_projection_rule(void);
 
+// Returns the continuation rule used for repeated planning traversals. It only
+// projects tuples with at least five register units, leaving short vector
+// tuples grouped once local boundaries have been decomposed.
+const loom_boundary_projection_rule_t*
+loom_low_cfg_tuple_continuation_boundary_projection_rule(void);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

@@ -35,30 +35,48 @@ const loom_pass_info_t* loom_low_decompose_cfg_tuples_pass_info(void) {
   return &kPassInfo;
 }
 
+// Decomposing one boundary can expose the next forwarded tuple to decomposition
+// on the following planning traversal. Iterate until no slot is claimed in a
+// full pass so a tuple chain collapses without depending on the caller to
+// repeat the pass; each projection removes or refines a tuple-valued block
+// argument, so the fixed point is reached after finitely many traversals.
 iree_status_t loom_low_decompose_cfg_tuples_run(loom_pass_t* pass,
                                                 loom_module_t* module) {
-  const loom_boundary_projection_rule_t* rules[] = {
+  const loom_boundary_projection_rule_t* initial_rules[] = {
       loom_low_cfg_tuple_boundary_projection_rule(),
   };
-  loom_boundary_projection_statistics_t projection_statistics;
-  iree_status_t status =
-      loom_boundary_projection_run(pass, module, /*version_list=*/NULL,
-                                   (loom_boundary_projection_rule_list_t){
-                                       .values = rules,
-                                       .count = IREE_ARRAYSIZE(rules),
-                                   },
-                                   /*plan_sink=*/NULL, &projection_statistics);
-  if (iree_status_is_ok(status)) {
-    IREE_ASSERT_EQ(projection_statistics.rule_count, IREE_ARRAYSIZE(rules));
+  const loom_boundary_projection_rule_t* continuation_rules[] = {
+      loom_low_cfg_tuple_continuation_boundary_projection_rule(),
+  };
+  loom_low_decompose_cfg_tuples_statistics_t* statistics =
+      loom_low_decompose_cfg_tuples_statistics(pass);
+  bool first_traversal = true;
+  for (;;) {
+    const loom_boundary_projection_rule_t** rules =
+        first_traversal ? initial_rules : continuation_rules;
+    loom_boundary_projection_statistics_t projection_statistics;
+    iree_status_t status =
+        loom_boundary_projection_run(pass, module, /*version_list=*/NULL,
+                                     (loom_boundary_projection_rule_list_t){
+                                         .values = rules,
+                                         .count = 1,
+                                     },
+                                     /*plan_sink=*/NULL,
+                                     &projection_statistics);
+    if (!iree_status_is_ok(status)) {
+      return status;
+    }
+    first_traversal = false;
+    IREE_ASSERT_EQ(projection_statistics.rule_count, 1u);
     const loom_boundary_projection_rule_statistics_t* rule_statistics =
         &projection_statistics.rules[0];
-    loom_low_decompose_cfg_tuples_statistics_t* statistics =
-        loom_low_decompose_cfg_tuples_statistics(pass);
     statistics->block_args_decomposed += rule_statistics->projections;
     statistics->group_block_args_inserted += rule_statistics->components;
     statistics->branch_edges_decomposed +=
         projection_statistics.cfg_edges_rewritten;
     statistics->slices_removed += rule_statistics->destination_uses_rewritten;
+    if (rule_statistics->projections == 0) {
+      return iree_ok_status();
+    }
   }
-  return status;
 }
