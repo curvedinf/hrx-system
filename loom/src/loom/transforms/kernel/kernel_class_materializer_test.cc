@@ -210,6 +210,12 @@ kernel.def @classified() {
     ASSERT_NE(call, nullptr);
   }
   const auto* operands = loom_op_const_operands(call);
+  // Exact scalar class facts become body constants without removing the
+  // retained ABI block argument.
+  EXPECT_FALSE(loom_value_is_block_arg(
+      loom_module_value(published.get(), operands[0])));
+  EXPECT_TRUE(loom_index_constant_isa(
+      loom_value_def_op(loom_module_value(published.get(), operands[0]))));
   const auto width = loom_value_fact_table_lookup(&retained, operands[0]);
   EXPECT_TRUE(loom_value_facts_is_exact(width));
   EXPECT_EQ(width.range_lo, 8);

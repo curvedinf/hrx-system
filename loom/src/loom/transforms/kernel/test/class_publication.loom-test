@@ -112,7 +112,8 @@ kernel.def retain @read_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%position: index, %input: view<16xi32>, %output: view<1xi32>) where [eq(%position, 8)] {
-  %position_specialized = index.assume %position [ge(%position, 4)] : index
+  %7 = index.constant 8 : index
+  %position_specialized = index.assume %7 [ge(%7, 4)] : index
   %result = view.load %input[%position_specialized] : view<16xi32> -> i32
   view.store %result, %output[0] : i32, view<1xi32>
   kernel.return
@@ -218,7 +219,8 @@ kernel.def retain @nested_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%value: index, %output: view<1xi32>) where [eq(%value, 8)] {
-  %value_specialized = index.assume %value [ge(%value, 4)] : index
+  %13 = index.constant 8 : index
+  %value_specialized = index.assume %13 [ge(%13, 4)] : index
   %result = template.apply<@inner>(%value_specialized) : (index) -> (i32)
   view.store %result, %output[0] : i32, view<1xi32>
   kernel.return
@@ -281,7 +283,9 @@ kernel.def retain @retained_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%value: index, %unused: index, %output: view<1xi64>) where [range(%unused, 0, 15), multiple_of(%unused, 4), eq(%value, 8), eq(%unused, 4)] {
-  %value_specialized = index.assume %value [ge(%value, 4)] : index
+  %8 = index.constant 4 : index
+  %9 = index.constant 8 : index
+  %value_specialized = index.assume %9 [ge(%9, 4)] : index
   %result = func.call @identity(%value_specialized) : (index) -> (index)
   %stored = index.cast %result : index to i64
   view.store %stored, %output[0] : i64, view<1xi64>
