@@ -66,6 +66,7 @@
 #include "loom/transforms/view/linearize_view_accesses.h"
 #include "loom/transforms/view/relax_spin_acquire.h"
 #include "loom/transforms/view/transport.h"
+#include "loom/transforms/view/workgroup_load_staging.h"
 #include "loom/transforms/view/workgroup_rhs_layout.h"
 #include "loom/transforms/view/workgroup_vector_layout.h"
 
@@ -831,6 +832,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .module_run = loom_low_verification_run,
         .requirement_defs = kLowVerificationRequirements,
         .requirement_count = IREE_ARRAYSIZE(kLowVerificationRequirements),
+    },
+    {
+        .key = IREE_SVL("workgroup-load-staging"),
+        .info = loom_workgroup_load_staging_pass_info,
+        .function_run = loom_workgroup_load_staging_run,
     },
     {
         .key = IREE_SVL("workgroup-rhs-layout"),
