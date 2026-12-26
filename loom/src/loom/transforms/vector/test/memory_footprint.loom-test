@@ -952,7 +952,6 @@ func.def @guarded_packet_cast_alias(%count: i32, %rank: i32, %start0: index, %so
 func.def @guarded_packet_cast_alias(%count: i32, %rank: i32, %start0: index, %source: buffer, %output: buffer, %base: offset) {
   %start = index.assume %start0 [range(%start0, 0, 4095)] : index
   %c16 = index.constant 16 : index
-  %step = index.constant 4096 : index
   %limit = scalar.constant 4096 : i32
   %fits = scalar.cmpi ule, %count, %limit : i32
   %partial = scalar.cmpi ne, %rank, %count : i32
@@ -963,11 +962,14 @@ func.def @guarded_packet_cast_alias(%count: i32, %rank: i32, %start0: index, %so
   %destination = buffer.view %output[%base] : buffer -> view<4096xi32>
   scf.if %compact {
     %21 = index.assume %complete [le(%complete, 4096), ne(%complete, %rank)] : index
-    scf.for %begin = [%start to %21 step %step] {
-      %end = index.add %begin, %c16 : index
-      %full = index.cmp ule, %end, %21 : index
+    %23 = index.cmp slt, %start, %21 : index
+    scf.if %23 {
+      %25 = index.assume %21 [gt(%21, %start)] : index
+      %24 = index.assume %start [lt(%start, %21)] : index
+      %end = index.add %24, %c16 : index
+      %full = index.cmp ule, %end, %25 : index
       scf.if %full {
-        %22 = index.assume %begin [le(%begin, 4080)] : index
+        %22 = index.assume %start [le(%start, 4080)] : index
         %values = vector.load %input[%22] : view<4096xi32> -> vector<16xi32>
         vector.store %values, %destination[%22] : vector<16xi32>, view<4096xi32>
       }

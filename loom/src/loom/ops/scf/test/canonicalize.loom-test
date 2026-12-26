@@ -2342,3 +2342,60 @@ CHECK: scf.if %above {
 CHECK: scf.if %inside {
 CHECK: func.return %position : i64
 CHECK-NOT: index.cast *
+
+// ====
+
+// A workitem-strided loop whose bound range permits at most one iteration
+// becomes a guarded body without a loop backedge or induction recurrence.
+func.def @for_at_most_one_resultless_guards_body(%buffer: buffer, %offset: offset, %tid: index, %value: f32) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %view = buffer.view %buffer[%offset] : buffer -> view<32xf32, %layout>
+  %lo = index.assume %tid [range(%tid, 0, 511)] : index
+  %hi = index.constant 128 : index
+  %step = index.constant 512 : index
+  scf.for %iv = [%lo to %hi step %step] {
+    view.store %value, %view[%iv] : f32, view<32xf32, %layout>
+  }
+  func.return
+}
+
+// ----
+func.def @for_at_most_one_resultless_guards_body(%buffer: buffer, %offset: offset, %tid: index, %value: f32) {
+  %view = buffer.view %buffer[%offset] : buffer -> view<32xf32>
+  %lo = index.assume %tid [range(%tid, 0, 511)] : index
+  %hi = index.constant 128 : index
+  %10 = index.cmp slt, %lo, %hi : index
+  scf.if %10 {
+    %11 = index.assume %lo [lt(%lo, 128)] : index
+    view.store %value, %view[%11] : f32, view<32xf32>
+  }
+  func.return
+}
+
+// ====
+
+// The same range still allows two iterations when the step is smaller than the
+// maximum span between the smallest lower bound and largest upper bound.
+func.def @for_at_most_one_two_trip_range_is_preserved(%buffer: buffer, %offset: offset, %tid: index, %value: f32) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %view = buffer.view %buffer[%offset] : buffer -> view<32xf32, %layout>
+  %lo = index.assume %tid [range(%tid, 0, 10)] : index
+  %hi = index.constant 256 : index
+  %step = index.constant 255 : index
+  scf.for %iv = [%lo to %hi step %step] {
+    view.store %value, %view[%iv] : f32, view<32xf32, %layout>
+  }
+  func.return
+}
+
+// ----
+func.def @for_at_most_one_two_trip_range_is_preserved(%buffer: buffer, %offset: offset, %tid: index, %value: f32) {
+  %view = buffer.view %buffer[%offset] : buffer -> view<32xf32>
+  %lo = index.assume %tid [range(%tid, 0, 10)] : index
+  %hi = index.constant 256 : index
+  %step = index.constant 255 : index
+  scf.for %iv = [%lo to %hi step %step] {
+    view.store %value, %view[%iv] : f32, view<32xf32>
+  }
+  func.return
+}
