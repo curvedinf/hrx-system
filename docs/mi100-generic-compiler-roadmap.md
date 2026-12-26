@@ -3289,3 +3289,44 @@ Served verification:
   Weight tiles are re-read by concurrently resident row-tile workgroups and
   neighbouring column tiles, so evict-first loses real L2 hits. The pass was
   removed; the cache-policy plumbing remains available for explicit hints.
+
+## Round 35 — Hoist address-known loads above independent pure work
+
+Date: 2026-12-26
+
+### `hoist-region-loads` pass
+
+- `loom/src/loom/transforms/scf/hoist_region_loads.c` (new): within a block,
+  a `view.load`/`vector.load` (or an `scf.if` whose arms are only pure leaves
+  plus loads) moves up to the earliest position after every value its subtree
+  reads, crossing only pure work whose nested regions do not write memory.
+  Wavefronts issue in program order, so this puts the load in flight before
+  the dependent chain it used to follow. Loads never cross stores, atomics,
+  fences, non-pure ops, or allocations with identity.
+- Pipeline: after `scf-if-sink`, before cleanup. Structure-keyed; no kernel
+  names.
+- `hoist_region_loads.loom-test`: hoist above a pure chain; store barrier
+  negative. Ten `target/arch/amdgpu/test/source_low` goldens updated (value
+  renumbering from the reordered address math only). Broad suite `1370 pass,
+  4 skipped`.
+- Isolated GDN fixture `/tmp/gdn_a.loom` (library `recurrent_register` text,
+  1024 tokens, idle clocks): `3890.6 -> 3656.5 us` (`-6.0%`); macro64
+  `194.3 -> 196.9 us`, grouped `2432 -> 2426 us`, gemv `23.9 -> 24.4 us`
+  (noise).
+
+Served verification:
+- `ep4multi10` from `367f0e1efc` + this change booted 19:35:51-19:36:09 UTC
+  with `models=4 kernels=1416 compile_errors=0 compile_warnings=0`;
+  known-answer `d085963076de7bb2`/`42` on all ranks; greedy content hashes
+  identical to Round 34.
+- Profile (same prompt/script): `gdp.recurrent_register` `159.4 -> 156.5 us`
+  mean short prompt (`-1.8%`), `4.49 -> 4.41 ms` long prompt (`-1.8%`);
+  non-collective totals `782.5 -> 783.8 ms` short, `6293.9 -> 6205.1 ms`
+  long (`-1.4%`). Probe (`/tmp/opt_probe_r35a`): neutral within noise
+  (cold decode `32.45 -> 32.60 ms/step`, cold prompt `5180 -> 5224 ms`).
+- Interpretation: at serving clocks the GDN loop is dominated by the two
+  serialized wave reductions (6 dependent `v_add_f32_dpp` + `ds_bpermute`
+  with `lgkmcnt` waits each) and by the `value`/`beta` loads that the update
+  loop still issues between them; the iter-arg prefetch design was measured
+  first on the fixture and was slower (`3890.6 -> 4007.7 us`), so it was not
+  adopted. Next lever for this kernel is reduction interleaving.

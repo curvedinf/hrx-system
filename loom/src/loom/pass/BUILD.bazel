@@ -367,6 +367,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/pipeline:outline",
         "//loom/src/loom/transforms/pipeline:workgroup",
         "//loom/src/loom/transforms/scf:scf_if_sink",
+        "//loom/src/loom/transforms/scf:hoist_region_loads",
         "//loom/src/loom/transforms/scf:scf_pipeline",
         "//loom/src/loom/transforms/scf:scf_to_cfg",
         "//loom/src/loom/transforms/scf:scf_unroll",

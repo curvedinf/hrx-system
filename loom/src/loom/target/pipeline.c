@@ -477,6 +477,8 @@ loom_target_pipeline_build_source_preparation_before_legalize(
       builder, IREE_SV("workgroup-fragment-init")));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_run(builder, IREE_SV("scf-if-sink")));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("hoist-region-loads")));
   return loom_target_pipeline_build_cleanup_if_changed(builder);
 }
 
