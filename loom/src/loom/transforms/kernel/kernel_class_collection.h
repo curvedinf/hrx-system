@@ -36,6 +36,11 @@ typedef struct loom_kernel_class_collection_options_t {
 
   // Maximum affine terms transferred when any input facts are ranged.
   uint16_t ranged_transfer_term_limit;
+
+  // Split classes by exact scalar launch-argument values observed across the
+  // member sites. The materialized kernel can then replace those arguments
+  // with constants and fold selector/dequantization branches.
+  bool specialize_exact_arguments;
 } loom_kernel_class_collection_options_t;
 
 // Returns the default bounded collection policy.
@@ -44,6 +49,7 @@ loom_kernel_class_collection_options_default(void) {
   return (loom_kernel_class_collection_options_t){
       .class_limit = LOOM_KERNEL_CLASS_DEFAULT_LIMIT,
       .ranged_transfer_term_limit = LOOM_KERNEL_CLASS_DEFAULT_RANGED_TERM_LIMIT,
+      .specialize_exact_arguments = false,
   };
 }
 

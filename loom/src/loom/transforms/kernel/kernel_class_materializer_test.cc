@@ -233,6 +233,113 @@ kernel.def @classified() {
   iree_arena_deinitialize(&arena);
 }
 
+TEST_F(KernelClassMaterializerTest,
+       SplitsExactScalarArgumentsIntoConstantSpecializations) {
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_symbol_reference_table_t references = {};
+  ModulePtr source = ParseAndVerify(IREE_SV(R"(
+func.decl @consume(%mode: index, %width: index)
+kernel.def @classified() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%mode: index, %width: index) where [range(%width, 1, 512)] {
+  func.call @consume(%mode, %width) : (index, index) -> ()
+  kernel.return
+}
+)"),
+                                    &arena, &references);
+  ASSERT_NE(source, nullptr);
+  const loom_symbol_id_t symbol =
+      FindSymbol(source.get(), IREE_SV("classified"));
+  const loom_func_like_t kernel = loom_func_like_cast(
+      source.get(), source->symbols.entries[symbol].defining_op);
+  loom_value_fact_table_t kernel_facts = {};
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&kernel_facts, &arena,
+                                                  source->values.count));
+  IREE_ASSERT_OK(
+      loom_value_fact_table_compute(&kernel_facts, source.get(), kernel));
+  loom_symbolic_expr_context_t expressions = {};
+  loom_symbolic_expr_context_initialize(source.get(), nullptr, &kernel_facts,
+                                        &arena, &expressions);
+  loom_template_decision_model_catalog_t decisions = {.module = source.get()};
+  loom_template_applicability_target_t target = {};
+  loom_kernel_class_classifier_t classifier = {};
+  IREE_ASSERT_OK(loom_kernel_class_classifier_build(
+      source.get(), symbol, &references, &decisions, &kernel_facts,
+      &expressions, &target, &arena, &classifier));
+
+  const loom_value_facts_t facts[] = {
+      loom_value_facts_exact_i64(3),    loom_value_facts_exact_i64(3072),
+      loom_value_facts_exact_i64(4),    loom_value_facts_exact_i64(3072),
+  };
+  loom_value_fact_table_t site_facts = {};
+  IREE_ASSERT_OK(loom_value_fact_table_initialize(&site_facts, &arena,
+                                                  IREE_ARRAYSIZE(facts)));
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(facts); ++i) {
+    IREE_ASSERT_OK(loom_value_fact_table_define(&site_facts, i, facts[i]));
+  }
+  const loom_value_id_t site0_arguments[] = {0, 1};
+  const loom_value_id_t site1_arguments[] = {2, 3};
+  const loom_kernel_class_site_t sites[] = {
+      {.facts = &site_facts, .argument_values = site0_arguments},
+      {.facts = &site_facts, .argument_values = site1_arguments},
+  };
+  loom_kernel_class_collection_options_t options =
+      loom_kernel_class_collection_options_default();
+  options.specialize_exact_arguments = true;
+  loom_kernel_class_collection_t collection = {};
+  IREE_ASSERT_OK(loom_kernel_class_classifier_collect(
+      &classifier, nullptr, sites, IREE_ARRAYSIZE(sites), &options, &arena,
+      &collection));
+  ASSERT_EQ(collection.class_count, 2u);
+  EXPECT_NE(collection.site_classes[0], collection.site_classes[1]);
+
+  for (uint32_t class_ordinal = 0; class_ordinal < collection.class_count;
+       ++class_ordinal) {
+    const iree_host_size_t member_site =
+        collection.site_classes[0] == class_ordinal ? 0 : 1;
+    const int64_t expected_mode = member_site == 0 ? 3 : 4;
+    loom_kernel_class_product_t product = {};
+    IREE_ASSERT_OK(loom_kernel_class_materialize(
+        &classifier, &collection, class_ordinal, {}, &block_pool_,
+        iree_allocator_system(), &product));
+    ModulePtr published(product.module);
+    ASSERT_NE(published, nullptr);
+    const loom_func_like_t published_kernel = loom_func_like_cast(
+        published.get(), published->symbols.entries[product.kernel.symbol_id]
+                             .defining_op);
+    loom_value_fact_table_t published_facts = {};
+    IREE_ASSERT_OK(loom_value_fact_table_initialize(
+        &published_facts, &arena, published->values.count));
+    IREE_ASSERT_OK(loom_value_fact_table_compute(&published_facts,
+                                                 published.get(),
+                                                 published_kernel));
+    loom_op_t* call =
+        loom_region_entry_block(loom_func_like_body(published_kernel))
+            ->first_op;
+    while (call != nullptr &&
+           !loom_call_like_isa(
+               loom_call_like_cast(published.get(), call))) {
+      call = call->next_op;
+    }
+    ASSERT_NE(call, nullptr);
+    const loom_value_id_t* operands = loom_op_const_operands(call);
+    EXPECT_FALSE(loom_value_is_block_arg(
+        loom_module_value(published.get(), operands[0])));
+    const loom_value_facts_t mode_facts =
+        loom_value_fact_table_lookup(&published_facts, operands[0]);
+    ASSERT_TRUE(loom_value_facts_is_exact(mode_facts));
+    EXPECT_EQ(mode_facts.range_lo, expected_mode);
+    const loom_value_facts_t width_facts =
+        loom_value_fact_table_lookup(&published_facts, operands[1]);
+    ASSERT_TRUE(loom_value_facts_is_exact(width_facts));
+    EXPECT_EQ(width_facts.range_lo, 3072);
+  }
+  source.reset();
+  iree_arena_deinitialize(&arena);
+}
+
 class KernelClassInputMaterializerTest
     : public KernelClassMaterializerTest,
       public ::testing::WithParamInterface<bool> {};

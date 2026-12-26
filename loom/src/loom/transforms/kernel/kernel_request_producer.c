@@ -595,18 +595,23 @@ static iree_status_t loom_kernel_request_source_publish(
     loom_kernel_request_plan_provider_t plans, loom_kernel_request_sink_t sink,
     iree_arena_allocator_t* arena,
     const loom_decision_class_ordinal_t** out_site_classes) {
+  // Published kernels specialize exact scalar launch arguments so each class
+  // can materialize those constants in the kernel body.
+  loom_kernel_class_collection_options_t effective_options = *options;
+  effective_options.specialize_exact_arguments =
+      classifier->specialization_count == 0;
   // Without decisions or structural requirements, binding cannot change class
   // applicability. The ordinary collector already partitions exact tuples.
   if (!classifier->specialization_count ||
       (!classifier->decision_count && !classifier->has_shape_requirements)) {
     return loom_kernel_request_source_publish_direct(
         classifier, source_symbol_ordinal, site_module, sites, site_count,
-        options, sink, arena, out_site_classes);
+        &effective_options, sink, arena, out_site_classes);
   }
   *out_site_classes = NULL;
   loom_decision_class_partition_t partition = {0};
   IREE_RETURN_IF_ERROR(loom_decision_class_partition_initialize(
-      site_count, options->class_limit, 1, arena, &partition));
+      site_count, effective_options.class_limit, 1, arena, &partition));
   const loom_kernel_specialization_value_t** tuples = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_specializations_collect(
       site_module, sites, classifier->specialization_count, &partition, arena,
@@ -687,7 +692,8 @@ static iree_status_t loom_kernel_request_source_publish(
   }
   if (iree_status_is_ok(status)) {
     status = loom_kernel_class_collect_groups(groups, group_count, site_module,
-                                              options, arena, collections);
+                                              &effective_options, arena,
+                                              collections);
   }
   uint32_t class_base = 0;
   for (uint32_t group = 0; group < group_count && iree_status_is_ok(status);

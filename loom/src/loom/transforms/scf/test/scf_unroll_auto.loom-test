@@ -271,3 +271,27 @@ CHECK: *"changed":true,*
 CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
 CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"recurrence","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
 CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":8,"step":4,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// An induction-dependent assume bounded below the unroll factor cannot be
+// cloned into contradictory tail copies, so automatic unrolling stays off.
+func.def @auto_skips_small_exact_induction_assume(%input: view<64xi32>, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %limit = index.constant 2 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %bounded = index.assume %i [lt(%i, %limit)] : index
+    %value = view.load %input[%bounded] : view<64xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*

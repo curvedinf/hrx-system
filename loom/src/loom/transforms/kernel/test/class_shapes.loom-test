@@ -64,38 +64,44 @@ command.def @cohort_sequence() launch(%output: buffer) {
 }
 
 // ----
-low.func.def retain target<cmd.core> abi(command_program) abi_layout({entry_count = 3, executable_count = 3, fixed_buffer_count = 0, rebindable_binding_count = 1}) @cohort_sequence() asm {
+low.func.def retain target<cmd.core> abi(command_program) abi_layout({entry_count = 6, executable_count = 6, fixed_buffer_count = 0, rebindable_binding_count = 1}) @cohort_sequence() asm {
   %53 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
   %54 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
   %55 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
   %56 = resource<command_input> {index = 2, source_type = index} : reg<cmd.executable>
-  %57 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
-  %58 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
-  %59 = resource<command_input> {index = 2, source_type = index} : reg<cmd.entry>
-  %60 = cmd.constant.u64 0
-  %61 = cmd.constant.u64 -1
-  %62 = cmd.constant.u32 1
-  %63 = cmd.constant.index 8
-  %64 = cmd.constant.index 0
-  %65 = cmd.constant.b8 0
-  %66 = cmd.constant.offset 0
-  cmd.dispatch.direct<%54, %57>[%62, %62, %62](%63, %64, %65, %66, %53, %60, %61)
-  %67 = cmd.constant.index 16
-  %68 = cmd.constant.offset 128
-  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%67, %64, %65, %68, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
-  %69 = cmd.constant.index 37
-  %70 = cmd.constant.b8 1
-  %71 = cmd.constant.offset 256
-  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %64, %70, %71, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
-  %72 = cmd.constant.index 5
-  %73 = cmd.constant.index 3
-  %74 = cmd.constant.offset 384
-  cmd.dispatch.direct.barrier<%54, %57>[%62, %62, %62](%72, %73, %65, %74, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
-  %75 = cmd.constant.index 13
-  %76 = cmd.constant.offset 512
-  cmd.dispatch.direct.barrier<%55, %58>[%62, %62, %62](%75, %73, %65, %76, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
-  %77 = cmd.constant.offset 640
-  cmd.dispatch.direct.barrier<%56, %59>[%62, %62, %62](%69, %73, %70, %77, %53, %60, %61) {source_domain = "dispatch", target_domain = "dispatch"}
+  %57 = resource<command_input> {index = 3, source_type = index} : reg<cmd.executable>
+  %58 = resource<command_input> {index = 4, source_type = index} : reg<cmd.executable>
+  %59 = resource<command_input> {index = 5, source_type = index} : reg<cmd.executable>
+  %60 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %61 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
+  %62 = resource<command_input> {index = 2, source_type = index} : reg<cmd.entry>
+  %63 = resource<command_input> {index = 3, source_type = index} : reg<cmd.entry>
+  %64 = resource<command_input> {index = 4, source_type = index} : reg<cmd.entry>
+  %65 = resource<command_input> {index = 5, source_type = index} : reg<cmd.entry>
+  %66 = cmd.constant.u64 0
+  %67 = cmd.constant.u64 -1
+  %68 = cmd.constant.u32 1
+  %69 = cmd.constant.index 8
+  %70 = cmd.constant.index 0
+  %71 = cmd.constant.b8 0
+  %72 = cmd.constant.offset 0
+  cmd.dispatch.direct<%54, %60>[%68, %68, %68](%69, %70, %71, %72, %53, %66, %67)
+  %73 = cmd.constant.index 16
+  %74 = cmd.constant.offset 128
+  cmd.dispatch.direct.barrier<%55, %61>[%68, %68, %68](%73, %70, %71, %74, %53, %66, %67) {source_domain = "dispatch", target_domain = "dispatch"}
+  %75 = cmd.constant.index 37
+  %76 = cmd.constant.b8 1
+  %77 = cmd.constant.offset 256
+  cmd.dispatch.direct.barrier<%56, %62>[%68, %68, %68](%75, %70, %76, %77, %53, %66, %67) {source_domain = "dispatch", target_domain = "dispatch"}
+  %78 = cmd.constant.index 5
+  %79 = cmd.constant.index 3
+  %80 = cmd.constant.offset 384
+  cmd.dispatch.direct.barrier<%57, %63>[%68, %68, %68](%78, %79, %71, %80, %53, %66, %67) {source_domain = "dispatch", target_domain = "dispatch"}
+  %81 = cmd.constant.index 13
+  %82 = cmd.constant.offset 512
+  cmd.dispatch.direct.barrier<%58, %64>[%68, %68, %68](%81, %79, %71, %82, %53, %66, %67) {source_domain = "dispatch", target_domain = "dispatch"}
+  %83 = cmd.constant.offset 640
+  cmd.dispatch.direct.barrier<%59, %65>[%68, %68, %68](%75, %79, %76, %83, %53, %66, %67) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
@@ -116,11 +122,12 @@ template.def<@cohort> priority(10) @fixed_cohort(%width: index, %fixed: i1, %off
 kernel.def retain @cohort_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [range(%offset, 0, 384), multiple_of(%offset, 384)] {
-  %20 = index.constant 8 : index
-  %values = vector.splati 7 : vector<[%20]xi32>
-  %destination = buffer.view %output[%offset] : buffer -> view<[%20]xi32>
-  vector.store %values, %destination[0] : vector<[%20]xi32>, view<[%20]xi32>
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 0)] {
+  %20 = index.constant 0 : offset
+  %21 = index.constant 8 : index
+  %values = vector.splati 7 : vector<[%21]xi32>
+  %destination = buffer.view %output[%20] : buffer -> view<[%21]xi32>
+  vector.store %values, %destination[0] : vector<[%21]xi32>, view<[%21]xi32>
   kernel.return
 }
 func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
@@ -141,11 +148,12 @@ template.def<@cohort> priority(10) @fixed_cohort(%width: index, %fixed: i1, %off
 kernel.def retain @cohort_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [range(%offset, 128, 512), multiple_of(%offset, 128), power_of_two(%offset)] {
-  %20 = index.constant 16 : index
-  %values = vector.splati 7 : vector<[%20]xi32>
-  %destination = buffer.view %output[%offset] : buffer -> view<[%20]xi32>
-  vector.store %values, %destination[0] : vector<[%20]xi32>, view<[%20]xi32>
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 128)] {
+  %20 = index.constant 128 : offset
+  %21 = index.constant 16 : index
+  %values = vector.splati 7 : vector<[%21]xi32>
+  %destination = buffer.view %output[%20] : buffer -> view<[%21]xi32>
+  vector.store %values, %destination[0] : vector<[%21]xi32>, view<[%21]xi32>
   kernel.return
 }
 func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
@@ -165,10 +173,88 @@ template.def<@cohort> priority(1) @dynamic_cohort(%width: index, %fixed: i1, %of
 kernel.def retain @cohort_kernel() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
-} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [range(%offset, 256, 640), multiple_of(%offset, 128)] {
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 256)] {
+  %19 = index.constant 256 : offset
   %extent = index.constant 4 : index
   %values = vector.splati 7 : vector<[%extent]xi32>
-  %destination = buffer.view %output[%offset] : buffer -> view<[%extent]xi32>
+  %destination = buffer.view %output[%19] : buffer -> view<[%extent]xi32>
+  vector.store %values, %destination[0] : vector<[%extent]xi32>, view<[%extent]xi32>
+  kernel.return
+}
+func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
+  %values = vector.splati 7 : vector<[%width]xi32>
+  %destination = buffer.view %output[%offset] : buffer -> view<[%width]xi32>
+  vector.store %values, %destination[0] : vector<[%width]xi32>, view<[%width]xi32>
+  func.return
+}
+
+template.decl @cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer)
+
+template.def<@cohort> priority(10) @fixed_cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%fixed, 1)] {
+  %extent = index.constant 4 : index
+  func.call @write_cohort(%extent, %offset, %output) : (index, offset, buffer)
+  template.return
+}
+
+kernel.def retain @cohort_kernel() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 384)] {
+  %20 = index.constant 384 : offset
+  %21 = index.constant 8 : index
+  %values = vector.splati 7 : vector<[%21]xi32>
+  %destination = buffer.view %output[%20] : buffer -> view<[%21]xi32>
+  vector.store %values, %destination[0] : vector<[%21]xi32>, view<[%21]xi32>
+  kernel.return
+}
+func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
+  %values = vector.splati 7 : vector<[%width]xi32>
+  %destination = buffer.view %output[%offset] : buffer -> view<[%width]xi32>
+  vector.store %values, %destination[0] : vector<[%width]xi32>, view<[%width]xi32>
+  func.return
+}
+
+template.decl @cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer)
+
+template.def<@cohort> priority(10) @fixed_cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%fixed, 1)] {
+  %extent = index.constant 4 : index
+  func.call @write_cohort(%extent, %offset, %output) : (index, offset, buffer)
+  template.return
+}
+
+kernel.def retain @cohort_kernel() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 512)] {
+  %20 = index.constant 512 : offset
+  %21 = index.constant 16 : index
+  %values = vector.splati 7 : vector<[%21]xi32>
+  %destination = buffer.view %output[%20] : buffer -> view<[%21]xi32>
+  vector.store %values, %destination[0] : vector<[%21]xi32>, view<[%21]xi32>
+  kernel.return
+}
+func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
+  %values = vector.splati 7 : vector<[%width]xi32>
+  %destination = buffer.view %output[%offset] : buffer -> view<[%width]xi32>
+  vector.store %values, %destination[0] : vector<[%width]xi32>, view<[%width]xi32>
+  func.return
+}
+
+template.decl @cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer)
+
+template.def<@cohort> priority(1) @dynamic_cohort(%width: index, %fixed: i1, %offset: offset, %output: buffer) {
+  func.call @write_cohort(%width, %offset, %output) : (index, offset, buffer)
+  template.return
+}
+
+kernel.def retain @cohort_kernel() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%rows: index, %padding: index, %fixed: i1, %offset: offset, %output: buffer) where [eq(%offset, 640)] {
+  %19 = index.constant 640 : offset
+  %extent = index.constant 4 : index
+  %values = vector.splati 7 : vector<[%extent]xi32>
+  %destination = buffer.view %output[%19] : buffer -> view<[%extent]xi32>
   vector.store %values, %destination[0] : vector<[%extent]xi32>, view<[%extent]xi32>
   kernel.return
 }

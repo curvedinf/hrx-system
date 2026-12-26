@@ -1778,6 +1778,144 @@ static bool loom_scf_unroll_loop_trip_count_at_most(
   return (span - 1) / step < maximum;
 }
 
+typedef struct loom_scf_unroll_small_assume_context_t {
+  // Loop induction value whose tail copies would vary the predicate input.
+  loom_value_id_t induction_variable;
+  // Target auto-unroll factor; tail offsets reach [1, factor).
+  uint32_t factor;
+  // Current function facts.
+  const loom_value_fact_table_t* fact_table;
+  // True once an induction-dependent assume bound below the factor is found.
+  bool unsafe;
+} loom_scf_unroll_small_assume_context_t;
+
+static bool loom_scf_unroll_predicate_const(
+    const loom_predicate_t* predicate, uint8_t argument_index,
+    const loom_value_fact_table_t* fact_table, int64_t* out_value) {
+  if (argument_index >= predicate->arg_count) {
+    return false;
+  }
+  const loom_predicate_arg_tag_t tag =
+      (loom_predicate_arg_tag_t)predicate->arg_tags[argument_index];
+  if (tag == LOOM_PRED_ARG_CONST) {
+    *out_value = predicate->args[argument_index];
+    return true;
+  }
+  if (tag != LOOM_PRED_ARG_VALUE) {
+    return false;
+  }
+  const loom_value_id_t value =
+      (loom_value_id_t)predicate->args[argument_index];
+  const loom_value_facts_t facts =
+      loom_value_fact_table_lookup(fact_table, value);
+  return loom_value_facts_as_exact_i64(facts, out_value);
+}
+
+static bool loom_scf_unroll_predicate_is_induction(
+    const loom_predicate_t* predicate, uint8_t argument_index,
+    loom_value_id_t induction_variable) {
+  return argument_index < predicate->arg_count &&
+         predicate->arg_tags[argument_index] == LOOM_PRED_ARG_VALUE &&
+         predicate->args[argument_index] == (int64_t)induction_variable;
+}
+
+static iree_status_t loom_scf_unroll_check_small_assume(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  (void)context;
+  *out_result = LOOM_WALK_CONTINUE;
+  loom_scf_unroll_small_assume_context_t* assume = user_data;
+  if (assume->unsafe) {
+    *out_result = LOOM_WALK_ABORT;
+    return iree_ok_status();
+  }
+  if (!loom_index_assume_isa(op)) {
+    return iree_ok_status();
+  }
+  // Tail offsets reach 1..factor-1. An upper bound tighter than factor-1 on
+  // the induction value cannot be satisfied by every cloned tail copy.
+  const int64_t tail_max = (int64_t)assume->factor - 1;
+  const loom_attribute_t attribute = loom_index_assume_predicates(op);
+  const loom_predicate_t* predicates = attribute.predicate_list;
+  for (uint16_t i = 0; i < attribute.count; ++i) {
+    const loom_predicate_t* predicate = &predicates[i];
+    if (!loom_scf_unroll_predicate_is_induction(
+            predicate, 0, assume->induction_variable)) {
+      continue;
+    }
+    int64_t constant = 0;
+    bool constrained = false;
+    switch ((loom_predicate_kind_t)predicate->kind) {
+      case LOOM_PREDICATE_LT:
+      case LOOM_PREDICATE_ULT:
+        if (loom_scf_unroll_predicate_const(predicate, 1,
+                                            assume->fact_table, &constant)) {
+          constrained = constant <= 0 || constant - 1 < tail_max;
+        }
+        break;
+      case LOOM_PREDICATE_LE:
+      case LOOM_PREDICATE_ULE:
+        if (loom_scf_unroll_predicate_const(predicate, 1,
+                                            assume->fact_table, &constant)) {
+          constrained = constant < tail_max;
+        }
+        break;
+      case LOOM_PREDICATE_RANGE:
+        if (loom_scf_unroll_predicate_const(predicate, 2,
+                                            assume->fact_table, &constant)) {
+          constrained = constant < tail_max;
+        }
+        break;
+      case LOOM_PREDICATE_EQ:
+        if (loom_scf_unroll_predicate_const(predicate, 1,
+                                            assume->fact_table, &constant)) {
+          constrained = constant < tail_max;
+        }
+        break;
+      default:
+        break;
+    }
+    if (constrained) {
+      assume->unsafe = true;
+      *out_result = LOOM_WALK_ABORT;
+      return iree_ok_status();
+    }
+  }
+  return iree_ok_status();
+}
+
+// Unrolling clones an induction-dependent assume into tail iterations whose
+// offset can exceed a small exact bound. Those contradictory tail predicates
+// cannot prove access footprints afterwards, so leave the loop rolled when
+// such a bound is present.
+static iree_status_t loom_scf_unroll_body_has_small_induction_assume(
+    const loom_scf_unroll_context_t* context, loom_op_t* op,
+    bool* out_unsafe) {
+  *out_unsafe = false;
+  loom_region_t* body = loom_scf_for_body(op);
+  if (body == NULL || body->block_count == 0) {
+    return iree_ok_status();
+  }
+  const loom_block_t* entry = loom_region_entry_block(body);
+  if (entry->arg_count == 0) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t induction = loom_block_arg_id(entry, 0);
+  loom_scf_unroll_small_assume_context_t assume = {
+      .induction_variable = induction,
+      .factor = context->auto_factor,
+      .fact_table = context->fact_table,
+  };
+  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
+  IREE_RETURN_IF_ERROR(loom_walk_region(
+      context->module, body, LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){.fn = loom_scf_unroll_check_small_assume,
+                             .user_data = &assume},
+      &walk_result));
+  *out_unsafe = assume.unsafe;
+  return iree_ok_status();
+}
+
 // Policy-free innermost loops can be scheduled once with the requested auto
 // factor. Read-only loops with carried values use the recurrence tile to
 // amortize memory latency; write-containing loops use linear strip-mining,
@@ -1791,6 +1929,17 @@ static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
   if (factor < 2 || (op->flags & LOOM_OP_FLAG_DEAD) ||
       loom_scf_unroll_policy_present(op) ||
       loom_scf_for_pipeline_depth_is_present(op)) {
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  }
+  bool has_small_induction_assume = false;
+  const iree_status_t assume_status =
+      loom_scf_unroll_body_has_small_induction_assume(
+          context, op, &has_small_induction_assume);
+  if (!iree_status_is_ok(assume_status)) {
+    iree_status_ignore(assume_status);
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  }
+  if (has_small_induction_assume) {
     return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   loom_op_t* yield = NULL;

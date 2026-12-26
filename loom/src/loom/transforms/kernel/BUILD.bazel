@@ -145,6 +145,7 @@ loom_cc_library(
         ":kernel_specialization",
         "//loom/src/loom/decision:predicate",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:special_values",
         "//loom/src/loom/util:adaptive_sort",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",

@@ -11,6 +11,7 @@
 #include "iree/base/internal/math.h"
 #include "loom/decision/predicate.h"
 #include "loom/ir/structural_hash.h"
+#include "loom/ops/special_values.h"
 #include "loom/util/adaptive_sort.h"
 #include "loom/util/fact_extensions.h"
 
@@ -964,6 +965,304 @@ static uint32_t loom_kernel_class_completion_count(
   return count;
 }
 
+// Per-class scalar arguments whose values differ across launch sites become
+// explicit class dimensions. Exact caller constants then specialize each
+// materialized kernel without changing the kernel ABI.
+#define LOOM_KERNEL_CLASS_CONSTANT_ARG_MAX_VALUES 16
+#define LOOM_KERNEL_CLASS_CONSTANT_ARG_CLASS_CAP 64
+
+typedef struct loom_kernel_class_constant_arg_candidate_t {
+  // Kernel launch argument ordinal.
+  uint16_t argument_index;
+  // Number of distinct exact scalar values observed across sites.
+  uint32_t distinct_count;
+} loom_kernel_class_constant_arg_candidate_t;
+
+static bool loom_kernel_class_site_arg_facts(
+    const loom_kernel_class_site_t* site, uint16_t argument_index,
+    loom_value_facts_t* out_facts) {
+  *out_facts = loom_value_facts_unknown();
+  if (site == NULL || site->facts == NULL || site->argument_values == NULL) {
+    return false;
+  }
+  *out_facts = loom_value_fact_table_lookup(
+      site->facts, site->argument_values[argument_index]);
+  return true;
+}
+
+static bool loom_kernel_class_constant_value_matches(
+    const loom_kernel_class_site_t* sites, iree_host_size_t lhs_site,
+    iree_host_size_t rhs_site, const loom_decision_class_ordinal_t* base_classes,
+    const uint16_t* argument_indices, uint16_t argument_count) {
+  if (base_classes != NULL &&
+      base_classes[lhs_site] != base_classes[rhs_site]) {
+    return false;
+  }
+  for (uint16_t i = 0; i < argument_count; ++i) {
+    loom_value_facts_t lhs_facts;
+    loom_value_facts_t rhs_facts;
+    if (!loom_kernel_class_site_arg_facts(&sites[lhs_site],
+                                          argument_indices[i], &lhs_facts) ||
+        !loom_kernel_class_site_arg_facts(&sites[rhs_site],
+                                          argument_indices[i], &rhs_facts)) {
+      return false;
+    }
+    if (lhs_facts.range_lo != rhs_facts.range_lo ||
+        lhs_facts.range_hi != rhs_facts.range_hi) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static iree_status_t loom_kernel_class_constant_group_sites(
+    const loom_kernel_class_site_t* sites, iree_host_size_t site_count,
+    const loom_decision_class_ordinal_t* base_classes,
+    const uint16_t* argument_indices, uint16_t argument_count,
+    loom_decision_class_ordinal_t class_limit,
+    loom_decision_class_ordinal_t* out_site_classes,
+    loom_decision_class_ordinal_t* out_class_count, bool* out_overflow,
+    iree_arena_allocator_t* scratch) {
+  *out_class_count = 0;
+  *out_overflow = false;
+  if (site_count == 0) {
+    return iree_ok_status();
+  }
+  uint32_t bucket_count = 2;
+  while (bucket_count < site_count * 2) {
+    bucket_count *= 2;
+  }
+  const iree_arena_checkpoint_t checkpoint =
+      iree_arena_checkpoint_save(scratch);
+  uint32_t* buckets = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, bucket_count, sizeof(*buckets), (void**)&buckets));
+  uint32_t* group_representatives = NULL;
+  const iree_host_size_t group_capacity =
+      iree_max((iree_host_size_t)1, (iree_host_size_t)class_limit);
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, group_capacity, sizeof(*group_representatives),
+      (void**)&group_representatives));
+  memset(buckets, 0xFF, bucket_count * sizeof(*buckets));
+
+  uint32_t group_count = 0;
+  for (iree_host_size_t site = 0; site < site_count; ++site) {
+    uint32_t hash = loom_structural_hash_initialize();
+    if (base_classes != NULL) {
+      hash = loom_structural_hash_mix_u32(hash, base_classes[site]);
+    }
+    for (uint16_t i = 0; i < argument_count; ++i) {
+      loom_value_facts_t facts;
+      if (!loom_kernel_class_site_arg_facts(&sites[site],
+                                            argument_indices[i], &facts)) {
+        *out_overflow = true;
+        iree_arena_checkpoint_restore(&checkpoint);
+        return iree_ok_status();
+      }
+      hash = loom_structural_hash_mix_u32(hash, argument_indices[i]);
+      hash = loom_structural_hash_mix_u64(hash, (uint64_t)facts.range_lo);
+      hash = loom_structural_hash_mix_u64(hash, (uint64_t)facts.range_hi);
+    }
+    uint32_t bucket =
+        loom_structural_hash_finalize(hash) & (bucket_count - 1);
+    uint32_t group = UINT32_MAX;
+    while (buckets[bucket] != UINT32_MAX) {
+      const uint32_t candidate_group = buckets[bucket];
+      const uint32_t representative =
+          group_representatives[candidate_group];
+      if (loom_kernel_class_constant_value_matches(
+              sites, site, representative, base_classes, argument_indices,
+              argument_count)) {
+        group = candidate_group;
+        break;
+      }
+      bucket = (bucket + 1) & (bucket_count - 1);
+    }
+    if (group == UINT32_MAX) {
+      if (group_count == /*class_limit*/ (uint32_t)class_limit) {
+        *out_overflow = true;
+        break;
+      }
+      group = group_count++;
+      buckets[bucket] = group;
+      group_representatives[group] = (uint32_t)site;
+    }
+    out_site_classes[site] = (loom_decision_class_ordinal_t)group;
+  }
+  if (!*out_overflow) {
+    *out_class_count = (loom_decision_class_ordinal_t)group_count;
+  }
+  iree_arena_checkpoint_restore(&checkpoint);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_class_refine_by_constant_arguments(
+    const loom_kernel_class_group_t* group, const loom_module_t* site_module,
+    iree_arena_allocator_t* scratch,
+    loom_kernel_class_collection_state_t* state) {
+  (void)site_module;
+  const iree_arena_checkpoint_t checkpoint =
+      iree_arena_checkpoint_save(scratch);
+  const loom_kernel_class_classifier_t* classifier = state->classifier;
+  if (classifier->module == NULL ||
+      classifier->specialization_count != 0 ||
+      classifier->kernel_symbol_id >= classifier->module->symbols.count) {
+    return iree_ok_status();
+  }
+  loom_op_t* kernel_op =
+      classifier->module->symbols.entries[classifier->kernel_symbol_id]
+          .defining_op;
+  if (kernel_op == NULL) {
+    return iree_ok_status();
+  }
+  const loom_func_like_t kernel =
+      loom_func_like_cast(classifier->module, kernel_op);
+  if (!loom_func_like_isa(kernel)) {
+    return iree_ok_status();
+  }
+  uint16_t kernel_argument_count = 0;
+  const loom_value_id_t* kernel_arguments =
+      loom_func_like_arg_ids(kernel, &kernel_argument_count);
+  if (kernel_argument_count == 0 || group->site_count == 0) {
+    return iree_ok_status();
+  }
+
+  loom_kernel_class_constant_arg_candidate_t* candidates = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, kernel_argument_count, sizeof(*candidates),
+      (void**)&candidates));
+  uint16_t candidate_count = 0;
+  for (uint16_t argument = 0; argument < kernel_argument_count; ++argument) {
+    // Dependent view geometry stays dynamic: consuming exact facts on a
+    // value that participates in a type can expose loop-unroll assumptions
+    // whose tail predicates are impossible for small static extents.
+    if (loom_module_value_has_type_uses(classifier->module,
+                                        kernel_arguments[argument])) {
+      continue;
+    }
+    const loom_type_t type = loom_module_value_type(
+        classifier->module, kernel_arguments[argument]);
+    if (!loom_type_is_scalar(type)) {
+      continue;
+    }
+    int64_t distinct_lo[LOOM_KERNEL_CLASS_CONSTANT_ARG_MAX_VALUES];
+    int64_t distinct_hi[LOOM_KERNEL_CLASS_CONSTANT_ARG_MAX_VALUES];
+    uint16_t distinct_count = 0;
+    bool valid = true;
+    for (iree_host_size_t site = 0; site < group->site_count; ++site) {
+      const loom_kernel_class_site_t* site_info = &group->sites[site];
+      if (site_info->argument_values == NULL) {
+        valid = false;
+        break;
+      }
+      loom_value_facts_t facts;
+      if (!loom_kernel_class_site_arg_facts(site_info, argument, &facts) ||
+          !loom_value_facts_can_materialize_constant(facts, type)) {
+        valid = false;
+        break;
+      }
+      uint16_t existing = distinct_count;
+      for (uint16_t i = 0; i < distinct_count; ++i) {
+        if (distinct_lo[i] == facts.range_lo &&
+            distinct_hi[i] == facts.range_hi) {
+          existing = i;
+          break;
+        }
+      }
+      if (existing == distinct_count) {
+        if (distinct_count == LOOM_KERNEL_CLASS_CONSTANT_ARG_MAX_VALUES) {
+          valid = false;
+          break;
+        }
+        distinct_lo[distinct_count] = facts.range_lo;
+        distinct_hi[distinct_count] = facts.range_hi;
+        ++distinct_count;
+      }
+    }
+    if (!valid || distinct_count < 2) {
+      continue;
+    }
+    candidates[candidate_count++] = (loom_kernel_class_constant_arg_candidate_t){
+        .argument_index = argument,
+        .distinct_count = distinct_count,
+    };
+  }
+  if (candidate_count == 0) {
+    iree_arena_checkpoint_restore(&checkpoint);
+    return iree_ok_status();
+  }
+
+  // Add lower-cardinality selectors first while respecting the shared class
+  // budget, so a high-cardinality offset never excludes a mode selector.
+  for (uint16_t i = 1; i < candidate_count; ++i) {
+    const loom_kernel_class_constant_arg_candidate_t candidate = candidates[i];
+    uint16_t j = i;
+    while (j > 0 &&
+           candidates[j - 1].distinct_count > candidate.distinct_count) {
+      candidates[j] = candidates[j - 1];
+      --j;
+    }
+    candidates[j] = candidate;
+  }
+
+  loom_decision_class_ordinal_t* base_classes = NULL;
+  loom_decision_class_ordinal_t* trial_classes = NULL;
+  uint16_t* selected_arguments = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, group->site_count, sizeof(*base_classes),
+      (void**)&base_classes));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, group->site_count, sizeof(*trial_classes),
+      (void**)&trial_classes));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch, candidate_count, sizeof(*selected_arguments),
+      (void**)&selected_arguments));
+  memcpy(base_classes, state->partition.site_classes,
+         group->site_count * sizeof(*base_classes));
+
+  uint16_t selected_count = 0;
+  uint32_t class_limit = state->partition.class_limit;
+  uint32_t target_limit =
+      iree_min(class_limit, (uint32_t)LOOM_KERNEL_CLASS_CONSTANT_ARG_CLASS_CAP);
+  if (state->partition.class_count > target_limit) {
+    target_limit = class_limit;
+  }
+  for (uint16_t candidate_ordinal = 0; candidate_ordinal < candidate_count;
+       ++candidate_ordinal) {
+    selected_arguments[selected_count] =
+        candidates[candidate_ordinal].argument_index;
+    loom_decision_class_ordinal_t trial_count = 0;
+    bool overflow = false;
+    IREE_RETURN_IF_ERROR(loom_kernel_class_constant_group_sites(
+        group->sites, group->site_count, base_classes, selected_arguments,
+        (uint16_t)(selected_count + 1),
+        (loom_decision_class_ordinal_t)target_limit, trial_classes,
+        &trial_count, &overflow, scratch));
+    if (overflow || trial_count > target_limit) {
+      continue;
+    }
+    ++selected_count;
+  }
+  if (selected_count == 0) {
+    iree_arena_checkpoint_restore(&checkpoint);
+    return iree_ok_status();
+  }
+  loom_decision_class_ordinal_t final_count = 0;
+  bool overflow = false;
+  IREE_RETURN_IF_ERROR(loom_kernel_class_constant_group_sites(
+      group->sites, group->site_count, base_classes, selected_arguments,
+      selected_count, (loom_decision_class_ordinal_t)target_limit,
+      trial_classes, &final_count, &overflow, scratch));
+  if (!overflow && final_count != 0 &&
+      final_count <= state->partition.class_limit) {
+    memcpy(state->partition.site_classes, trial_classes,
+           group->site_count * sizeof(*trial_classes));
+    state->partition.class_count = final_count;
+  }
+  iree_arena_checkpoint_restore(&checkpoint);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_kernel_class_collection_initialize(
     const loom_kernel_class_group_t* group, const loom_module_t* site_module,
     const loom_kernel_class_collection_options_t* options,
@@ -988,6 +1287,11 @@ static iree_status_t loom_kernel_class_collection_initialize(
     IREE_RETURN_IF_ERROR(loom_kernel_specializations_collect(
         site_module, group->sites, classifier->specialization_count,
         &state->partition, arena, &state->site_specializations));
+  }
+  if (options->specialize_exact_arguments &&
+      classifier->specialization_count == 0) {
+    IREE_RETURN_IF_ERROR(loom_kernel_class_refine_by_constant_arguments(
+        group, site_module, scratch, state));
   }
   if (classifier->has_shape_requirements) {
     IREE_RETURN_IF_ERROR(loom_value_set_index_allocate(arena, &state->sets));

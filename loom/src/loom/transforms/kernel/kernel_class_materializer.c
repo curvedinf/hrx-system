@@ -464,9 +464,10 @@ static iree_status_t loom_kernel_class_materialize_argument_facts(
                                              &domain_lo, &domain_hi)) {
       continue;
     }
+    const bool has_type_uses =
+        loom_module_value_has_type_uses(rewriter->module, block->arg_ids[i]);
     if (loom_value_facts_can_materialize_constant(argument_facts[i], type) &&
-        !loom_module_value_has_type_uses(rewriter->module, block->arg_ids[i]) &&
-        block->first_op != NULL) {
+        !has_type_uses && block->first_op != NULL) {
       loom_builder_set_before(&rewriter->builder, block->first_op);
       loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
       IREE_RETURN_IF_ERROR(loom_constant_build(
