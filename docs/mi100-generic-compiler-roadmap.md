@@ -2138,3 +2138,87 @@ cards 1/2 in `r18probe`, 9.4% lower).
 - Warmed prompt median `391.92 -> 404.98 ms` (`+3.33%`; per-trial
   `391.45/391.92/403.50 -> 402.87/407.45/404.98 ms`), warmed decode median
   `50.392 -> 50.798 ms/step` (`+0.81%`).
+
+## Round 19 — Combine adjacent same-condition conditionals
+
+Date: 2026-12-26
+
+### Merge sibling `scf.if` operations sharing one condition
+
+- `loom/src/loom/ops/scf/canonicalize.c`: added a canonicalization that merges
+  adjacent sibling `scf.if` operations whose conditions are value-equal and
+  that both have else regions. Intervening operations are allowed only when
+  they are effect-free, safe to speculate, and do not consume results of the
+  first conditional (including inside the second conditional's regions); they
+  move before the merged guard in original order. The merged `scf.if`
+  concatenates both then and else bodies and result tuples, preserves result
+  names, replaces all uses, and erases both original conditionals. Tied results,
+  attributes, instance flags, value-dependent result types, type or attribute
+  uses of results, effects between conditionals, differing conditions,
+  dependent second arms, and multi-block arms remain unchanged.
+- `loom/src/loom/ops/scf/test/canonicalize.loom-test`: added five cases:
+  adjacent same-condition guarded loads with an intervening relocatable index
+  constant, a three-conditional chain collapsing to one guard, differing
+  conditions, a second arm depending on the first result, and an observable
+  store between conditionals. Updated the `template_motion.loom-test` case 4
+  golden where two pure-call conditionals now merge into one guard.
+- Verification: `//loom/src/loom/ops/scf/test:canonicalize` PASS (102 cases);
+  broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1151 passed, 4 skipped).
+  Hardware differential `/tmp/if_merge_check.loom --scenario-correctness=true`
+  PASS with 192 varied i32 input values, three same-condition guarded loads
+  with intervening pure offsets, first-half-true/second-half-false predicate,
+  and a manual unconditional-load plus `scf.select` reference kernel.
+
+Codegen evidence:
+- Grouped MXFP4 fixture (`/tmp/group_linked3.loom`, `/tmp/grp_r18` ->
+  `/tmp/grp_r19`): listed instructions 2464 -> 2380 (-84, -3.41%), listing
+  bytes 96580 -> 94079 (-2501, -2.59%); `s_branch` 49 -> 21 (-28),
+  `s_mov_b64` 33 -> 12 (-21), `v_mov_b32` 179 -> 164 (-15), `s_and_saveexec_b64`
+  14 -> 7 (-7), `s_andn2_b64` 9 -> 2 (-7), `s_cbranch_scc0` 26 -> 19 (-7),
+  `s_cbranch_scc1` 10 -> 3 (-7), `v_lshl_add_u32` 32 -> 25 (-7),
+  `v_lshlrev_b32` 36 -> 29 (-7), `s_waitcnt` 68 -> 72 (+4), `v_swap_b32`
+  23 -> 41 (+18). The eight guarded panel loads now share one conditional
+  skeleton and one address computation chain; register-permutation swaps
+  increase slightly while branch/mask scaffolding and wait control drop.
+- Macro64 fixture (`/tmp/macro64_r18` -> `/tmp/macro64_r19`, 607 listed
+  instructions, 22334 listing bytes) and GDP convolution fixture
+  (`/tmp/conv_r18` -> `/tmp/conv_r19`, 423 instructions, 15912 bytes) are
+  byte-identical.
+
+Isolated timing (clean Round 18 binary `/tmp/lb_r18_new` vs committed final
+Round 19 binary `/tmp/lb_r19_final`, five interleaved AB/BA pairs,
+`dispatch_complete`, batch 1, warmup 1, iterations 1):
+- Old p50 ns `[108449, 112919, 117058, 106179, 107729]` median 108449; new
+  p50 ns `[103029, 107129, 107199, 103989, 107729]` median 107129 (-1.22%).
+  Old mean ns median 115850.6; new mean ns median 110368.8 (-4.73%). An
+  earlier five-pair trial with the pre-finalization binary measured p50 median
+  104579 -> 100999 (-3.42%) and mean median 107580.6 -> 102630.9 (-4.60%);
+  direction is consistent but host noise is visible, so treat timing magnitude
+  as approximate and the instruction/bytes reduction as deterministic.
+
+##### Generated server diagnostic (Round 19 vs Round 18)
+
+Source committed at `9e2972cc73` before the probe. Four-rank `ep4multi10`
+booted at 06:11:47-06:11:57 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 06:14:06-06:16:15 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all eight
+content hashes are identical to `r18probe` and `r17probe`. This is a
+single-arm greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk max recorded 1283 MHz
+in `r19probe` vs 1235 MHz in `r18probe` and 1363 MHz in `r17probe`).
+- W5 cold prompt median `5764.17 -> 5658.55 ms` (`-1.83%`; per-prompt
+  `5700.34/5764.17/5840.03 -> 5605.76/5658.55/5711.17`), decode median
+  `47.335 -> 45.768 ms/step` (`-3.31%`; `46.935/47.335/47.705 ->
+  45.455/45.768/46.112`).
+- 17.5k warm-prefix prompt median `35920.78 -> 35336.19 ms` (`-1.63%`),
+  warmed decode median `50.305 -> 48.643 ms/step` (`-3.30%`).
+- Warmed prompt median `404.98 -> 383.84 ms` (`-5.22%`; per-trial
+  `402.87/407.45/404.98 -> 379.54/385.50/383.84 ms`), warmed decode median
+  `50.798 -> 49.051 ms/step` (`-3.44%`; `50.514/50.798/50.895 ->
+  48.785/49.051/49.199`).
+- Relative to `r17probe`, `r19probe` cold decode improves `46.907 -> 45.768`
+  (`-2.43%`), warm-prefix decode `49.876 -> 48.643` (`-2.47%`), warmed decode
+  `50.392 -> 49.051` (`-2.66%`), and warmed prompt `391.92 -> 383.84`
+  (`-2.06%`) despite a lower recorded peak Sclk (1283 vs 1363 MHz).
