@@ -100,7 +100,6 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %sum0 = ds_read_b32 %37
   %85 = v_add_u32_src0_inline %37, 8
   %sum1 = ds_read_b32 %85
-  s_barrier
   %87 = v_mov_b32 0
   %bias_bf16 = global_load_d16_b16_saddr %87, %bias_view : reg<amdgpu.vgpr>
   %bias_f32 = v_lshlrev_b32_src0_16_low16 %bias_bf16

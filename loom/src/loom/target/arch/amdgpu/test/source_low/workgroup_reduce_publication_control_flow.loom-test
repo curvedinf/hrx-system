@@ -74,7 +74,6 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %56 = ds_read_b32 %55
   %sum = v_add_f32_dpp16 %56, %56 {dpp_ctrl = 177}
   s_mov_b64_exec %52
-  s_barrier
   %58 = s_mov_b32 0
   %flag = s_load_dword %flags_view, %58
   %60 = s_cmp_lg_i32 %flag, %c0
@@ -186,7 +185,6 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   s_mov_b64_exec %42
   %48 = v_mov_b32 0
   %sum = ds_bpermute_b32 %48, %47
-  s_barrier
   %50 = s_mov_b32 0
   %flag = s_load_dword %flags_view, %50
   %condition = s_cmp_lg_i32 %flag, %c0

@@ -70,7 +70,6 @@ low.kernel.def target<amdgpu.gfx11.generic.core>(@target) abi_layout({constant_c
   %48 = ds_read_b32 %47
   %sum = v_add_f32 %46, %48
   s_mov_b64_exec %44
-  s_barrier
   %50 = s_mov_b32 0
   %flag = s_load_dword %flags_view, %50
   %52 = s_cmp_lg_i32 %flag, %c0

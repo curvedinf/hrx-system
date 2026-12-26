@@ -936,3 +936,81 @@ binary):
 These are isolated fixture measurements on the 105 W-capped MI100 host; the
 structural evidence is the replacement of 32 scalar halfword LDS writes with
 wide LDS writes and the verified bitwise equivalence.
+
+Greedy C1 served diagnostic after commit `b6679e85ad` (2026-12-26
+01:49-01:52 UTC, `/tmp/opt_probe_r4probe`, four-rank `ep4multi10`, 256
+output tokens, temperature 0/top_p 1/top_k 1, known-answer response correct
+and all three cold/warmed prompt content hashes identical to the prior probe):
+- W5-shaped ~3.2k cold prompts median prompt `6210.47 -> 6018.54 ms`
+  (`-3.09%`), median decode `49.56 -> 49.09 ms/step` (`-0.94%`).
+- 17.5k warm-prefix fill median prompt `38460.63 -> 37280.46 ms` (`-3.07%`),
+  warmed-turn prompt median `436.36 -> 417.13 ms` (`-4.40%`), warmed decode
+  median `53.16 -> 52.81 ms/step` (`-0.66%`).
+
+This is a single-arm greedy diagnostic spanning the Round 3 and Round 4
+changes on the 105 W-capped host with 300 MHz idle-start clocks, not a W1-W5
+recipe claim or a both-orders A/B acceptance; the isolated fixture evidence
+above remains the direct attribution for Round 4.
+
+## Round 5 — Omit redundant workgroup-reduction completion barriers
+
+Date: 2026-12-26
+
+### Completion-barrier lifetime analysis for multi-wave reductions
+
+- `loom/src/loom/target/arch/amdgpu/lower/collective_plan.h`: added a
+  `needs_completion_barrier` flag to the workgroup-reduce plan. Multi-wave
+  reductions reserve private LDS scratch per static source operation; the
+  post-publication completion barrier exists only to ensure all waves finish
+  reading that scratch before a later dynamic execution of the same reduction
+  overwrites it. It is not needed for the reduction result itself once
+  publication is complete.
+- `loom/src/loom/target/arch/amdgpu/lower/collective_reduce.c`: added a
+  once-per-function analysis cached in target state (built from the source
+  function's CFG graph). For each workgroup reduction, the completion barrier
+  is omitted when the reduction is outside CFG cycles (it executes once) or
+  when every CFG cycle back to the reduction crosses a workgroup-wide
+  synchronization anchor: an explicit workgroup-scope `kernel.barrier` or
+  another multi-wave `kernel.workgroup.reduce`/`scan` (whose lowering emits an
+  internal workgroup barrier before reading its partials). Subgroup-scope
+  barriers do not count; malformed or unavailable CFG facts keep the barrier
+  conservatively. `complete_workgroup_reduce` now emits the final barrier only
+  when the plan requests it; all required write-to-read publication barriers
+  remain unconditional.
+- Tests: new
+  `loom/src/loom/target/arch/amdgpu/test/source_low/workgroup_reduce_completion_barrier.loom-test`
+  covers four cases: single-execution reduction removes the completion
+  barrier, a loop with only the same reduction retains it, a loop with a later
+  workgroup reduction removes it, and a loop with an explicit workgroup barrier
+  removes it. Updated six source-low goldens whose final barriers are now
+  omitted (`subgroup_collective`, `subgroup_collective_cdna3`,
+  `subgroup_collective_gfx12`, `workgroup_collective_fusion_gfx908`,
+  `workgroup_reduce_publication_control_flow`,
+  `workgroup_reduce_publication_structured`).
+
+Targeted verification:
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (468 passed,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/transforms/view/test:all` PASS (10 tests)
+- Differential hardware check (`/tmp/workgroup_reduce_barrier_check.loom`,
+  512-thread 8-wave gfx908 loop over 256 rounds with dependent `addi` and
+  `maxsi` workgroup reductions vs scalar oracle `548864`): `check.compare`
+  bitwise PASS; compiled assembly contains two barriers total (one internal
+  publication barrier per reduction, both completion barriers removed).
+- Real routing checker (`/tmp/route_u4/route_triple_bench.loom`,
+  `benchmark=@fc_main.both_checker`, `--scenario-correctness=true`): PASS,
+  confirming pair/triple kernel outputs still match.
+- Served package compile smoke: `ep4multi10` boots `kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated fixture evidence (gfx908, `loom-benchmark` dispatch_complete,
+`/tmp/route_u4/route_triple_bench.loom`,
+`benchmark=@timing_triple_main`, batch 8, 4 measured iterations after warmup;
+pre-change Round 4 binary vs new binary):
+- `llm.routing.probability_topk_wide_triple` instruction count 1203 -> 1194,
+  static `s_barrier` count 20 -> 11 (nine completion barriers removed), vector
+  ALU 515 and VGPR 76 unchanged, occupancy 20%.
+- p50 timing 2307.0 -> 2303.5 us (within single-arm run variance; the
+  structural win is removing half the static barriers around the dependent
+  top-k reduction loop).

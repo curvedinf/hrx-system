@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <stdint.h>
+#include <string.h>
 
 #include "loom/codegen/low/lower/participation.h"
 #include "loom/ir/context.h"
@@ -21,6 +22,229 @@
 #include "loom/target/arch/amdgpu/lower/types.h"
 #include "loom/target/arch/amdgpu/lower/workgroup.h"
 #include "loom/target/arch/amdgpu/refs/target_refs.h"
+#include "loom/util/cfg_graph.h"
+
+typedef struct loom_amdgpu_workgroup_reduce_completion_entry_t {
+  const loom_op_t* op;
+  bool needs_completion_barrier;
+} loom_amdgpu_workgroup_reduce_completion_entry_t;
+
+typedef struct loom_amdgpu_workgroup_reduce_completion_analysis_t {
+  bool initialized;
+  const loom_amdgpu_workgroup_reduce_completion_entry_t* entries;
+  iree_host_size_t entry_count;
+} loom_amdgpu_workgroup_reduce_completion_analysis_t;
+
+static int loom_amdgpu_workgroup_reduce_completion_state_key;
+
+static bool loom_amdgpu_workgroup_barrier_syncs_waves(const loom_op_t* op,
+                                                      const loom_op_t* self) {
+  if (!op || op == self ||
+      iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+    return false;
+  }
+  if (loom_kernel_barrier_isa(op)) {
+    return loom_kernel_barrier_scope(op) == LOOM_ATOMIC_SCOPE_WORKGROUP;
+  }
+  // Multi-wave workgroup reductions and scans publish partials through LDS
+  // with an internal workgroup barrier before reading them again.
+  return loom_kernel_workgroup_reduce_isa(op) ||
+         loom_kernel_workgroup_scan_isa(op);
+}
+
+static bool loom_amdgpu_workgroup_block_range_has_sync_op(
+    const loom_op_t* first_op, const loom_op_t* self,
+    const loom_op_t* stop_before, const loom_op_t* start_after) {
+  const loom_op_t* cursor =
+      start_after != NULL ? start_after->next_op : first_op;
+  while (cursor != NULL && cursor != stop_before) {
+    if (loom_amdgpu_workgroup_barrier_syncs_waves(cursor, self)) {
+      return true;
+    }
+    cursor = cursor->next_op;
+  }
+  return false;
+}
+
+static iree_status_t loom_amdgpu_workgroup_reduce_completion_analysis_prepare(
+    loom_low_lower_context_t* context,
+    loom_amdgpu_workgroup_reduce_completion_analysis_t* analysis) {
+  if (analysis->initialized) {
+    return iree_ok_status();
+  }
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  const loom_func_like_t function =
+      loom_low_lower_context_source_function(context);
+  const loom_region_t* body = loom_func_like_body(function);
+  iree_host_size_t entry_count = 0;
+  if (body != NULL) {
+    const loom_block_t* block = NULL;
+    loom_region_for_each_block(body, block) {
+      const loom_op_t* op = NULL;
+      loom_block_for_each_op(block, op) {
+        if (loom_kernel_workgroup_reduce_isa(op)) {
+          ++entry_count;
+        }
+      }
+    }
+  }
+  iree_arena_allocator_t* arena =
+      loom_low_lower_context_function_arena(context);
+  loom_amdgpu_workgroup_reduce_completion_entry_t* entries = NULL;
+  if (entry_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry_count, sizeof(*entries), (void**)&entries));
+    iree_host_size_t entry_index = 0;
+    const loom_block_t* block = NULL;
+    loom_region_for_each_block(body, block) {
+      const loom_op_t* op = NULL;
+      loom_block_for_each_op(block, op) {
+        if (loom_kernel_workgroup_reduce_isa(op)) {
+          entries[entry_index++] =
+              (loom_amdgpu_workgroup_reduce_completion_entry_t){
+                  .op = op,
+                  .needs_completion_barrier = true,
+              };
+        }
+      }
+    }
+    IREE_ASSERT_EQ(entry_index, entry_count);
+  }
+
+  // A multi-wave reduction reuses its private LDS reservation on each dynamic
+  // execution. The post-publication completion barrier is only required when
+  // a later execution of this same reduction can write the reservation before
+  // all waves finish reading it. If the reduction is outside CFG cycles it
+  // executes once; otherwise every cycle back to the reduction must cross a
+  // workgroup barrier (explicit or inside another multi-wave collective) for
+  // the scratch reads to be globally complete before the next write. Missing
+  // traversal state keeps the barrier conservatively.
+  if (body != NULL && entry_count != 0) {
+    loom_cfg_graph_t graph = {0};
+    IREE_RETURN_IF_ERROR(loom_cfg_graph_build(module, body, arena, &graph));
+    if (!graph.malformed) {
+      uint8_t* block_has_sync = NULL;
+      uint8_t* visited = NULL;
+      uint16_t* queue = NULL;
+      if (graph.block_count != 0) {
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            arena, graph.block_count, sizeof(*block_has_sync),
+            (void**)&block_has_sync));
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            arena, graph.block_count, sizeof(*visited), (void**)&visited));
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            arena, graph.block_count, sizeof(*queue), (void**)&queue));
+      }
+      for (iree_host_size_t block_index = 0;
+           block_index < graph.block_count; ++block_index) {
+        const loom_block_t* block = graph.blocks[block_index].block;
+        block_has_sync[block_index] =
+            loom_amdgpu_workgroup_block_range_has_sync_op(
+                block->first_op, /*self=*/NULL, /*stop_before=*/NULL,
+                /*start_after=*/NULL);
+      }
+
+      for (iree_host_size_t entry_index = 0; entry_index < entry_count;
+           ++entry_index) {
+        loom_amdgpu_workgroup_reduce_completion_entry_t* entry =
+            &entries[entry_index];
+        const loom_block_t* source_block = entry->op->parent_block;
+        if (source_block == NULL || source_block->parent_region != body) {
+          continue;
+        }
+        // Every path that can re-execute the reduction must first leave its
+        // block, which executes any op after the reduction.
+        if (loom_amdgpu_workgroup_block_range_has_sync_op(
+                source_block->first_op, entry->op, /*stop_before=*/NULL,
+                /*start_after=*/entry->op)) {
+          entry->needs_completion_barrier = false;
+          continue;
+        }
+        const bool target_has_sync_before =
+            loom_amdgpu_workgroup_block_range_has_sync_op(
+                source_block->first_op, entry->op, /*stop_before=*/entry->op,
+                /*start_after=*/NULL);
+        const iree_host_size_t target_index =
+            loom_cfg_graph_block_index(&graph, source_block);
+        if (target_index == IREE_HOST_SIZE_MAX || target_index > UINT16_MAX ||
+            !loom_cfg_graph_block_is_reachable(&graph,
+                                               (uint16_t)target_index)) {
+          continue;
+        }
+        const uint16_t target = (uint16_t)target_index;
+        memset(visited, 0, graph.block_count * sizeof(*visited));
+        uint16_t queue_head = 0;
+        uint16_t queue_tail = 0;
+        visited[target] = 1;
+        bool has_unsafe_cycle = false;
+        const loom_cfg_block_index_span_t target_successors =
+            loom_cfg_graph_successors(&graph, target);
+        for (iree_host_size_t i = 0; i < target_successors.count; ++i) {
+          const uint16_t successor = target_successors.values[i];
+          if (successor == target) {
+            if (!target_has_sync_before) {
+              has_unsafe_cycle = true;
+            }
+            continue;
+          }
+          if (!visited[successor]) {
+            visited[successor] = 1;
+            queue[queue_tail++] = successor;
+          }
+        }
+        while (!has_unsafe_cycle && queue_head != queue_tail) {
+          const uint16_t block_index = queue[queue_head++];
+          if (block_has_sync[block_index]) {
+            continue;
+          }
+          const loom_cfg_block_index_span_t successors =
+              loom_cfg_graph_successors(&graph, block_index);
+          for (iree_host_size_t i = 0; i < successors.count; ++i) {
+            const uint16_t successor = successors.values[i];
+            if (successor == target) {
+              if (!target_has_sync_before) {
+                has_unsafe_cycle = true;
+              }
+              continue;
+            }
+            if (!visited[successor]) {
+              visited[successor] = 1;
+              queue[queue_tail++] = successor;
+            }
+          }
+        }
+        if (!has_unsafe_cycle) {
+          entry->needs_completion_barrier = false;
+        }
+      }
+    }
+  }
+
+  analysis->entries = entries;
+  analysis->entry_count = entry_count;
+  analysis->initialized = true;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_amdgpu_workgroup_reduce_needs_completion_barrier(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    bool* out_needs_barrier) {
+  *out_needs_barrier = true;
+  loom_amdgpu_workgroup_reduce_completion_analysis_t* analysis = NULL;
+  IREE_RETURN_IF_ERROR(loom_low_lower_get_or_allocate_target_state(
+      context, &loom_amdgpu_workgroup_reduce_completion_state_key,
+      sizeof(*analysis), (void**)&analysis));
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_workgroup_reduce_completion_analysis_prepare(context,
+                                                                analysis));
+  for (iree_host_size_t i = 0; i < analysis->entry_count; ++i) {
+    if (analysis->entries[i].op == source_op) {
+      *out_needs_barrier = analysis->entries[i].needs_completion_barrier;
+      break;
+    }
+  }
+  return iree_ok_status();
+}
 
 static uint32_t loom_amdgpu_subgroup_u32_log2(uint32_t value) {
   uint32_t log2 = 0;
@@ -700,6 +924,11 @@ iree_status_t loom_amdgpu_select_kernel_workgroup_reduce_plan(
   out_plan->publication_kind =
       loom_amdgpu_select_workgroup_reduce_publication_kind(
           &shape, partition_wavefront_size, register_count, context, source_op);
+  if (is_multi_wave) {
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_workgroup_reduce_needs_completion_barrier(
+            context, source_op, &out_plan->needs_completion_barrier));
+  }
   *out_selected = true;
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0; i < out_plan->payload_count && iree_status_is_ok(status);
@@ -908,8 +1137,10 @@ static iree_status_t loom_amdgpu_complete_workgroup_reduce(
     const loom_value_id_t* result_registers) {
   // Every workitem must finish reading shared partials before another dynamic
   // execution can reuse the reduction's workgroup storage.
-  IREE_RETURN_IF_ERROR(
-      loom_amdgpu_emit_workgroup_reduce_barrier(context, source_op, plan));
+  if (plan->needs_completion_barrier) {
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_emit_workgroup_reduce_barrier(context, source_op, plan));
+  }
   return loom_amdgpu_bind_workgroup_reduce_results(context, source_op, plan,
                                                    result_registers);
 }

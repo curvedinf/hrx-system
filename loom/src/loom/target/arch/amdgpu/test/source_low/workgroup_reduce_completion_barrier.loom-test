@@ -1,0 +1,377 @@
+// RUN: pass scf-to-cfg,cfg-simplify,source-to-low,low-dce
+
+amdgpu.target<gfx908> @target
+
+// A reduction executed once needs no post-publication barrier to protect
+// reuse of its private LDS reservation.
+kernel.def target(@target) @completion_barrier_single_execution_removed() {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %tid = kernel.workitem.id<x> : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<128xf32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<128xf32>
+  %value = view.load %input_view[%tid] : view<128xf32> -> f32
+  %sum = kernel.workgroup.reduce<addf> %value : f32
+  view.store %sum, %output_view[%tid] : f32, view<128xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(128, 1, 1) workgroup_count(1, 1, 1) @completion_barrier_single_execution_removed() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %13 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
+  %14 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_dword_saddr %14, %input_view
+  %16 = v_and_b32_src0_inline %tid, 63
+  %17 = storage_address %13 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %18 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %19 = v_add_f32_dpp %18, %18 {dpp_ctrl = 78}
+  %20 = v_add_f32_dpp %19, %19 {dpp_ctrl = 321}
+  %21 = v_add_f32_dpp %20, %20 {dpp_ctrl = 320}
+  %22 = v_xor_b32_src0_inline %16, 16
+  %23 = v_lshlrev_b32_src0_inline %22, 2
+  %24 = ds_bpermute_b32 %23, %21
+  %25 = v_add_f32 %21, %24
+  %26 = v_xor_b32_src0_inline %16, 32
+  %27 = v_lshlrev_b32_src0_inline %26, 2
+  %28 = ds_bpermute_b32 %27, %25
+  %29 = v_add_f32 %25, %28
+  %30 = v_lshrrev_b32_src0_inline %tid, 6
+  %31 = v_lshlrev_b32_src0_inline %30, 2
+  %32 = v_mov_b32 1
+  %33 = v_cmp_lt_u32 %16, %32
+  %34, %35 = s_and_saveexec_b64 %33
+  %36 = v_add_u32 %17, %31
+  ds_write_b32 %36, %29
+  s_mov_b64_exec %34
+  s_barrier
+  %37 = v_mov_b32 2
+  %38 = v_cmp_lt_u32 %16, %37
+  %39, %40 = s_and_saveexec_b64 %38
+  %41 = v_lshlrev_b32_src0_inline %16, 2
+  %42 = v_add_u32 %17, %41
+  %43 = ds_read_b32 %42
+  %44 = v_add_f32_dpp %43, %43 {dpp_ctrl = 177}
+  s_mov_b64_exec %39
+  %45 = v_mov_b32 0
+  %sum = ds_bpermute_b32 %45, %44
+  %47 = v_lshlrev_b32_src0_inline %tid, 2
+  global_store_dword_saddr %47, %sum, %output_view
+  return
+}
+
+// ====
+
+// Re-executing the same reduction in a loop without any intervening workgroup
+// synchronization keeps the completion barrier before the next iteration write.
+amdgpu.target<gfx908> @target
+kernel.def target(@target) @completion_barrier_loop_without_sync_retained() {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one_i = index.constant 1 : index
+  %four_i = index.constant 4 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %tid = kernel.workitem.id<x> : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<128xf32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<128xf32>
+  %value = view.load %input_view[%tid] : view<128xf32> -> f32
+  %total = scf.for %round = [%zero to %four_i step %one_i](%acc = %zero_f : f32) -> (f32) {
+    %sum = kernel.workgroup.reduce<addf> %value : f32
+    %next = scalar.addf %acc, %sum : f32
+    scf.yield %next : f32
+  }
+  view.store %total, %output_view[%tid] : f32, view<128xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(128, 1, 1) workgroup_count(1, 1, 1) @completion_barrier_loop_without_sync_retained() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %30 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
+  %zero = s_mov_b32 0
+  %one_i = s_mov_b32 1
+  %four_i = s_mov_b32 4
+  %zero_f = v_mov_b32 0
+  %35 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_dword_saddr %35, %input_view
+  low.br ^_bb1(%zero: reg<amdgpu.sgpr>, %zero_f: reg<amdgpu.vgpr>)
+^_bb1(%round: reg<amdgpu.sgpr>, %acc: reg<amdgpu.vgpr>):
+  %37 = s_cmp_lt_i32 %round, %four_i
+  low.cond_br %37, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %38 = v_and_b32_src0_inline %tid, 63
+  %39 = storage_address %30 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %40 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %41 = v_add_f32_dpp %40, %40 {dpp_ctrl = 78}
+  %42 = v_add_f32_dpp %41, %41 {dpp_ctrl = 321}
+  %43 = v_add_f32_dpp %42, %42 {dpp_ctrl = 320}
+  %44 = v_xor_b32_src0_inline %38, 16
+  %45 = v_lshlrev_b32_src0_inline %44, 2
+  %46 = ds_bpermute_b32 %45, %43
+  %47 = v_add_f32 %43, %46
+  %48 = v_xor_b32_src0_inline %38, 32
+  %49 = v_lshlrev_b32_src0_inline %48, 2
+  %50 = ds_bpermute_b32 %49, %47
+  %51 = v_add_f32 %47, %50
+  %52 = v_lshrrev_b32_src0_inline %tid, 6
+  %53 = v_lshlrev_b32_src0_inline %52, 2
+  %54 = v_mov_b32 1
+  %55 = v_cmp_lt_u32 %38, %54
+  %56, %57 = s_and_saveexec_b64 %55
+  %58 = v_add_u32 %39, %53
+  ds_write_b32 %58, %51
+  s_mov_b64_exec %56
+  s_barrier
+  %59 = v_mov_b32 2
+  %60 = v_cmp_lt_u32 %38, %59
+  %61, %62 = s_and_saveexec_b64 %60
+  %63 = v_lshlrev_b32_src0_inline %38, 2
+  %64 = v_add_u32 %39, %63
+  %65 = ds_read_b32 %64
+  %66 = v_add_f32_dpp %65, %65 {dpp_ctrl = 177}
+  s_mov_b64_exec %61
+  %67 = v_mov_b32 0
+  %sum = ds_bpermute_b32 %67, %66
+  s_barrier
+  %next = v_add_f32 %acc, %sum
+  %70 = s_add_u32 %round, %one_i
+  low.br ^_bb1(%70: reg<amdgpu.sgpr>, %next: reg<amdgpu.vgpr>)
+^_bb3:
+  %71 = v_lshlrev_b32_src0_inline %tid, 2
+  global_store_dword_saddr %71, %acc, %output_view
+  return
+}
+
+// ====
+
+// A later workgroup reduction in the loop supplies a barrier before this
+// reduction executes again, so its completion barrier is redundant.
+amdgpu.target<gfx908> @target
+kernel.def target(@target) @completion_barrier_loop_with_sync_removed() {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one_i = index.constant 1 : index
+  %four_i = index.constant 4 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %tid = kernel.workitem.id<x> : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<128xf32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<128xf32>
+  %value = view.load %input_view[%tid] : view<128xf32> -> f32
+  %total = scf.for %round = [%zero to %four_i step %one_i](%acc = %zero_f : f32) -> (f32) {
+    %sum = kernel.workgroup.reduce<addf> %value : f32
+    %scaled = scalar.mulf %sum, %value : f32
+    %max = kernel.workgroup.reduce<maxnumf> %scaled : f32
+    %next = scalar.addf %acc, %max : f32
+    scf.yield %next : f32
+  }
+  view.store %total, %output_view[%tid] : f32, view<128xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(128, 1, 1) workgroup_count(1, 1, 1) @completion_barrier_loop_with_sync_removed() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %32 = storage {byte_alignment = 4, byte_length = 16} : low.storage<workgroup>
+  %zero = s_mov_b32 0
+  %one_i = s_mov_b32 1
+  %four_i = s_mov_b32 4
+  %zero_f = v_mov_b32 0
+  %37 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_dword_saddr %37, %input_view
+  low.br ^_bb1(%zero: reg<amdgpu.sgpr>, %zero_f: reg<amdgpu.vgpr>)
+^_bb1(%round: reg<amdgpu.sgpr>, %acc: reg<amdgpu.vgpr>):
+  %39 = s_cmp_lt_i32 %round, %four_i
+  low.cond_br %39, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %40 = v_and_b32_src0_inline %tid, 63
+  %41 = storage_address %32 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %42 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %43 = v_add_f32_dpp %42, %42 {dpp_ctrl = 78}
+  %44 = v_add_f32_dpp %43, %43 {dpp_ctrl = 321}
+  %45 = v_add_f32_dpp %44, %44 {dpp_ctrl = 320}
+  %46 = v_xor_b32_src0_inline %40, 16
+  %47 = v_lshlrev_b32_src0_inline %46, 2
+  %48 = ds_bpermute_b32 %47, %45
+  %49 = v_add_f32 %45, %48
+  %50 = v_xor_b32_src0_inline %40, 32
+  %51 = v_lshlrev_b32_src0_inline %50, 2
+  %52 = ds_bpermute_b32 %51, %49
+  %53 = v_add_f32 %49, %52
+  %54 = v_lshrrev_b32_src0_inline %tid, 6
+  %55 = v_lshlrev_b32_src0_inline %54, 2
+  %56 = v_mov_b32 1
+  %57 = v_cmp_lt_u32 %40, %56
+  %58, %59 = s_and_saveexec_b64 %57
+  %60 = v_add_u32 %41, %55
+  ds_write_b32 %60, %53
+  s_mov_b64_exec %58
+  s_barrier
+  %61 = v_mov_b32 2
+  %62 = v_cmp_lt_u32 %40, %61
+  %63, %64 = s_and_saveexec_b64 %62
+  %65 = v_lshlrev_b32_src0_inline %40, 2
+  %66 = v_add_u32 %41, %65
+  %67 = ds_read_b32 %66
+  %68 = v_add_f32_dpp %67, %67 {dpp_ctrl = 177}
+  s_mov_b64_exec %63
+  %69 = v_mov_b32 0
+  %sum = ds_bpermute_b32 %69, %68
+  %scaled = v_mul_f32 %sum, %value
+  %72 = v_and_b32_src0_inline %tid, 63
+  %73 = storage_address %32 {offset = 8} : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %74 = v_max_f32_dpp %scaled, %scaled {dpp_ctrl = 177}
+  %75 = v_max_f32_dpp %74, %74 {dpp_ctrl = 78}
+  %76 = v_max_f32_dpp %75, %75 {dpp_ctrl = 321}
+  %77 = v_max_f32_dpp %76, %76 {dpp_ctrl = 320}
+  %78 = v_xor_b32_src0_inline %72, 16
+  %79 = v_lshlrev_b32_src0_inline %78, 2
+  %80 = ds_bpermute_b32 %79, %77
+  %81 = v_max_f32 %77, %80
+  %82 = v_xor_b32_src0_inline %72, 32
+  %83 = v_lshlrev_b32_src0_inline %82, 2
+  %84 = ds_bpermute_b32 %83, %81
+  %85 = v_max_f32 %81, %84
+  %86 = v_lshrrev_b32_src0_inline %tid, 6
+  %87 = v_lshlrev_b32_src0_inline %86, 2
+  %88 = v_mov_b32 1
+  %89 = v_cmp_lt_u32 %72, %88
+  %90, %91 = s_and_saveexec_b64 %89
+  %92 = v_add_u32 %73, %87
+  ds_write_b32 %92, %85
+  s_mov_b64_exec %90
+  s_barrier
+  %93 = v_mov_b32 2
+  %94 = v_cmp_lt_u32 %72, %93
+  %95, %96 = s_and_saveexec_b64 %94
+  %97 = v_lshlrev_b32_src0_inline %72, 2
+  %98 = v_add_u32 %73, %97
+  %99 = ds_read_b32 %98
+  %100 = v_max_f32_dpp %99, %99 {dpp_ctrl = 177}
+  s_mov_b64_exec %95
+  %101 = v_mov_b32 0
+  %max = ds_bpermute_b32 %101, %100
+  %next = v_add_f32 %acc, %max
+  %104 = s_add_u32 %round, %one_i
+  low.br ^_bb1(%104: reg<amdgpu.sgpr>, %next: reg<amdgpu.vgpr>)
+^_bb3:
+  %105 = v_lshlrev_b32_src0_inline %tid, 2
+  global_store_dword_saddr %105, %acc, %output_view
+  return
+}
+
+// ====
+
+amdgpu.target<gfx908> @target
+
+// An explicit workgroup barrier after the reduction also synchronizes all
+// waves before the next loop iteration can overwrite the reduction scratch.
+kernel.def target(@target) @completion_barrier_loop_with_explicit_barrier_removed() {
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %zero = index.constant 0 : index
+  %one_i = index.constant 1 : index
+  %four_i = index.constant 4 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %tid = kernel.workitem.id<x> : index
+  %input_view = buffer.view %input[%origin] : buffer -> view<128xf32>
+  %output_view = buffer.view %output[%origin] : buffer -> view<128xf32>
+  %value = view.load %input_view[%tid] : view<128xf32> -> f32
+  %total = scf.for %round = [%zero to %four_i step %one_i](%acc = %zero_f : f32) -> (f32) {
+    %sum = kernel.workgroup.reduce<addf> %value : f32
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %next = scalar.addf %acc, %sum : f32
+    scf.yield %next : f32
+  }
+  view.store %total, %output_view[%tid] : f32, view<128xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(128, 1, 1) workgroup_count(1, 1, 1) @completion_barrier_loop_with_explicit_barrier_removed() asm {
+  %tid = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %29 = storage {byte_alignment = 4, byte_length = 8} : low.storage<workgroup>
+  %zero = s_mov_b32 0
+  %one_i = s_mov_b32 1
+  %four_i = s_mov_b32 4
+  %zero_f = v_mov_b32 0
+  %34 = v_lshlrev_b32_src0_inline %tid, 2
+  %value = global_load_dword_saddr %34, %input_view
+  low.br ^_bb1(%zero: reg<amdgpu.sgpr>, %zero_f: reg<amdgpu.vgpr>)
+^_bb1(%round: reg<amdgpu.sgpr>, %acc: reg<amdgpu.vgpr>):
+  %36 = s_cmp_lt_i32 %round, %four_i
+  low.cond_br %36, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb2:
+  %37 = v_and_b32_src0_inline %tid, 63
+  %38 = storage_address %29 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %39 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %40 = v_add_f32_dpp %39, %39 {dpp_ctrl = 78}
+  %41 = v_add_f32_dpp %40, %40 {dpp_ctrl = 321}
+  %42 = v_add_f32_dpp %41, %41 {dpp_ctrl = 320}
+  %43 = v_xor_b32_src0_inline %37, 16
+  %44 = v_lshlrev_b32_src0_inline %43, 2
+  %45 = ds_bpermute_b32 %44, %42
+  %46 = v_add_f32 %42, %45
+  %47 = v_xor_b32_src0_inline %37, 32
+  %48 = v_lshlrev_b32_src0_inline %47, 2
+  %49 = ds_bpermute_b32 %48, %46
+  %50 = v_add_f32 %46, %49
+  %51 = v_lshrrev_b32_src0_inline %tid, 6
+  %52 = v_lshlrev_b32_src0_inline %51, 2
+  %53 = v_mov_b32 1
+  %54 = v_cmp_lt_u32 %37, %53
+  %55, %56 = s_and_saveexec_b64 %54
+  %57 = v_add_u32 %38, %52
+  ds_write_b32 %57, %50
+  s_mov_b64_exec %55
+  s_barrier
+  %58 = v_mov_b32 2
+  %59 = v_cmp_lt_u32 %37, %58
+  %60, %61 = s_and_saveexec_b64 %59
+  %62 = v_lshlrev_b32_src0_inline %37, 2
+  %63 = v_add_u32 %38, %62
+  %64 = ds_read_b32 %63
+  %65 = v_add_f32_dpp %64, %64 {dpp_ctrl = 177}
+  s_mov_b64_exec %60
+  %66 = v_mov_b32 0
+  %sum = ds_bpermute_b32 %66, %65
+  s_barrier
+  %next = v_add_f32 %acc, %sum
+  %69 = s_add_u32 %round, %one_i
+  low.br ^_bb1(%69: reg<amdgpu.sgpr>, %next: reg<amdgpu.vgpr>)
+^_bb3:
+  %70 = v_lshlrev_b32_src0_inline %tid, 2
+  global_store_dword_saddr %70, %acc, %output_view
+  return
+}

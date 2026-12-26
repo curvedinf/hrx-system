@@ -266,6 +266,9 @@ typedef struct loom_amdgpu_workgroup_reduce_plan_t {
   } crosslane;
   // Strategy used to publish the final reduced value to all workitems.
   loom_amdgpu_workgroup_reduce_publication_kind_t publication_kind;
+  // Whether the completion barrier is needed to finish reading workgroup
+  // scratch before a later dynamic execution can overwrite this reservation.
+  bool needs_completion_barrier;
 } loom_amdgpu_workgroup_reduce_plan_t;
 
 typedef struct loom_amdgpu_subgroup_scan_plan_t {

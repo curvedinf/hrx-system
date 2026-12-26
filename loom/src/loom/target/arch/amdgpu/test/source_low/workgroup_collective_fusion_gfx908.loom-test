@@ -84,7 +84,6 @@ low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0
   %sum_first = v_add_f32_dpp %65, %65 {dpp_ctrl = 177}
   %sum_second = v_add_f32_dpp %68, %68 {dpp_ctrl = 177}
   s_mov_b64_exec %61
-  s_barrier
   %is_leader = v_cmp_eq_i32_src1_inline %tid {rhs = 0}
   %72, %73 = s_and_saveexec_b64 %is_leader
   low.cond_br %73, ^_bb1, ^_bb2 : reg<amdgpu.scc>
