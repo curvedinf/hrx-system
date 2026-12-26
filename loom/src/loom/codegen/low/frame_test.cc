@@ -820,6 +820,83 @@ TEST_F(LowEmissionFrameTest, ResidencyTighteningAttemptsNextTier) {
   EXPECT_EQ(statistics.repair.residency_tightening_accept_count, 0u);
 }
 
+TEST_F(LowEmissionFrameTest, ResidencyTighteningAppliesBudgetedSchedule) {
+  ModulePtr module = ParseModule(R"(
+low.func.def target<test.low.core> @scale2(%a: reg<test.i32>, %b: reg<test.i32>) -> (reg<test.i32>) asm {
+  %t0 = test.mul.i32 %a, %a
+  %t1 = test.mul.i32 %b, %b
+  %t2 = test.mul.i32 %a, %b
+  %t3 = test.mul.i32 %b, %a
+  %s0 = test.add.i32 %t0, %t1
+  %s1 = test.add.i32 %t2, %t3
+  %r = test.add.i32 %s0, %s1
+  return %r
+}
+)");
+  static const auto names = [] {
+    std::array<iree_string_view_t, 31> result = {};
+    for (iree_host_size_t i = 0; i < result.size(); ++i) {
+      result[i] = iree_make_cstring_view("test.resource");
+    }
+    return result;
+  }();
+  static const loom_target_residency_cliff_t cliffs[] = {
+      {
+          .resource_id = 0,
+          .cliff_units = 5,
+          .tier_before = 4,
+          .tier_after = 2,
+      },
+  };
+  static const auto ranges = [] {
+    std::array<loom_target_residency_cliff_range_t, 31> result = {};
+    result[0] = {.start = 0, .count = 1};
+    for (iree_host_size_t i = 1; i < result.size(); ++i) {
+      result[i] = {.start = 1, .count = 0};
+    }
+    return result;
+  }();
+  static const loom_target_residency_model_t model = {
+      .best_tier = 4,
+      .direct_resources =
+          {
+              .names = names.data(),
+              .cliffs = cliffs,
+              .cliff_count = IREE_ARRAYSIZE(cliffs),
+              .cliff_ranges = ranges.data(),
+              .resource_count = 31,
+          },
+  };
+  loom_low_planning_statistics_t statistics = {};
+  loom_low_emission_frame_options_t options = {
+      .descriptor_registry = &registry_.registry,
+      .function_target_facts = &target_facts_,
+      .residency_query =
+          [](const loom_low_resolved_target_t* target,
+             const loom_low_storage_layout_space_sizes_t* storage_sizes) {
+            (void)target;
+            (void)storage_sizes;
+            return loom_target_residency_view(&model, 4);
+          },
+      .schedule_strategy = LOOM_LOW_SCHEDULE_STRATEGY_RESOURCE_STALL,
+      .statistics = &statistics,
+  };
+  loom_low_emission_frame_spill_free_options_t spill_free_options = {};
+  loom_low_emission_frame_t frame = {};
+  bool accepted = false;
+  IREE_ASSERT_OK(loom_low_emission_frame_build_spill_free(
+      module.get(), loom_block_op(loom_module_block(module.get()), 0), &options,
+      &spill_free_options, &arena_, &frame, &accepted));
+  ASSERT_TRUE(accepted);
+  EXPECT_EQ(frame.schedule.error_count, 0u);
+  EXPECT_EQ(frame.allocation.error_count, 0u);
+  EXPECT_EQ(frame.allocation.spill_count, 0u);
+  EXPECT_EQ(statistics.repair.residency_tightening_attempt_count, 1u);
+  EXPECT_EQ(statistics.repair.residency_tightening_accept_count, 1u);
+  ASSERT_GE(frame.allocation.physical_extents.count, 1u);
+  EXPECT_LE(frame.allocation.physical_extents.ends_by_reg_class[0], 4u);
+}
+
 TEST_F(LowEmissionFrameTest,
        RepacksAggregateTopologyBlockingInstructionPreferences) {
   // First-fit places the odd-width connector across the boundary between the

@@ -783,7 +783,7 @@ static iree_status_t loom_low_emission_frame_try_residency_tightening(
     iree_bitmap_t expanded_execution_values,
     iree_bitmap_t per_user_placement_values,
     const iree_arena_checkpoint_t* frame_checkpoint,
-    iree_arena_allocator_t* scratch_arena,
+    iree_arena_allocator_t* arena, iree_arena_allocator_t* scratch_arena,
     loom_low_planning_statistics_t* statistics,
     loom_low_emission_frame_t* frame) {
   if (frame_options->allocation_budget_count != 0 ||
@@ -823,9 +823,11 @@ static iree_status_t loom_low_emission_frame_try_residency_tightening(
     iree_arena_checkpoint_restore(&scratch_checkpoint);
     return iree_ok_status();
   }
+  // The trial consumes these budgets after scratch_arena is reset, so retain
+  // them in the frame arena for the full trial lifetime.
   loom_low_allocation_budget_t* budgets = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      scratch_arena, resource_count, sizeof(*budgets), (void**)&budgets));
+      arena, resource_count, sizeof(*budgets), (void**)&budgets));
   iree_host_size_t budget_count = 0;
   for (iree_host_size_t i = 0; i < resource_count; ++i) {
     if (limits[i] == UINT32_MAX || limits[i] >= extents[i]) {
@@ -1635,7 +1637,7 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         IREE_RETURN_IF_ERROR(loom_low_emission_frame_try_residency_tightening(
             module, low_func_op, frame_options, required_register_values,
             expanded_execution_values, rematerialization.per_user_values,
-            frame_checkpoint, scratch_arena, statistics, &frame));
+            frame_checkpoint, arena, scratch_arena, statistics, &frame));
       }
       if (spill_free_options->validate_frame) {
         bool accepted = false;
