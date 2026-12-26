@@ -13,6 +13,8 @@ import pytest
 from loom.target.arch.amdgpu.descriptors.alu import (
     _s_and_b64_overlay,
     _s_or_b64_overlay,
+    _v_add_f32_overlay,
+    _v_binary_f32_dpp_legacy_overlays,
     _v_cmp_class_overlays,
     _v_cmp_overlays,
     _v_mov_b32_copy_overlay,
@@ -38,9 +40,12 @@ from loom.target.arch.amdgpu.descriptors.sets import (
     _amdgpu_core_descriptor_set_bases,
 )
 from loom.target.arch.amdgpu.descriptors.timing import (
+    _LANE_CROSSING_VGPR_READ_EVENT,
+    _VALU_VGPR_WRITE_EVENT,
     _with_lds_service_timing,
     _with_state_read_before_clobber_timing,
     _with_valu_sgpr_timing,
+    _with_valu_vgpr_timing,
 )
 from loom.target.arch.amdgpu.descriptors.workgroup import (
     _ds_atomic_overlays,
@@ -272,3 +277,33 @@ def test_state_reads_release_every_architectural_state_at_issue() -> None:
     assert timed.event_separations[-1] == EventSeparation(
         "amdgpu.state.read", "amdgpu.state.write", 0, ModelQuality.EXACT
     )
+
+
+def test_lane_crossing_vgpr_reads_model_two_intervening_slots() -> None:
+    producer_overlay = _v_add_f32_overlay()
+    dpp_overlay = _v_binary_f32_dpp_legacy_overlays()[0]
+    descriptors = tuple(
+        _amdgpu_contract_descriptor_from_overlay(overlay)
+        for overlay in (producer_overlay, dpp_overlay)
+    )
+    original = replace(_AMDGPU_RDNA3_CORE_DESCRIPTOR_SET_BASE, descriptors=descriptors)
+    timed = _with_valu_vgpr_timing(original)
+    assert timed.event_separations == (
+        EventSeparation(
+            _VALU_VGPR_WRITE_EVENT,
+            _LANE_CROSSING_VGPR_READ_EVENT,
+            3,
+            ModelQuality.ESTIMATED,
+        ),
+    )
+    producer, dpp = timed.descriptors
+    assert producer.operands[0].write_event == _VALU_VGPR_WRITE_EVENT
+    assert all(operand.read_event is None for operand in producer.operands)
+    assert dpp.operands[0].write_event == _VALU_VGPR_WRITE_EVENT
+    assert dpp.operands[0].read_event is None
+    assert all(
+        operand.read_event == _LANE_CROSSING_VGPR_READ_EVENT
+        for operand in dpp.operands[1:3]
+    )
+    assert all(operand.write_event is None for operand in dpp.operands[1:3])
+    assert dpp.operands[3].read_event is None

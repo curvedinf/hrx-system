@@ -48,12 +48,16 @@ from .common import (
     _SCHEDULE_WMMA_SCALE,
 )
 from .timing import (
+    _LANE_CROSSING_VGPR_READ_EVENT,
     _SGPR_READ_EVENT,
     _STATE_READ_EVENT,
     _STATE_WRITE_EVENT,
     _VALU_SGPR_WRITE_EVENT,
+    _VALU_VGPR_WRITE_EVENT,
+    _is_dpp_or_permlane_descriptor,
     _with_state_read_before_clobber_timing_operand,
     _with_valu_sgpr_timing_operand,
+    _with_valu_vgpr_timing_operand,
 )
 
 _AMDGPU_SCHEDULE_INSTRUCTION_CLASSES = {
@@ -183,6 +187,7 @@ def _finalize_amdgpu_descriptor(
     descriptor: Descriptor, *, with_valu_sgpr_timing: bool
 ) -> Descriptor:
     operands = []
+    is_lane_crossing = _is_dpp_or_permlane_descriptor(descriptor)
     for operand in descriptor.operands:
         operand = _with_operand_alignment_row(operand)
         if with_valu_sgpr_timing:
@@ -191,6 +196,13 @@ def _finalize_amdgpu_descriptor(
                 descriptor.schedule_class,
                 operand,
             )
+        operand = _with_valu_vgpr_timing_operand(
+            descriptor.key,
+            descriptor.schedule_class,
+            descriptor.op_kind,
+            is_lane_crossing,
+            operand,
+        )
         operands.append(_with_state_read_before_clobber_timing_operand(operand))
     projected_operands = tuple(operands)
     category = _amdgpu_descriptor_category(descriptor)
@@ -242,6 +254,20 @@ def _finalize_amdgpu_descriptors(
                 ModelQuality.ESTIMATED,
             ),
         )
+    timing_events = (
+        *timing_events,
+        TimingEvent(_VALU_VGPR_WRITE_EVENT),
+        TimingEvent(_LANE_CROSSING_VGPR_READ_EVENT),
+    )
+    event_separations = (
+        *event_separations,
+        EventSeparation(
+            _VALU_VGPR_WRITE_EVENT,
+            _LANE_CROSSING_VGPR_READ_EVENT,
+            3,
+            ModelQuality.ESTIMATED,
+        ),
+    )
     return replace(
         descriptor_set,
         descriptors=descriptors,

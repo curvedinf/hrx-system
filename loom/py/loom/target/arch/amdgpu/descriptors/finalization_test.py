@@ -24,6 +24,7 @@ from loom.target.arch.amdgpu.descriptors.rdna3 import (
 from loom.target.arch.amdgpu.descriptors.timing import (
     _with_state_read_before_clobber_timing,
     _with_valu_sgpr_timing,
+    _with_valu_vgpr_timing,
 )
 from loom.target.low_descriptors import (
     Descriptor,
@@ -68,9 +69,11 @@ def test_fused_finalization_matches_independent_projections() -> None:
         descriptors=_categorize_amdgpu_descriptors(source.descriptors),
     )
     expected = _with_state_read_before_clobber_timing(
-        _with_valu_sgpr_timing(
-            _with_operand_alignment(_with_instruction_classes(categorized)),
-            5,
+        _with_valu_vgpr_timing(
+            _with_valu_sgpr_timing(
+                _with_operand_alignment(_with_instruction_classes(categorized)),
+                5,
+            )
         )
     )
 

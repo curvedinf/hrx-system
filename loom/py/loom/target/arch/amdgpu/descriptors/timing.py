@@ -11,8 +11,10 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import cache
 
+from loom.target.arch.amdgpu.encoding import AMDGPU_DPP_ENCODING_FORMAT_IDS
 from loom.target.low_descriptors import (
     Descriptor,
+    DescriptorOpKind,
     DescriptorSet,
     EffectKind,
     EventSeparation,
@@ -30,6 +32,7 @@ from loom.target.low_descriptors import (
 
 from .common import (
     _REG_SGPR,
+    _REG_VGPR,
     _SCHEDULE_LDS_ATOMIC,
     _SCHEDULE_LDS_CROSSLANE,
     _SCHEDULE_LDS_LOAD,
@@ -265,3 +268,100 @@ def _with_state_read_before_clobber_timing_descriptor(
     ):
         return descriptor
     return replace(descriptor, operands=operands)
+
+
+_VALU_VGPR_WRITE_EVENT = "amdgpu.valu.vgpr.write"
+_LANE_CROSSING_VGPR_READ_EVENT = "amdgpu.lanecross.vgpr.read"
+
+
+def _is_dpp_or_permlane_descriptor(descriptor: Descriptor) -> bool:
+    return (
+        descriptor.encoding_format_id in AMDGPU_DPP_ENCODING_FORMAT_IDS
+        or "dpp" in descriptor.key
+        or (descriptor.semantic_tag or "").startswith("lane.permlane")
+    )
+
+
+@cache
+def _with_valu_vgpr_timing_operand(
+    descriptor_key: str,
+    schedule_class: str,
+    op_kind: DescriptorOpKind,
+    is_lane_crossing: bool,
+    operand: Operand,
+) -> Operand:
+    has_vgpr = any(
+        alternative.reg_class == _REG_VGPR for alternative in operand.reg_alts
+    )
+    if not has_vgpr:
+        return operand
+    read_event = operand.read_event
+    write_event = operand.write_event
+    if (
+        schedule_class == _SCHEDULE_VALU
+        and op_kind is DescriptorOpKind.OP
+        and operand.role in (OperandRole.RESULT, OperandRole.OPERAND_RESULT)
+        and write_event is None
+    ):
+        write_event = _VALU_VGPR_WRITE_EVENT
+    if (
+        is_lane_crossing
+        and operand.role in (OperandRole.OPERAND, OperandRole.OPERAND_RESULT)
+        and read_event is None
+    ):
+        read_event = _LANE_CROSSING_VGPR_READ_EVENT
+    if read_event == operand.read_event and write_event == operand.write_event:
+        return operand
+    return replace(operand, read_event=read_event, write_event=write_event)
+
+
+def _with_valu_vgpr_timing_descriptor(descriptor: Descriptor) -> Descriptor:
+    is_lane_crossing = _is_dpp_or_permlane_descriptor(descriptor)
+    operands = tuple(
+        _with_valu_vgpr_timing_operand(
+            descriptor.key,
+            descriptor.schedule_class,
+            descriptor.op_kind,
+            is_lane_crossing,
+            operand,
+        )
+        for operand in descriptor.operands
+    )
+    if all(
+        operand is existing
+        for operand, existing in zip(operands, descriptor.operands, strict=True)
+    ):
+        return descriptor
+    return replace(descriptor, operands=operands)
+
+
+def _with_valu_vgpr_timing(descriptor_set: DescriptorSet) -> DescriptorSet:
+    """Models the two-slot VGPR read latency before lane-crossing operands.
+
+    Any VALU packet writing VGPR records the write timing event, and DPP or
+    PERMLANE consumer operands request the read event. This keeps the scheduler
+    from issuing a lane-crossing consumer one slot after its VGPR producer when
+    independent work could fill the fixed hardware separation.
+    """
+    descriptors = tuple(
+        _with_valu_vgpr_timing_descriptor(descriptor)
+        for descriptor in descriptor_set.descriptors
+    )
+    return replace(
+        descriptor_set,
+        descriptors=descriptors,
+        timing_events=(
+            *descriptor_set.timing_events,
+            TimingEvent(_VALU_VGPR_WRITE_EVENT),
+            TimingEvent(_LANE_CROSSING_VGPR_READ_EVENT),
+        ),
+        event_separations=(
+            *descriptor_set.event_separations,
+            EventSeparation(
+                _VALU_VGPR_WRITE_EVENT,
+                _LANE_CROSSING_VGPR_READ_EVENT,
+                3,
+                ModelQuality.ESTIMATED,
+            ),
+        ),
+    )

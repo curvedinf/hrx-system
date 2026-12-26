@@ -1159,3 +1159,68 @@ UTC, compared against `r6probe` revision `cffe59874b`):
   52.792 -> 52.860 ms/step (+0.13%). All content hashes identical. Neutral
   within single-arm sequential run variance on the 105 W-capped host; the
   recurrent-register fixture evidence above is the direct attribution.
+
+## Round 8 — Model lane-crossing VGPR read latency in the low scheduler
+
+Date: 2026-12-26
+
+### DPP/PERMLANE consumers reserve two intervening issue slots
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/timing.py`: added
+  `_with_valu_vgpr_timing` / `_with_valu_vgpr_timing_operand`. Every VALU
+  instruction result (operand class OP only, so const/materialization rows are
+  not affected) with a VGPR alternative receives the
+  `amdgpu.valu.vgpr.write` write event. Every input operand with a VGPR
+  alternative on a DPP or PERMLANE descriptor (detected by DPP encoding format,
+  `.dpp` key, or `lane.permlane*` semantic tag) receives the
+  `amdgpu.lanecross.vgpr.read` read event, and the model declares a
+  3-issue-cycle event separation between them. The 3-cycle scheduler distance
+  corresponds to the two intervening 1-slot instructions required by
+  `short_wait`'s `lane_permute_vgpr_read`/`permlane_read` window (the wait
+  pass records the window from the writer's end position and needs observed
+  distance 2 before the consumer).
+- `loom/py/loom/target/arch/amdgpu/descriptors/finalization.py`: applies the
+  new operand timing in the fused finalization projection and publishes the
+  write/read events plus the estimated 3-cycle separation on every AMDGPU core
+  descriptor set. Existing SGPR-read and state read-before-clobber timing are
+  unchanged.
+- This closes the mismatch between the low scheduler and the post-allocation
+  wait-state pass: previously the scheduler saw CDNA VALU latency as 1 cycle
+  and scheduled DPP consumers one slot after their producers even when the
+  wait-state pass then inserted `s_nop`. The scheduler now prices the extra
+  read latency and fills the slots with independent work. This follows the
+  ordinary-VALU interleaving shape used in MI100 reference lanes in
+  `../int8-aiter` while preserving the descriptor CONVERGENT contract from
+  Round 7.
+- Tests: updated `finalization_test.py` to include the new projection stage;
+  added `timing_test.py::test_lane_crossing_vgpr_reads_model_two_intervening_slots`
+  covering normal VALU write events, DPP input read events, DPP result write
+  events, and implicit EXEC operands remaining untouched.
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS
+  (708 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (469 passed,
+  3 skipped)
+- `//loom/src/loom/codegen/low/schedule/test:all` PASS (19 tests)
+- `//loom/src/loom/transforms/view/test:all` PASS (11 tests)
+- `//loom/src/loom/target:pipeline_test` PASS
+- Differential hardware checks: `/tmp/workgroup_reduce_barrier_check.loom`,
+  `/tmp/strided_store_check.loom`, `/tmp/bf16_pack_check.loom`, and
+  `/tmp/route_u4/route_triple_bench.loom @fc_main.both_checker
+  --scenario-correctness=true` all PASS bitwise.
+- Served package compile smoke: `ep4multi10` boots `models=4 kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence:
+- `/tmp/recurrent_test.loom` (`llm.mistral5.gdp.recurrent_register`, gfx908,
+  batch 8, warmup 1, 8 measured iterations): instruction count 465 -> 456,
+  `s_nop` 15 -> 6, VGPR 23 unchanged, local memory 12 unchanged, occupancy
+  100%. All DPP reductions now interleave independent arithmetic through the
+  required window instead of relying on `s_nop 1` padding. Fixture p50 244479
+  -> 244029 ns (mean 244378 -> 243848 ns), essentially flat within noise while
+  removing nine static wait instructions per loop body.
+- `/tmp/route_u4/route_triple_bench.loom @timing_triple_main` (gfx908, batch 8,
+  warmup 1, 4 measured iterations): instruction count 1194 -> 1189 versus the
+  Round 5 record, VALU 515 / VGPR 76 / occupancy 20% / barriers 11 unchanged;
+  p50 2303.5 -> 2298.96 us (within single-arm run variance).
