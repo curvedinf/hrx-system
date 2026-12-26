@@ -45,173 +45,173 @@ low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 0
   %gate_view = resource<hal_binding> {extent = 8192, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %scale_view = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 8192, index = 2, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %41 = s_mov_b32 0
-  %scale = s_load_dword %scale_view, %41
-  %43 = v_and_b32_src0_inline %37, 15
-  %44 = v_lshlrev_b32_src0_inline %43, 1
-  %45 = v_lshrrev_b32_src0_inline %37, 4
-  %46 = v_lshl_add_u32_shift_imm %45, %44, 7
-  %47 = global_load_d16_b16_saddr %46, %gate_view
+  %41 = v_and_b32_src0_inline %37, 15
+  %42 = v_lshlrev_b32_src0_inline %41, 1
+  %43 = v_lshrrev_b32_src0_inline %37, 4
+  %44 = v_lshl_add_u32_shift_imm %43, %42, 7
+  %45 = global_load_d16_b16_saddr %44, %gate_view
+  %46 = v_bfe_u32_offset_0_width_inline_low16 %45
+  %47 = global_load_d16_b16_saddr %44, %gate_view {offset = 256}
   %48 = v_bfe_u32_offset_0_width_inline_low16 %47
-  %49 = global_load_d16_b16_saddr %46, %gate_view {offset = 256}
-  %50 = v_bfe_u32_offset_0_width_inline_low16 %49
-  %51 = v_lshlrev_b32_src0_inline %50, 16
-  %52 = v_or_b32 %48, %51
-  %53 = global_load_d16_b16_saddr %46, %gate_view {offset = 512}
+  %49 = v_lshlrev_b32_src0_inline %48, 16
+  %50 = v_or_b32 %46, %49
+  %51 = global_load_d16_b16_saddr %44, %gate_view {offset = 512}
+  %52 = v_bfe_u32_offset_0_width_inline_low16 %51
+  %53 = global_load_d16_b16_saddr %44, %gate_view {offset = 768}
   %54 = v_bfe_u32_offset_0_width_inline_low16 %53
-  %55 = global_load_d16_b16_saddr %46, %gate_view {offset = 768}
-  %56 = v_bfe_u32_offset_0_width_inline_low16 %55
-  %57 = v_lshlrev_b32_src0_inline %56, 16
-  %58 = v_or_b32 %54, %57
-  %59 = global_load_d16_b16_saddr %46, %gate_view {offset = 1024}
+  %55 = v_lshlrev_b32_src0_inline %54, 16
+  %56 = v_or_b32 %52, %55
+  %57 = global_load_d16_b16_saddr %44, %gate_view {offset = 1024}
+  %58 = v_bfe_u32_offset_0_width_inline_low16 %57
+  %59 = global_load_d16_b16_saddr %44, %gate_view {offset = 1280}
   %60 = v_bfe_u32_offset_0_width_inline_low16 %59
-  %61 = global_load_d16_b16_saddr %46, %gate_view {offset = 1280}
-  %62 = v_bfe_u32_offset_0_width_inline_low16 %61
-  %63 = v_lshlrev_b32_src0_inline %62, 16
-  %64 = v_or_b32 %60, %63
-  %65 = global_load_d16_b16_saddr %46, %gate_view {offset = 1536}
+  %61 = v_lshlrev_b32_src0_inline %60, 16
+  %62 = v_or_b32 %58, %61
+  %63 = global_load_d16_b16_saddr %44, %gate_view {offset = 1536}
+  %64 = v_bfe_u32_offset_0_width_inline_low16 %63
+  %65 = global_load_d16_b16_saddr %44, %gate_view {offset = 1792}
   %66 = v_bfe_u32_offset_0_width_inline_low16 %65
-  %67 = global_load_d16_b16_saddr %46, %gate_view {offset = 1792}
-  %68 = v_bfe_u32_offset_0_width_inline_low16 %67
-  %69 = v_lshlrev_b32_src0_inline %68, 16
-  %70 = v_or_b32 %66, %69
-  %73 = v_lshlrev_b32_src0_16_low16 %52
-  %75 = v_and_b32_lit %52, 4294901760
-  %77 = v_lshlrev_b32_src0_16_low16 %58
-  %79 = v_and_b32_lit %58, 4294901760
-  %81 = v_lshlrev_b32_src0_16_low16 %64
-  %83 = v_and_b32_lit %64, 4294901760
-  %85 = v_lshlrev_b32_src0_16_low16 %70
-  %87 = v_and_b32_lit %70, 4294901760
-  %89 = global_load_d16_b16_saddr %46, %gate_view {offset = 32}
+  %67 = v_lshlrev_b32_src0_inline %66, 16
+  %68 = v_or_b32 %64, %67
+  %71 = v_lshlrev_b32_src0_16_low16 %50
+  %73 = v_and_b32_lit %50, 4294901760
+  %75 = v_lshlrev_b32_src0_16_low16 %56
+  %77 = v_and_b32_lit %56, 4294901760
+  %79 = v_lshlrev_b32_src0_16_low16 %62
+  %81 = v_and_b32_lit %62, 4294901760
+  %83 = v_lshlrev_b32_src0_16_low16 %68
+  %85 = v_and_b32_lit %68, 4294901760
+  %87 = global_load_d16_b16_saddr %44, %gate_view {offset = 32}
+  %88 = v_bfe_u32_offset_0_width_inline_low16 %87
+  %89 = global_load_d16_b16_saddr %44, %gate_view {offset = 288}
   %90 = v_bfe_u32_offset_0_width_inline_low16 %89
-  %91 = global_load_d16_b16_saddr %46, %gate_view {offset = 288}
-  %92 = v_bfe_u32_offset_0_width_inline_low16 %91
-  %93 = v_lshlrev_b32_src0_inline %92, 16
-  %94 = v_or_b32 %90, %93
-  %95 = global_load_d16_b16_saddr %46, %gate_view {offset = 544}
+  %91 = v_lshlrev_b32_src0_inline %90, 16
+  %92 = v_or_b32 %88, %91
+  %93 = global_load_d16_b16_saddr %44, %gate_view {offset = 544}
+  %94 = v_bfe_u32_offset_0_width_inline_low16 %93
+  %95 = global_load_d16_b16_saddr %44, %gate_view {offset = 800}
   %96 = v_bfe_u32_offset_0_width_inline_low16 %95
-  %97 = global_load_d16_b16_saddr %46, %gate_view {offset = 800}
-  %98 = v_bfe_u32_offset_0_width_inline_low16 %97
-  %99 = v_lshlrev_b32_src0_inline %98, 16
-  %100 = v_or_b32 %96, %99
-  %101 = global_load_d16_b16_saddr %46, %gate_view {offset = 1056}
+  %97 = v_lshlrev_b32_src0_inline %96, 16
+  %98 = v_or_b32 %94, %97
+  %99 = global_load_d16_b16_saddr %44, %gate_view {offset = 1056}
+  %100 = v_bfe_u32_offset_0_width_inline_low16 %99
+  %101 = global_load_d16_b16_saddr %44, %gate_view {offset = 1312}
   %102 = v_bfe_u32_offset_0_width_inline_low16 %101
-  %103 = global_load_d16_b16_saddr %46, %gate_view {offset = 1312}
-  %104 = v_bfe_u32_offset_0_width_inline_low16 %103
-  %105 = v_lshlrev_b32_src0_inline %104, 16
-  %106 = v_or_b32 %102, %105
-  %107 = global_load_d16_b16_saddr %46, %gate_view {offset = 1568}
+  %103 = v_lshlrev_b32_src0_inline %102, 16
+  %104 = v_or_b32 %100, %103
+  %105 = global_load_d16_b16_saddr %44, %gate_view {offset = 1568}
+  %106 = v_bfe_u32_offset_0_width_inline_low16 %105
+  %107 = global_load_d16_b16_saddr %44, %gate_view {offset = 1824}
   %108 = v_bfe_u32_offset_0_width_inline_low16 %107
-  %109 = global_load_d16_b16_saddr %46, %gate_view {offset = 1824}
-  %110 = v_bfe_u32_offset_0_width_inline_low16 %109
-  %111 = v_lshlrev_b32_src0_inline %110, 16
-  %112 = v_or_b32 %108, %111
-  %115 = v_lshlrev_b32_src0_16_low16 %94
-  %117 = v_and_b32_lit %94, 4294901760
-  %119 = v_lshlrev_b32_src0_16_low16 %100
-  %121 = v_and_b32_lit %100, 4294901760
-  %123 = v_lshlrev_b32_src0_16_low16 %106
-  %125 = v_and_b32_lit %106, 4294901760
-  %127 = v_lshlrev_b32_src0_16_low16 %112
-  %129 = v_and_b32_lit %112, 4294901760
+  %109 = v_lshlrev_b32_src0_inline %108, 16
+  %110 = v_or_b32 %106, %109
+  %113 = v_lshlrev_b32_src0_16_low16 %92
+  %115 = v_and_b32_lit %92, 4294901760
+  %117 = v_lshlrev_b32_src0_16_low16 %98
+  %119 = v_and_b32_lit %98, 4294901760
+  %121 = v_lshlrev_b32_src0_16_low16 %104
+  %123 = v_and_b32_lit %104, 4294901760
+  %125 = v_lshlrev_b32_src0_16_low16 %110
+  %127 = v_and_b32_lit %110, 4294901760
+  %129 = s_mov_b32 0
+  %scale = s_load_dword %scale_view, %129
   %131 = v_mov_b32_copy %scale
-  %133 = v_mul_f32 %73, %131
+  %133 = v_mul_f32 %71, %131
   %134 = v_lshrrev_b32_src0_inline %133, 16
   %135 = v_and_b32_src0_inline %134, 1
   %136 = v_add3_u32_src2_lit %133, %135, 32767
   %137 = v_lshrrev_b32_src0_inline %136, 16
-  global_store_short_saddr %46, %137, %output_view
-  %139 = v_mul_f32 %75, %131
+  global_store_short_saddr %44, %137, %output_view
+  %139 = v_mul_f32 %73, %131
   %140 = v_lshrrev_b32_src0_inline %139, 16
   %141 = v_and_b32_src0_inline %140, 1
   %142 = v_add3_u32_src2_lit %139, %141, 32767
   %143 = v_lshrrev_b32_src0_inline %142, 16
-  global_store_short_saddr %46, %143, %output_view {offset = 256}
-  %145 = v_mul_f32 %77, %131
+  global_store_short_saddr %44, %143, %output_view {offset = 256}
+  %145 = v_mul_f32 %75, %131
   %146 = v_lshrrev_b32_src0_inline %145, 16
   %147 = v_and_b32_src0_inline %146, 1
   %148 = v_add3_u32_src2_lit %145, %147, 32767
   %149 = v_lshrrev_b32_src0_inline %148, 16
-  global_store_short_saddr %46, %149, %output_view {offset = 512}
-  %151 = v_mul_f32 %79, %131
+  global_store_short_saddr %44, %149, %output_view {offset = 512}
+  %151 = v_mul_f32 %77, %131
   %152 = v_lshrrev_b32_src0_inline %151, 16
   %153 = v_and_b32_src0_inline %152, 1
   %154 = v_add3_u32_src2_lit %151, %153, 32767
   %155 = v_lshrrev_b32_src0_inline %154, 16
-  global_store_short_saddr %46, %155, %output_view {offset = 768}
-  %157 = v_mul_f32 %81, %131
+  global_store_short_saddr %44, %155, %output_view {offset = 768}
+  %157 = v_mul_f32 %79, %131
   %158 = v_lshrrev_b32_src0_inline %157, 16
   %159 = v_and_b32_src0_inline %158, 1
   %160 = v_add3_u32_src2_lit %157, %159, 32767
   %161 = v_lshrrev_b32_src0_inline %160, 16
-  global_store_short_saddr %46, %161, %output_view {offset = 1024}
-  %163 = v_mul_f32 %83, %131
+  global_store_short_saddr %44, %161, %output_view {offset = 1024}
+  %163 = v_mul_f32 %81, %131
   %164 = v_lshrrev_b32_src0_inline %163, 16
   %165 = v_and_b32_src0_inline %164, 1
   %166 = v_add3_u32_src2_lit %163, %165, 32767
   %167 = v_lshrrev_b32_src0_inline %166, 16
-  global_store_short_saddr %46, %167, %output_view {offset = 1280}
-  %169 = v_mul_f32 %85, %131
+  global_store_short_saddr %44, %167, %output_view {offset = 1280}
+  %169 = v_mul_f32 %83, %131
   %170 = v_lshrrev_b32_src0_inline %169, 16
   %171 = v_and_b32_src0_inline %170, 1
   %172 = v_add3_u32_src2_lit %169, %171, 32767
   %173 = v_lshrrev_b32_src0_inline %172, 16
-  global_store_short_saddr %46, %173, %output_view {offset = 1536}
-  %175 = v_mul_f32 %87, %131
+  global_store_short_saddr %44, %173, %output_view {offset = 1536}
+  %175 = v_mul_f32 %85, %131
   %176 = v_lshrrev_b32_src0_inline %175, 16
   %177 = v_and_b32_src0_inline %176, 1
   %178 = v_add3_u32_src2_lit %175, %177, 32767
   %179 = v_lshrrev_b32_src0_inline %178, 16
-  global_store_short_saddr %46, %179, %output_view {offset = 1792}
-  %182 = v_mul_f32 %115, %131
+  global_store_short_saddr %44, %179, %output_view {offset = 1792}
+  %182 = v_mul_f32 %113, %131
   %183 = v_lshrrev_b32_src0_inline %182, 16
   %184 = v_and_b32_src0_inline %183, 1
   %185 = v_add3_u32_src2_lit %182, %184, 32767
   %186 = v_lshrrev_b32_src0_inline %185, 16
-  global_store_short_saddr %46, %186, %output_view {offset = 32}
-  %188 = v_mul_f32 %117, %131
+  global_store_short_saddr %44, %186, %output_view {offset = 32}
+  %188 = v_mul_f32 %115, %131
   %189 = v_lshrrev_b32_src0_inline %188, 16
   %190 = v_and_b32_src0_inline %189, 1
   %191 = v_add3_u32_src2_lit %188, %190, 32767
   %192 = v_lshrrev_b32_src0_inline %191, 16
-  global_store_short_saddr %46, %192, %output_view {offset = 288}
-  %194 = v_mul_f32 %119, %131
+  global_store_short_saddr %44, %192, %output_view {offset = 288}
+  %194 = v_mul_f32 %117, %131
   %195 = v_lshrrev_b32_src0_inline %194, 16
   %196 = v_and_b32_src0_inline %195, 1
   %197 = v_add3_u32_src2_lit %194, %196, 32767
   %198 = v_lshrrev_b32_src0_inline %197, 16
-  global_store_short_saddr %46, %198, %output_view {offset = 544}
-  %200 = v_mul_f32 %121, %131
+  global_store_short_saddr %44, %198, %output_view {offset = 544}
+  %200 = v_mul_f32 %119, %131
   %201 = v_lshrrev_b32_src0_inline %200, 16
   %202 = v_and_b32_src0_inline %201, 1
   %203 = v_add3_u32_src2_lit %200, %202, 32767
   %204 = v_lshrrev_b32_src0_inline %203, 16
-  global_store_short_saddr %46, %204, %output_view {offset = 800}
-  %206 = v_mul_f32 %123, %131
+  global_store_short_saddr %44, %204, %output_view {offset = 800}
+  %206 = v_mul_f32 %121, %131
   %207 = v_lshrrev_b32_src0_inline %206, 16
   %208 = v_and_b32_src0_inline %207, 1
   %209 = v_add3_u32_src2_lit %206, %208, 32767
   %210 = v_lshrrev_b32_src0_inline %209, 16
-  global_store_short_saddr %46, %210, %output_view {offset = 1056}
-  %212 = v_mul_f32 %125, %131
+  global_store_short_saddr %44, %210, %output_view {offset = 1056}
+  %212 = v_mul_f32 %123, %131
   %213 = v_lshrrev_b32_src0_inline %212, 16
   %214 = v_and_b32_src0_inline %213, 1
   %215 = v_add3_u32_src2_lit %212, %214, 32767
   %216 = v_lshrrev_b32_src0_inline %215, 16
-  global_store_short_saddr %46, %216, %output_view {offset = 1312}
-  %218 = v_mul_f32 %127, %131
+  global_store_short_saddr %44, %216, %output_view {offset = 1312}
+  %218 = v_mul_f32 %125, %131
   %219 = v_lshrrev_b32_src0_inline %218, 16
   %220 = v_and_b32_src0_inline %219, 1
   %221 = v_add3_u32_src2_lit %218, %220, 32767
   %222 = v_lshrrev_b32_src0_inline %221, 16
-  global_store_short_saddr %46, %222, %output_view {offset = 1568}
-  %224 = v_mul_f32 %129, %131
+  global_store_short_saddr %44, %222, %output_view {offset = 1568}
+  %224 = v_mul_f32 %127, %131
   %225 = v_lshrrev_b32_src0_inline %224, 16
   %226 = v_and_b32_src0_inline %225, 1
   %227 = v_add3_u32_src2_lit %224, %226, 32767
   %228 = v_lshrrev_b32_src0_inline %227, 16
-  global_store_short_saddr %46, %228, %output_view {offset = 1824}
+  global_store_short_saddr %44, %228, %output_view {offset = 1824}
   return
 }
 

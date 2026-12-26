@@ -46,62 +46,62 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %33 = storage {byte_alignment = 4, byte_length = 16} : low.storage<workgroup>
   %34 = v_lshlrev_b32_src0_inline %tid, 2
   %value = global_load_dword_saddr %34, %input_view : reg<amdgpu.vgpr>
-  %36 = v_mov_b32 0
-  %bias_bf16 = global_load_d16_b16_saddr %36, %bias_view : reg<amdgpu.vgpr>
-  %38 = v_and_b32_src0_inline %tid, 63
-  %39 = storage_address %33 : low.storage<workgroup> -> reg<amdgpu.vgpr>
-  %40 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
-  %41 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
-  %42 = v_add_f32_dpp %40, %40 {dpp_ctrl = 78}
-  %43 = v_add_f32_dpp %41, %41 {dpp_ctrl = 78}
-  %44 = v_add_f32_dpp %42, %42 {dpp_ctrl = 321}
-  %45 = v_add_f32_dpp %43, %43 {dpp_ctrl = 321}
-  %46 = v_add_f32_dpp %44, %44 {dpp_ctrl = 320}
-  %47 = v_add_f32_dpp %45, %45 {dpp_ctrl = 320}
-  %48 = v_xor_b32_src0_inline %38, 16
+  %36 = v_and_b32_src0_inline %tid, 63
+  %37 = storage_address %33 : low.storage<workgroup> -> reg<amdgpu.vgpr>
+  %38 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %39 = v_add_f32_dpp %value, %value {dpp_ctrl = 177}
+  %40 = v_add_f32_dpp %38, %38 {dpp_ctrl = 78}
+  %41 = v_add_f32_dpp %39, %39 {dpp_ctrl = 78}
+  %42 = v_add_f32_dpp %40, %40 {dpp_ctrl = 321}
+  %43 = v_add_f32_dpp %41, %41 {dpp_ctrl = 321}
+  %44 = v_add_f32_dpp %42, %42 {dpp_ctrl = 320}
+  %45 = v_add_f32_dpp %43, %43 {dpp_ctrl = 320}
+  %46 = v_xor_b32_src0_inline %36, 16
+  %47 = v_lshlrev_b32_src0_inline %46, 2
+  %48 = v_xor_b32_src0_inline %36, 32
   %49 = v_lshlrev_b32_src0_inline %48, 2
-  %50 = v_xor_b32_src0_inline %38, 32
-  %51 = v_lshlrev_b32_src0_inline %50, 2
-  %52 = ds_bpermute_b32 %49, %46
-  %53 = v_add_f32 %46, %52
-  %54 = ds_bpermute_b32 %51, %53
-  %55 = v_add_f32 %53, %54
-  %56 = ds_bpermute_b32 %49, %47
-  %57 = v_add_f32 %47, %56
-  %58 = ds_bpermute_b32 %51, %57
-  %59 = v_add_f32 %57, %58
-  %60 = v_lshrrev_b32_src0_inline %tid, 6
-  %61 = v_lshlrev_b32_src0_inline %60, 2
-  %62 = v_mov_b32 1
-  %63 = v_cmp_lt_u32 %38, %62
-  %64, %65 = s_and_saveexec_b64 %63
-  %66 = v_add_u32 %39, %61
-  ds_write_b32 %66, %55
-  %68 = v_add_u32_src0_inline %66, 8
-  ds_write_b32 %68, %59
-  s_mov_b64_exec %64
+  %50 = ds_bpermute_b32 %47, %44
+  %51 = v_add_f32 %44, %50
+  %52 = ds_bpermute_b32 %49, %51
+  %53 = v_add_f32 %51, %52
+  %54 = ds_bpermute_b32 %47, %45
+  %55 = v_add_f32 %45, %54
+  %56 = ds_bpermute_b32 %49, %55
+  %57 = v_add_f32 %55, %56
+  %58 = v_lshrrev_b32_src0_inline %tid, 6
+  %59 = v_lshlrev_b32_src0_inline %58, 2
+  %60 = v_mov_b32 1
+  %61 = v_cmp_lt_u32 %36, %60
+  %62, %63 = s_and_saveexec_b64 %61
+  %64 = v_add_u32 %37, %59
+  ds_write_b32 %64, %53
+  %66 = v_add_u32_src0_inline %64, 8
+  ds_write_b32 %66, %57
+  s_mov_b64_exec %62
   s_barrier
-  %69 = v_mov_b32 2
-  %70 = v_cmp_lt_u32 %tid, %69
-  %71, %72 = s_and_saveexec_b64 %70
-  %73 = v_lshlrev_b32_src0_inline %38, 2
-  %74 = v_add_u32 %39, %73
-  %75 = ds_read_b32 %74
-  %77 = v_add_u32_src0_inline %74, 8
-  %78 = ds_read_b32 %77
-  %79 = v_add_f32_dpp %75, %75 {dpp_ctrl = 177}
-  %80 = v_add_f32_dpp %78, %78 {dpp_ctrl = 177}
-  %81, %82 = s_and_saveexec_b64 %63
-  %83 = v_add_u32 %39, %73
-  ds_write_b32 %83, %79
-  %85 = v_add_u32_src0_inline %83, 8
-  ds_write_b32 %85, %80
-  s_mov_b64_exec %81
-  s_mov_b64_exec %71
+  %67 = v_mov_b32 2
+  %68 = v_cmp_lt_u32 %tid, %67
+  %69, %70 = s_and_saveexec_b64 %68
+  %71 = v_lshlrev_b32_src0_inline %36, 2
+  %72 = v_add_u32 %37, %71
+  %73 = ds_read_b32 %72
+  %75 = v_add_u32_src0_inline %72, 8
+  %76 = ds_read_b32 %75
+  %77 = v_add_f32_dpp %73, %73 {dpp_ctrl = 177}
+  %78 = v_add_f32_dpp %76, %76 {dpp_ctrl = 177}
+  %79, %80 = s_and_saveexec_b64 %61
+  %81 = v_add_u32 %37, %71
+  ds_write_b32 %81, %77
+  %83 = v_add_u32_src0_inline %81, 8
+  ds_write_b32 %83, %78
+  s_mov_b64_exec %79
+  s_mov_b64_exec %69
   s_barrier
-  %sum0 = ds_read_b32 %39
-  %87 = v_add_u32_src0_inline %39, 8
-  %sum1 = ds_read_b32 %87
+  %sum0 = ds_read_b32 %37
+  %85 = v_add_u32_src0_inline %37, 8
+  %sum1 = ds_read_b32 %85
+  %87 = v_mov_b32 0
+  %bias_bf16 = global_load_d16_b16_saddr %87, %bias_view : reg<amdgpu.vgpr>
   %bias_f32 = v_lshlrev_b32_src0_16_low16 %bias_bf16
   %result0 = v_add_f32 %sum0, %bias_f32
   %result1 = v_add_f32 %sum1, %bias_f32

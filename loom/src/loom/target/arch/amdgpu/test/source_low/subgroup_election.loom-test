@@ -40,11 +40,11 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@gpu) abi_layout({constant_count = 0,
   %source = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %destination = resource<hal_binding> {extent = 128, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %c0 = s_mov_b32 0
-  %32 = v_lshlrev_b32_src0_inline %lane, 3
-  %33 = global_load_b64_saddr %32, %source
   %live = v_cmp_lt_u32_src1_inline %lane {rhs = 8}
-  %ready = slice %33[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %cursor = slice %33[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %33 = v_lshlrev_b32_src0_inline %lane, 3
+  %34 = global_load_b64_saddr %33, %source
+  %ready = slice %34[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %cursor = slice %34[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %published = v_cmp_ne_i32_src1_inline %ready {rhs = 0}
   %eligible = s_and_b64 %live, %published
   %39 = s_mov_b64_exec_read

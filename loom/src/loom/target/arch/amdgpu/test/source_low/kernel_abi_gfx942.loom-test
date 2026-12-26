@@ -52,9 +52,9 @@ low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 1, direct_
   %input_view = resource<hal_binding> {extent = 4, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %enabled$13 = s_bfe_u32_lit %enabled$10, 524288
-  %14 = s_mov_b32 0
-  %no = s_load_dword %input_view, %14
   %yes = s_mov_b32 17
+  %15 = s_mov_b32 0
+  %no = s_load_dword %input_view, %15
   %17 = s_cmp_lg_i32_src1_inline %enabled$13 {rhs = 0}
   %value = s_cselect_b32 %yes, %no, %17
   %19 = v_mov_b32_copy %value

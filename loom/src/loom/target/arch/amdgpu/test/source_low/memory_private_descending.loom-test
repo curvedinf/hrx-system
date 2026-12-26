@@ -61,13 +61,13 @@ low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 3, direct_
   %89 = s_add_u32 %61, %76
   low.br ^_bb1(%89: reg<amdgpu.sgpr>)
 ^_bb5:
-  %102 = slice %position[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %103 = v_mov_b32_copy %102
-  %104 = v_mov_b32 4294967292
-  %105 = v_mul_lo_u32 %103, %104
-  %106 = v_add_u32_src0_inline %105, 56
-  %uniform_value = scratch_load_b32_vaddr %106 : reg<amdgpu.vgpr>
-  %126 = v_mul_lo_u32 %lane, %104
+  %119 = slice %position[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %120 = v_mov_b32_copy %119
+  %121 = v_mov_b32 4294967292
+  %122 = v_mul_lo_u32 %120, %121
+  %123 = v_add_u32_src0_inline %122, 56
+  %uniform_value = scratch_load_b32_vaddr %123 : reg<amdgpu.vgpr>
+  %126 = v_mul_lo_u32 %lane, %121
   %127 = v_add_u32_src0_inline %126, 56
   %varying_value = scratch_load_b32_vaddr %127 : reg<amdgpu.vgpr>
   %129 = concat(%uniform_value, %varying_value) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>

@@ -52,7 +52,6 @@
 #include "loom/transforms/pipeline/outline.h"
 #include "loom/transforms/pipeline/workgroup.h"
 #include "loom/transforms/scf/scf_if_sink.h"
-#include "loom/transforms/scf/hoist_region_loads.h"
 #include "loom/transforms/scf/scf_pipeline.h"
 #include "loom/transforms/scf/scf_to_cfg.h"
 #include "loom/transforms/scf/scf_unroll.h"
@@ -524,11 +523,6 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("expand-raises"),
         .info = loom_expand_raises_pass_info,
         .module_run = loom_expand_raises_run,
-    },
-    {
-        .key = IREE_SVL("hoist-region-loads"),
-        .info = loom_hoist_region_loads_pass_info,
-        .function_run = loom_hoist_region_loads_run,
     },
     {
         .key = IREE_SVL("inline-callables"),
