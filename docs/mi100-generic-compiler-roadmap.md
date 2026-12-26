@@ -2949,3 +2949,91 @@ warmed content hashes match `rtight` (`e656b63b6b8a`/`da8879d822c0`/
   Average sampled clock was lower (~909 MHz vs ~961 MHz; peak 1404 MHz in
   both), so the prompt regression is not fully explained and remains under
   investigation; decode gains are large and consistent across trials.
+
+## Round 30 — Exact launch-argument facts and per-class constant specialization
+
+Date: 2026-12-26
+
+### Staging guard, exact scalar constant materialization, and class splitting
+
+- `loom/src/loom/transforms/view/workgroup_load_staging.c`: the cooperative
+  copy loop is now guarded by the active staged-load predicate (`fits &&
+  row_valid`) rather than only `row_valid`. Wide rows that exceed the LDS
+  staging capacity skip the copy entirely instead of filling and discarding
+  the first stage rows.
+- `loom/src/loom/transforms/kernel/kernel_class_materializer.c`: exact
+  materializable scalar launch-argument facts are materialized as body
+  constants in the kernel entry block before type-dependent uses are
+  considered; dependent type uses keep their argument identity. Caller range
+  and divisor refinements remain exported as signature predicates.
+- `loom/src/loom/transforms/kernel/kernel_class_collection.{h,c}` and
+  `loom/src/loom/transforms/kernel/kernel_request_producer.c`: added bounded
+  class refinement on exact scalar launch arguments (`specialize_exact_arguments`,
+  enabled for published kernels with no staged specialization prefix).
+  Candidate dimensions require exact materializable scalar facts at every
+  site, ignore values that participate in dependent type uses, cap each
+  argument at 16 distinct values, and greedily add low-cardinality selectors up
+  to 64 classes or the shared class limit. Sites are grouped by exact value
+  tuples so every class materializes its own constants without changing the
+  kernel ABI.
+- `loom/src/loom/transforms/scf/scf_unroll.c`: automatic unrolling skips a
+  loop when its body contains an `index.assume` upper bound on the induction
+  value that is tighter than the largest unrolled tail offset. Otherwise
+  small exact loop bounds could clone contradictory tail assumptions and
+  prevent later memory-footprint proofs.
+- Tests: added `SplitsExactScalarArgumentsIntoConstantSpecializations` in
+  `loom/src/loom/transforms/kernel/kernel_class_materializer_test.cc`, added
+  `auto_skips_small_exact_induction_assume` to
+  `loom/src/loom/transforms/scf/test/scf_unroll_auto.loom-test`, strengthened
+  the exact-fact materialization assertion in
+  `PublishesOnlyFactsSharedByEveryClassMember`, and updated the
+  `class_publication.loom-test` and `class_shapes.loom-test` publication
+  fixtures for the added exact-value classes.
+
+Targeted verification:
+- `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`,
+  `//loom/src/loom/transforms/kernel:kernel_request_producer_test`,
+  `//loom/src/loom/transforms/kernel/test:class_publication`,
+  `//loom/src/loom/transforms/kernel/test:class_shapes`, and
+  `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1367 passed, 4 skipped).
+- Served profile capture (`/tmp/prof_r30g.ireeprof`,
+  `/tmp/prof_r30g.dispatch.jsonl`) shows the mode-specialized
+  `llm.mistral5.wide_row` variants shrinking from VGPR `32` to `20-28` and
+  running `17.7 -> 11.5 us` in prefill and `18.9 -> 13.3 us` in decode
+  (`-35%` / `-30%`). Other changed sets: `llm.portable.gemv_q8_0` now has six
+  variants (including VGPR `44`/`60`, LDS `0`, plus three staged VGPR `83` /
+  LDS `18432` variants), `llm.portable.experts.grouped_mxfp4_mma_wave64` has
+  four variants (VGPR `85`), `llm.mistral5.gdp.convolution_tiled` has six
+  variants (VGPR `18`/`21`, SGPR `28`), and `llm.experts.prepare_half_large`
+  has four variants. Macro32, head-logits, topk, gdp recurrent/output, gather
+  and collective kernels kept their previous resource shapes.
+
+##### Generated server diagnostic (Round 30 vs Round 29 and Round 28)
+
+Source committed at `8e562561be` before the probe (with preceding Round 30
+commits `d64e462ca3` and `118574e551`). Four-rank `ep4multi10` booted at
+14:08:33-14:08:52 UTC (`models=4 kernels=1416 compile_errors=0
+compile_warnings=0`, 54 s including cold compile; probe ran 14:10:17-14:12:04
+UTC). Known-answer request correct and identical on all ranks (sha
+`d085963076de7bb2`), and all cold and warmed content hashes match
+`rtight`/`r29final`.
+- W5 cold decode median `34.860 -> 33.517 ms/step` (`-3.9%`; trials
+  `33.348/33.517/33.751`), warm-prefix decode `37.931 -> 36.341` (`-4.2%`),
+  warmed decode `37.567 -> 36.349 ms/step` (`-3.2%`; trials
+  `36.171/36.349/36.447`), and short-warmup predicted time `216.75 -> 207.63
+  ms` (`-4.2%`). Relative to Round 28 `rtight`, decode is `-14.7%` cold
+  (`39.288 -> 33.517 ms/step`).
+- Prompt medians recovered from the Round 29 capture: cold `5637.41 ->
+  5297.54 ms` (`-6.0%`), warm-prefix `35162.34 -> 33125.23 ms` (`-5.8%`),
+  warmed `369.51 -> 365.55 ms` (`-1.1%`). Relative to `rtight`, prompt is
+  within `+0.9%` cold / `+1.2%` warm-prefix / `+3.9%` warmed while decode is
+  `14.7%` faster. Sampled clocks averaged ~973 MHz (median 962, peak 1319)
+  versus ~953 MHz (peak 1404) in `r29final` and ~1003 MHz (peak 1404) in
+  `rtight`.
+- Tradeoff: boot-time compiled kernel count doubled (`712 -> 1416` across the
+  four ranks) and boot wall time increased to ~19 s; per-symbol exact-value
+  classes remain bounded by the existing shared class limit.
