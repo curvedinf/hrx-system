@@ -1108,10 +1108,217 @@ static iree_status_t loom_scf_unroll_classify_recurrence_body_ops(
   return iree_ok_status();
 }
 
+// Estimated live vector register footprint for automatic unroll pressure
+// checks. Values are tracked in 32-bit register units so a unrolled tile can
+// be rejected before it inflates register allocation and reduces occupancy.
+typedef struct loom_scf_unroll_pressure_entry_t {
+  loom_value_id_t value_id;
+  uint32_t units;
+  int32_t last_use;
+  uint32_t def_index;
+  uint8_t flags;
+} loom_scf_unroll_pressure_entry_t;
+
+enum loom_scf_unroll_pressure_entry_flag_bits_e {
+  LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT = 1u << 0,
+  LOOM_SCF_UNROLL_PRESSURE_ENTRY_RESULT = 1u << 1,
+  LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT = 1u << 2,
+};
+
+static uint32_t loom_scf_unroll_type_vector_units(const loom_module_t* module,
+                                                  loom_type_t type) {
+  if (!loom_type_is_vector(type)) {
+    return 0;
+  }
+  uint64_t element_count = 0;
+  if (!loom_type_static_element_count(type, &element_count) ||
+      element_count == 0) {
+    return 0;
+  }
+  const int32_t element_bits =
+      loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (element_bits <= 0) {
+    return 0;
+  }
+  const uint64_t total_bits = element_count * (uint64_t)element_bits;
+  const uint64_t units = (total_bits + 31u) / 32u;
+  return units > UINT32_MAX ? UINT32_MAX : (uint32_t)units;
+}
+
+static uint32_t loom_scf_unroll_pressure_find_or_append(
+    loom_module_t* module, loom_value_id_t value_id,
+    loom_scf_unroll_pressure_entry_t* entries, uint32_t* entry_count,
+    uint32_t capacity) {
+  for (uint32_t i = 0; i < *entry_count; ++i) {
+    if (entries[i].value_id == value_id) {
+      return i;
+    }
+  }
+  if (*entry_count >= capacity) {
+    return UINT32_MAX;
+  }
+  const uint32_t units = loom_scf_unroll_type_vector_units(
+      module, loom_module_value_type(module, value_id));
+  if (units == 0) {
+    return UINT32_MAX;
+  }
+  const uint32_t index = (*entry_count)++;
+  entries[index] = (loom_scf_unroll_pressure_entry_t){
+      .value_id = value_id,
+      .units = units,
+      .last_use = -1,
+      .def_index = UINT32_MAX,
+      .flags = 0,
+  };
+  return index;
+}
+
+static void loom_scf_unroll_pressure_record_references(
+    loom_module_t* module, const loom_scf_body_t* body_ops,
+    const loom_scf_body_operation_t* operation, uint32_t use_index,
+    loom_scf_unroll_pressure_entry_t* entries, uint32_t* entry_count,
+    uint32_t capacity) {
+  for (iree_host_size_t i = 0; i < operation->reference_count; ++i) {
+    const loom_value_id_t value_id =
+        body_ops->references[operation->reference_begin + i].value_id;
+    uint32_t entry_index = loom_scf_unroll_pressure_find_or_append(
+        module, value_id, entries, entry_count, capacity);
+    if (entry_index == UINT32_MAX) {
+      continue;
+    }
+    loom_scf_unroll_pressure_entry_t* entry = &entries[entry_index];
+    if ((int32_t)use_index > entry->last_use) {
+      entry->last_use = (int32_t)use_index;
+    }
+  }
+}
+
+static void loom_scf_unroll_compute_body_vector_pressure(
+    loom_module_t* module, const loom_block_t* body_block,
+    const loom_scf_body_t* body_ops, iree_arena_allocator_t* scratch_arena,
+    loom_scf_unroll_body_vector_pressure_t* out_pressure) {
+  *out_pressure = (loom_scf_unroll_body_vector_pressure_t){0};
+  uint32_t result_count = 0;
+  for (uint32_t i = 0; i < body_ops->count; ++i) {
+    result_count += body_ops->operations[i].op->result_count;
+  }
+  const iree_host_size_t capacity =
+      (iree_host_size_t)body_block->arg_count + result_count +
+      body_ops->reference_count + 1;
+  if (capacity > UINT32_MAX) {
+    out_pressure->peak_units = UINT32_MAX;
+    return;
+  }
+  const uint32_t effective_capacity = (uint32_t)capacity;
+  loom_scf_unroll_pressure_entry_t* entries = NULL;
+  if (!iree_status_is_ok(iree_arena_allocate_array(
+          scratch_arena, effective_capacity, sizeof(*entries),
+          (void**)&entries))) {
+    // Missing pressure must conservatively disable automatic unrolling.
+    out_pressure->peak_units = UINT32_MAX;
+    return;
+  }
+  uint32_t entry_count = 0;
+  for (uint16_t i = 0; i < body_block->arg_count; ++i) {
+    const loom_value_id_t value_id = body_block->arg_ids[i];
+    const uint32_t units = loom_scf_unroll_type_vector_units(
+        module, loom_module_value_type(module, value_id));
+    if (units == 0 || entry_count >= effective_capacity) {
+      continue;
+    }
+    loom_scf_unroll_pressure_entry_t* entry = &entries[entry_count++];
+    *entry = (loom_scf_unroll_pressure_entry_t){
+        .value_id = value_id,
+        .units = units,
+        .last_use = -1,
+        .def_index = UINT32_MAX,
+        .flags = LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT,
+    };
+    if (i != 0) {
+      out_pressure->carried_units += units;
+    }
+  }
+  for (uint32_t i = 0; i < body_ops->count; ++i) {
+    const loom_op_t* op = body_ops->operations[i].op;
+    const loom_value_id_t* results = loom_op_const_results(op);
+    for (uint16_t j = 0; j < op->result_count; ++j) {
+      const uint32_t units = loom_scf_unroll_type_vector_units(
+          module, loom_module_value_type(module, results[j]));
+      if (units == 0 || entry_count >= effective_capacity) {
+        continue;
+      }
+      entries[entry_count++] = (loom_scf_unroll_pressure_entry_t){
+          .value_id = results[j],
+          .units = units,
+          .last_use = -1,
+          .def_index = i,
+          .flags = LOOM_SCF_UNROLL_PRESSURE_ENTRY_RESULT,
+      };
+    }
+  }
+  for (uint32_t i = 0; i < body_ops->count; ++i) {
+    loom_scf_unroll_pressure_record_references(
+        module, body_ops, &body_ops->operations[i], i, entries, &entry_count,
+        effective_capacity);
+  }
+  loom_scf_unroll_pressure_record_references(
+      module, body_ops, &body_ops->terminator, body_ops->count, entries,
+      &entry_count, effective_capacity);
+
+  // Record unique outer vector captures. These values are not duplicated by
+  // unrolling, so they cost one invariant copy per loop rather than per copy.
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    loom_scf_unroll_pressure_entry_t* entry = &entries[i];
+    if (entry->def_index != UINT32_MAX ||
+        iree_any_bit_set(entry->flags,
+                         LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT)) {
+      continue;
+    }
+    entry->flags |= LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT;
+    out_pressure->invariant_units += entry->units;
+  }
+
+  uint32_t live_units = 0;
+  for (uint32_t i = 0; i < entry_count; ++i) {
+    const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
+    if (iree_all_bits_set(entry->flags,
+                          LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT) &&
+        entry->last_use >= 0) {
+      live_units += entry->units;
+    }
+  }
+  uint32_t peak_units = live_units;
+  for (uint32_t op_index = 0; op_index < body_ops->count; ++op_index) {
+    for (uint32_t i = 0; i < entry_count; ++i) {
+      const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
+      if (iree_all_bits_set(entry->flags,
+                            LOOM_SCF_UNROLL_PRESSURE_ENTRY_RESULT) &&
+          entry->def_index == op_index &&
+          entry->last_use > (int32_t)op_index) {
+        live_units += entry->units;
+      }
+    }
+    peak_units = iree_max(peak_units, live_units);
+    for (uint32_t i = 0; i < entry_count; ++i) {
+      const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
+      if (entry->last_use == (int32_t)op_index &&
+          !iree_all_bits_set(entry->flags,
+                             LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT)) {
+        live_units -= entry->units;
+      }
+    }
+  }
+  out_pressure->peak_units = iree_max(peak_units, out_pressure->carried_units);
+}
+
 bool loom_scf_unroll_recurrence_body_eligible(
     loom_module_t* module, loom_op_t* loop,
-    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count) {
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count,
+    loom_scf_unroll_body_vector_pressure_t* out_pressure) {
   *out_operation_count = 0;
+  if (out_pressure != NULL) {
+    *out_pressure = (loom_scf_unroll_body_vector_pressure_t){0};
+  }
   if (loop->result_count == 0) {
     return false;
   }
@@ -1139,6 +1346,10 @@ bool loom_scf_unroll_recurrence_body_eligible(
   if (!has_load) {
     return false;
   }
+  if (out_pressure != NULL) {
+    loom_scf_unroll_compute_body_vector_pressure(
+        module, body_block, &body_ops, scratch_arena, out_pressure);
+  }
   loom_scf_unroll_tile_context_t context = {.module = module};
   bool* independent_ops = NULL;
   uint32_t independent_count = 0;
@@ -1153,8 +1364,12 @@ bool loom_scf_unroll_recurrence_body_eligible(
 
 bool loom_scf_unroll_linear_body_eligible(
     loom_module_t* module, loom_op_t* loop,
-    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count) {
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count,
+    loom_scf_unroll_body_vector_pressure_t* out_pressure) {
   *out_operation_count = 0;
+  if (out_pressure != NULL) {
+    *out_pressure = (loom_scf_unroll_body_vector_pressure_t){0};
+  }
   const loom_block_t* body_block =
       loom_region_entry_block(loom_scf_for_body(loop));
   if (!body_block) {
@@ -1179,6 +1394,10 @@ bool loom_scf_unroll_linear_body_eligible(
       return false;
     }
     has_write |= iree_all_bits_set(effects, LOOM_SCF_BODY_EFFECT_WRITE);
+  }
+  if (has_write && out_pressure != NULL) {
+    loom_scf_unroll_compute_body_vector_pressure(
+        module, body_block, &body_ops, scratch_arena, out_pressure);
   }
   return has_write;
 }

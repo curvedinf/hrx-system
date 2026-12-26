@@ -223,3 +223,51 @@ kernel.def @auto_skips_ordered_write_loop() {
 CHECK: *"changed":false,*
 CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
 CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Wide carried vectors expand into too many live vector registers when
+// automatically unrolled, so the recurrence schedule stays structured.
+func.def @auto_skips_wide_vector_pressure(%input: view<2048xf32>, %initial0: vector<16xf32>, %initial1: vector<16xf32>, %initial2: vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %result0, %result1, %result2 = scf.for %i = [%begin to %end step %step](%acc0 = %initial0 : vector<16xf32>, %acc1 = %initial1 : vector<16xf32>, %acc2 = %initial2 : vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+    %value = vector.load %input[%i] : view<2048xf32> -> vector<16xf32>
+    %sum = vector.addf %acc0, %value : vector<16xf32>
+    %product = vector.mulf %sum, %value : vector<16xf32>
+    %next = vector.addf %product, %acc1 : vector<16xf32>
+    %last = vector.addf %next, %acc2 : vector<16xf32>
+    scf.yield %last, %sum, %next : vector<16xf32>, vector<16xf32>, vector<16xf32>
+  }
+  func.return %result0, %result1, %result2 : vector<16xf32>, vector<16xf32>, vector<16xf32>
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Narrow vector carried state fits the expanded register budget and still
+// uses the automatic recurrence strip-mine.
+func.def @auto_unrolls_narrow_vector_pressure(%input: view<2048xf32>, %initial: vector<4xf32>) -> (vector<4xf32>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%acc = %initial : vector<4xf32>) -> (vector<4xf32>) {
+    %value = vector.load %input[%i] : view<2048xf32> -> vector<4xf32>
+    %next = vector.addf %acc, %value : vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"recurrence","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":8,"step":4,"lower_bound_kind":"static","lower":0}*

@@ -1818,14 +1818,17 @@ static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
     return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   uint32_t operation_count = 0;
+  loom_scf_unroll_body_vector_pressure_t vector_pressure = {0};
   loom_scf_for_unroll_schedule_t schedule =
       LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   if (op->result_count != 0 &&
       loom_scf_unroll_recurrence_body_eligible(
-          context->module, op, scratch_arena, &operation_count)) {
+          context->module, op, scratch_arena, &operation_count,
+          &vector_pressure)) {
     schedule = LOOM_SCF_FOR_UNROLL_SCHEDULE_RECURRENCE;
   } else if (loom_scf_unroll_linear_body_eligible(
-                 context->module, op, scratch_arena, &operation_count)) {
+                 context->module, op, scratch_arena, &operation_count,
+                 &vector_pressure)) {
     // Resultless write loops have no carried accumulator to reuse across
     // unrolled copies; keep their expansion small so code growth stays modest.
     if (op->result_count == 0 && operation_count > 16) {
@@ -1837,6 +1840,16 @@ static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
   }
   if (operation_count == 0 || operation_count > 64 ||
       (uint64_t)operation_count * factor > 256) {
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  }
+  // Automatically unrolling a wide-vector body interleaves multiple copies of
+  // its live vectors. Keep the expanded static vector footprint bounded so
+  // register pressure and occupancy cliffs do not outweigh loop overhead
+  // savings; scalar and narrow-vector loops stay eligible.
+  const uint64_t expanded_vector_units =
+      (uint64_t)vector_pressure.peak_units * factor +
+      vector_pressure.invariant_units;
+  if (expanded_vector_units > 256) {
     return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   return schedule;
