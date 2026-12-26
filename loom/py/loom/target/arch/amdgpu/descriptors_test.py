@@ -288,7 +288,7 @@ def test_gfx950_permlane_swaps_model_complete_destructive_family() -> None:
         Constraint(ConstraintKind.TIED, 1, 3),
         Constraint(ConstraintKind.DESTRUCTIVE, 1, 3),
     )
-    expected_effects = (Effect(EffectKind.CONVERGENT, flags=(EffectFlag.ORDERED,)),)
+    expected_effects = (Effect(EffectKind.CONVERGENT, flags=()),)
 
     for lane_count in (16, 32):
         base_key = f"amdgpu.v_permlane{lane_count}_swap_b32"
@@ -7555,3 +7555,72 @@ def test_gfx908_cdna1_descriptors_keep_fixed_agpr_and_legacy_cache_controls() ->
                     alternative.reg_class != _REG_AGPR
                     for alternative in operand.descriptor_operand.reg_alts
                 ), descriptor.descriptor_key
+
+
+def test_cdna_sdwa_conversion_descriptors_select_subword_sources() -> None:
+    expected = {
+        "amdgpu.v_cvt_f32_i32.sdwa": (
+            "V_CVT_F32_I32",
+            "convert.signed.i32.f32",
+        ),
+        "amdgpu.v_cvt_f32_u32.sdwa": (
+            "V_CVT_F32_U32",
+            "convert.unsigned.u32.f32",
+        ),
+        "amdgpu.v_cvt_f32_f16.sdwa": (
+            "V_CVT_F32_F16",
+            "convert.float.f16.f32",
+        ),
+    }
+    rematerializable_result = Constraint(
+        ConstraintKind.REMATERIALIZABLE,
+        lhs_operand_index=0,
+    )
+    for target in ("cdna1", "cdna2", "cdna3", "cdna4", "gfx9_4_generic"):
+        overlays = {
+            overlay.descriptor_key: overlay
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        for descriptor_key, (instruction_name, semantic_tag) in expected.items():
+            descriptor = overlays[descriptor_key]
+            assert descriptor.instruction_name == instruction_name, target
+            assert descriptor.semantic_tag == semantic_tag, target
+            assert descriptor.mnemonic.endswith("_sdwa"), target
+            assert descriptor.encoding_name == "VOP1_VOP_SDWA", target
+            assert descriptor.encoding_condition == "has_sdwa", target
+            assert tuple(
+                operand.xml_field_name for operand in descriptor.operands
+            ) == ("VDST", "VSRC0"), target
+            assert descriptor.immediate_fields == (
+                "DST_SEL",
+                "DST_UNUSED",
+                "SRC0_SEL",
+                "SRC0_SEXT",
+            ), target
+            assert tuple(
+                immediate.field_name for immediate in descriptor.immediates
+            ) == ("dst_sel", "dst_unused", "src0_sel", "src0_sext"), target
+            assert dict(descriptor.fixed_encoding_fields)["SRC0"] == 249, target
+            assert rematerializable_result in descriptor.constraints, target
+
+        f16_source = overlays["amdgpu.v_cvt_f32_f16.sdwa"].operands[1]
+        assert f16_source.size_exception_reason == "sdwa-word-source-reads-full-register"
+        assert f16_source.descriptor_operand.reg_alts[0].register_part is None
+        assert f16_source.descriptor_operand.reg_alts[0].reg_class == _REG_VGPR
+
+    for target in (
+        "rdna3",
+        "gfx11_generic",
+        "gfx12_generic",
+        "rdna3_5",
+        "rdna4m",
+        "rdna4",
+        "rdna4_gfx125x",
+        "rdna4_gfx1250_a0",
+        "rdna4_gfx1251",
+    ):
+        descriptor_keys = {
+            overlay.descriptor_key
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        assert not any(key in descriptor_keys for key in expected), target

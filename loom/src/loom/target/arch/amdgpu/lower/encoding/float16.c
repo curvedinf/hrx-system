@@ -447,6 +447,34 @@ iree_status_t loom_amdgpu_widen_f16_range_lane_to_f32(
         source_lane_type, &source_register));
     IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
         context, source_op, source_register, &source_register));
+    if (high_descriptor_ref ==
+        LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_SDWA) {
+      loom_low_lower_resolved_descriptor_t descriptor = {0};
+      IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
+          context, high_descriptor_ref, &descriptor));
+      loom_named_attr_t attrs[4] = {0};
+      iree_host_size_t attr_count = 0;
+      IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+          context, IREE_SV("dst_sel"), 6, attrs, IREE_ARRAYSIZE(attrs),
+          &attr_count));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+          context, IREE_SV("dst_unused"), 0, attrs, IREE_ARRAYSIZE(attrs),
+          &attr_count));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+          context, IREE_SV("src0_sel"), 5, attrs, IREE_ARRAYSIZE(attrs),
+          &attr_count));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+          context, IREE_SV("src0_sext"), 0, attrs, IREE_ARRAYSIZE(attrs),
+          &attr_count));
+      loom_op_t* convert_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+          context, &descriptor, &source_register, 1,
+          loom_make_named_attr_slice(attrs, attr_count), &result_lane_type, 1,
+          /*tied_results=*/NULL, /*tied_result_count=*/0, source_op->location,
+          &convert_op));
+      *out_lane = loom_value_slice_get(loom_low_op_results(convert_op), 0);
+      return iree_ok_status();
+    }
     return loom_amdgpu_emit_vgpr_unary(context, source_op, high_descriptor_ref,
                                        source_register, result_lane_type,
                                        out_lane);

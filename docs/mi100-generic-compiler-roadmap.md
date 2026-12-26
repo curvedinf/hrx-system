@@ -1300,3 +1300,93 @@ UTC, compared against `r8probe` revision `6a3f4fcb0f`):
   descriptor timing change (21 fewer `s_nop`s in convolution_tiled, 1 fewer in
   attend_selected); the served run is recorded as a diagnostic, not as a
   regression or speedup claim.
+
+## Round 10 — Fuse CDNA subword extraction into SDWA float conversions
+
+Date: 2026-12-26
+
+### Direct SDWA conversions for packed integer and f16 lanes
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py`: added CDNA
+  `amdgpu.v_cvt_f32_i32.sdwa`, `amdgpu.v_cvt_f32_u32.sdwa`, and
+  `amdgpu.v_cvt_f32_f16.sdwa` overlays using the existing ISA
+  `VOP1_VOP_SDWA` encodings (`dst_sel`, `dst_unused`, `src0_sel`,
+  `src0_sext`). `src0_sel` selects an aligned byte or halfword and
+  `src0_sext` selects sign or zero extension before the hardware conversion.
+  The f16-source descriptor declares a full-width VGPR read with an explicit
+  SDWA word-source size exception so liveness tracks both halves while the
+  byte/word selector chooses the input half. `sets.py` includes these overlays
+  on the CDNA1/2/3/4 and gfx9_4_generic descriptor sets only; RDNA3+ ISA
+  families do not expose VOP1 SDWA conversion encodings.
+- `loom/src/loom/target/arch/amdgpu/lower/value/vector_conversion.c`:
+  packed i8/i16 signed `vector.sitofp` and unsigned `vector.uitofp` lanes now
+  emit one `v_cvt_f32_i32_sdwa`/`v_cvt_f32_u32_sdwa` per lane instead of
+  `v_mov_b32_sdwa` byte/word extraction followed by `v_cvt_f32_i32`/`_u32`.
+  The fusion applies only to full-32bit f32 results with 8/16-bit packed
+  sources and falls back unchanged when an SDWA descriptor is unavailable;
+  full-width i32 sources keep the plain conversion path. Partial vector tails
+  use the same lane-offset selectors.
+- `loom/src/loom/target/arch/amdgpu/lower/encoding/vector_conversion.c` and
+  `encoding/float16.c`: f16-to-f32 widening selects `v_cvt_f32_f16_sdwa` for
+  odd packed halfword lanes when the compact `input_high` half-register form
+  is unavailable. That replaces a `v_lshrrev_b32 16` plus
+  `v_cvt_f32_f16` with one SDWA conversion; even low-half lanes are unchanged.
+- This follows the generic MI100 lowering pattern in `../int8-aiter` and
+  `../int8-vllm`: use CDNA byte/word subword source selection and packed
+  conversion packets directly instead of materializing an intermediate
+  extracted integer/f16 value. No model kernel or quantization format changes.
+- Tests: added top-level descriptor assertions in `descriptors_test.py` for
+  the three SDWA overlays, immediate fields, full-width f16 source metadata,
+  and absence on RDNA3+ target sets; fixed the stale integration-test
+  `permlane_swap` effect expectation to match Round 7's unordered convergent
+  lane-crossing contract. Added source-low fixtures
+  `packed_integer_conversion_sdwa.loom-test` (signed i8/i16, unsigned i16,
+  full i32 fallback) and `vector_extf_sdwa.loom-test` (partial and full f16x2
+  lanes). Updated six affected goldens (`exact_16bit_float_pack`,
+  `fp8_encode_gfx942`, `fp8_encode_gfx950`, `packed_lookup_widths_cdna`,
+  `uniform_integer_conversion_gfx950`, `vector_packetization`).
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu:descriptors_test` PASS (709 descriptor
+  tests and 356 integration tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (470 passed,
+  3 skipped; 473 total including the two new fixtures)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/codegen/low/schedule/test:all` PASS (19 tests)
+- `//loom/src/loom/transforms/view/test:all` PASS (11 tests)
+- Differential hardware check (`/tmp/sdwa_check.loom`, `@bench_sdwa`,
+  `--scenario-correctness=true`): PASS bitwise for signed i8
+  `[-128,-1,127,-42]`, signed i16 `[-32768,-1,32767]`, unsigned i16
+  `0xffff/0x8000/0x3039`, and f16 `[1.5,-65504,0.0009765625]` over both low
+  and high packed lanes.
+- Also reran `/tmp/route_u4/route_triple_bench.loom @fc_main.both_checker` and
+  `/tmp/bf16_pack_check.loom @bench_sweep` with `--scenario-correctness=true`:
+  PASS bitwise.
+- Served package compile smoke: `ep4multi10` boots `models=4 kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence (`/tmp/group_linked3.loom`,
+`@llm.portable.experts.grouped_mxfp4_mma_wave64`, gfx908, compile report
+details):
+- Before: 2982 instructions, 3007 schedule nodes, 2313 vector ALU, 512
+  conversions, 139 register moves, 101 VGPR / 42 SGPR, occupancy 20%, peak
+  live 101; `v_mov_b32_sdwa` 224, `v_cvt_f32_i32` 224, `v_cvt_f32_f16` 224,
+  `v_lshrrev_b32` 204. `source_low` attribution: 7 `vector.sitofp` rows
+  emitted 679 ops; 6 `vector.extf` rows emitted 486 ops.
+- After: 2662 instructions (-320, -10.7%), 2687 schedule nodes, 1993 vector
+  ALU (-320, -13.8%), 512 conversions, 139 register moves, VGPR 101 / SGPR 42
+  / occupancy 20% / peak 101 unchanged; `v_mov_b32_sdwa` 0,
+  `v_cvt_f32_i32` 0, `v_cvt_f32_i32_sdwa` 224, `v_cvt_f32_f16` 128,
+  `v_cvt_f32_f16_sdwa` 96, `v_lshrrev_b32` 108. `source_low` attribution:
+  `vector.sitofp` 455 ops, `vector.extf` 390 ops (exact -320 static ops).
+
+Isolated timing (`@timing_grp_active64`, same benchmark command, clean-HEAD
+compiler binary vs Round 10 compiler binary interleaved base/new three times):
+- base p50 ns `[112280, 117760, 114990]` median 114990; mean ns
+  `[114615.5, 121841.9, 115403.4]` median 115403.4.
+- new p50 ns `[112000, 111950, 120220]` median 112000 (-2.60%); mean ns
+  `[112727.1, 116540.2, 112172.2]` median 112727.1 (-2.32%).
+- VGPR/occupancy and LDS are unchanged, so the direct effect is the removed
+  320 vector ALU instructions in the hot packed-dequant/replay body; the
+  fixture timing has expected single-dispatch variance on the 105 W-capped
+  host and is recorded as codegen evidence rather than a served-model claim.

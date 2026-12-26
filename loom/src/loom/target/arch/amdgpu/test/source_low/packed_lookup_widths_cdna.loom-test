@@ -116,22 +116,14 @@ low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @nibble_lookup_to_float_8
   %34 = v_lshrrev_b32_src0_inline %33, 1
   %35 = v_or_b32_lit %34, 50462976
   %36 = v_perm_b32 %32, %31, %35
-  %39 = v_mov_b32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
-  %40 = v_cvt_f32_i32 %39
-  %42 = v_mov_b32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
-  %43 = v_cvt_f32_i32 %42
-  %45 = v_mov_b32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
-  %46 = v_cvt_f32_i32 %45
-  %48 = v_mov_b32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
-  %49 = v_cvt_f32_i32 %48
-  %51 = v_mov_b32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
-  %52 = v_cvt_f32_i32 %51
-  %54 = v_mov_b32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
-  %55 = v_cvt_f32_i32 %54
-  %57 = v_mov_b32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
-  %58 = v_cvt_f32_i32 %57
-  %60 = v_mov_b32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
-  %61 = v_cvt_f32_i32 %60
-  %converted = concat(%40, %43, %46, %49, %52, %55, %58, %61) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
+  %39 = v_cvt_f32_i32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
+  %41 = v_cvt_f32_i32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
+  %43 = v_cvt_f32_i32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
+  %45 = v_cvt_f32_i32_sdwa %29 {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
+  %47 = v_cvt_f32_i32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
+  %49 = v_cvt_f32_i32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
+  %51 = v_cvt_f32_i32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
+  %53 = v_cvt_f32_i32_sdwa %36 {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
+  %converted = concat(%39, %41, %43, %45, %47, %49, %51, %53) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x8>
   return %converted
 }

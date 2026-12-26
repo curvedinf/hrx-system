@@ -63,17 +63,14 @@ func.def target(@target) @exact_i8_to_bf16_without_literal_permute(%input: vecto
 
 // ----
 low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @exact_i8_to_bf16_without_literal_permute(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
-  %9 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
-  %10 = v_cvt_f32_i32 %9
-  %11 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
-  %12 = v_cvt_f32_i32 %11
-  %13 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
-  %14 = v_cvt_f32_i32 %13
-  %18 = v_lshrrev_b32_src0_inline %10, 16
-  %19 = v_and_b32_lit %12, 4294901760
-  %20 = v_or_b32 %18, %19
-  %22 = v_lshrrev_b32_src0_inline %14, 16
-  %narrow = concat(%20, %22) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %9 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
+  %10 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
+  %11 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
+  %15 = v_lshrrev_b32_src0_inline %9, 16
+  %16 = v_and_b32_lit %10, 4294901760
+  %17 = v_or_b32 %15, %16
+  %19 = v_lshrrev_b32_src0_inline %11, 16
+  %narrow = concat(%17, %19) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %narrow
 }
 
@@ -117,16 +114,13 @@ func.def target(@target) @native_exact_i8_to_bf16(%input: vector<3xi8>) -> (vect
 
 // ----
 low.func.def target<amdgpu.cdna4.core>(@target) abi(hal_kernel) @native_exact_i8_to_bf16(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
-  %9 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
-  %10 = v_cvt_f32_i32 %9
-  %11 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
-  %12 = v_cvt_f32_i32 %11
-  %13 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
-  %14 = v_cvt_f32_i32 %13
-  %18 = v_cvt_pk_bf16_f32 %10, %12
-  %20 = v_mov_b32 0
-  %21 = v_cvt_pk_bf16_f32 %14, %20
-  %narrow = concat(%18, %21) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %9 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
+  %10 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
+  %11 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
+  %15 = v_cvt_pk_bf16_f32 %9, %10
+  %17 = v_mov_b32 0
+  %18 = v_cvt_pk_bf16_f32 %11, %17
+  %narrow = concat(%15, %18) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %narrow
 }
 

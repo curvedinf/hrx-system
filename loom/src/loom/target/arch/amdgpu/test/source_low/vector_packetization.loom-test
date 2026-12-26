@@ -264,8 +264,7 @@ func.def target(@target) @vector_extf_f16_cdna_fallback(%input: vector<2xf16>) -
 // ----
 low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @vector_extf_f16_cdna_fallback(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
   %5 = v_cvt_f32_f16 %input
-  %6 = v_lshrrev_b32_src0_inline %input, 16
-  %7 = v_cvt_f32_f16 %6
-  %result = concat(%5, %7) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %6 = v_cvt_f32_f16_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 5, src0_sext = 0}
+  %result = concat(%5, %6) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %result
 }

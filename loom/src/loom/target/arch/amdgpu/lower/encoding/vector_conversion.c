@@ -804,11 +804,16 @@ loom_amdgpu_vector_16bit_float_conversion_plan_from_accepted_op(
       .storage_register_count = (uint8_t)storage_register_count,
       .result_register_count = (uint8_t)result_register_count,
       .f16_high_widen_descriptor_ref =
-          source_element_type == LOOM_SCALAR_TYPE_F16 &&
-                  loom_amdgpu_descriptor_set_has_ref(
-                      descriptor_set,
-                      LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_INPUT_HIGH)
-              ? LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_INPUT_HIGH
+          source_element_type == LOOM_SCALAR_TYPE_F16
+              ? (loom_amdgpu_descriptor_set_has_ref(
+                         descriptor_set,
+                         LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_INPUT_HIGH)
+                     ? LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_INPUT_HIGH
+                     : loom_amdgpu_descriptor_set_has_ref(
+                               descriptor_set,
+                               LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_SDWA)
+                           ? LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_F16_SDWA
+                           : LOOM_AMDGPU_DESCRIPTOR_REF_NONE)
               : LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
       .strategy =
           {

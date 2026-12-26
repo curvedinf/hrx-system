@@ -853,11 +853,101 @@ static iree_status_t loom_amdgpu_convert_vector_conversion_lane(
                                      lane_type, out_lane);
 }
 
+static iree_status_t loom_amdgpu_try_lower_vector_conversion_packed_integer_to_f32_sdwa(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_vector_conversion_plan_t* plan,
+    loom_value_id_t low_source, loom_type_t source_lane_type,
+    loom_type_t lane_type, bool* out_handled) {
+  *out_handled = false;
+  if (plan->kind !=
+          LOOM_AMDGPU_VECTOR_CONVERSION_KIND_PACKED_INTEGER_TO_FULL_32 ||
+      plan->result_element_type != LOOM_SCALAR_TYPE_F32 ||
+      (plan->source_bit_count != 8u && plan->source_bit_count != 16u) ||
+      plan->result_register_count != plan->lane_count ||
+      plan->source_register_count == 0u) {
+    return iree_ok_status();
+  }
+  const bool signed_conversion =
+      plan->convert_descriptor_ref == LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_I32;
+  const bool unsigned_conversion =
+      plan->convert_descriptor_ref == LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_U32;
+  if ((!signed_conversion && !unsigned_conversion) ||
+      signed_conversion != plan->sign_extend_source) {
+    return iree_ok_status();
+  }
+
+  loom_low_lower_resolved_descriptor_t convert_descriptor = {0};
+  bool descriptor_present = false;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref_if_present(
+      context,
+      signed_conversion
+          ? LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_I32_SDWA
+          : LOOM_AMDGPU_DESCRIPTOR_REF_V_CVT_F32_U32_SDWA,
+      &convert_descriptor, &descriptor_present));
+  if (!descriptor_present) {
+    return iree_ok_status();
+  }
+
+  const uint32_t lanes_per_register = 32u / plan->source_bit_count;
+  loom_value_id_t lanes[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
+  for (uint32_t lane = 0; lane < plan->lane_count; ++lane) {
+    const uint32_t register_offset = lane / lanes_per_register;
+    const uint32_t bit_offset =
+        (lane % lanes_per_register) * plan->source_bit_count;
+    loom_value_id_t source_register = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_extract_low_register_unit(
+        context, source_op, low_source, plan->source_register_count,
+        register_offset, source_lane_type, &source_register));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
+        context, source_op, source_register, &source_register));
+
+    // SDWA selects an aligned byte or halfword and applies the requested
+    // extension before the scalar integer-to-float conversion.
+    const int64_t source_selector =
+        plan->source_bit_count == 8u ? (int64_t)(bit_offset / 8u)
+                                     : (int64_t)(4u + bit_offset / 16u);
+    loom_named_attr_t attrs[4] = {0};
+    iree_host_size_t attr_count = 0;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("dst_sel"), 6, attrs, IREE_ARRAYSIZE(attrs),
+        &attr_count));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("dst_unused"), 0, attrs, IREE_ARRAYSIZE(attrs),
+        &attr_count));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("src0_sel"), source_selector, attrs,
+        IREE_ARRAYSIZE(attrs), &attr_count));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_append_i64_attr(
+        context, IREE_SV("src0_sext"), signed_conversion ? 1 : 0, attrs,
+        IREE_ARRAYSIZE(attrs), &attr_count));
+
+    loom_op_t* convert_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+        context, &convert_descriptor, &source_register, 1,
+        loom_make_named_attr_slice(attrs, attr_count), &lane_type, 1,
+        /*tied_results=*/NULL, /*tied_result_count=*/0, source_op->location,
+        &convert_op));
+    lanes[lane] = loom_value_slice_get(loom_low_op_results(convert_op), 0);
+  }
+  IREE_RETURN_IF_ERROR(loom_amdgpu_bind_low_register_range(
+      context, source_op, plan->result, lanes, plan->result_register_count));
+  *out_handled = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_amdgpu_lower_vector_conversion_full_result(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_vector_conversion_plan_t* plan,
     loom_value_id_t low_source, loom_type_t source_lane_type,
     loom_type_t lane_type) {
+  bool handled = false;
+  IREE_RETURN_IF_ERROR(
+      loom_amdgpu_try_lower_vector_conversion_packed_integer_to_f32_sdwa(
+          context, source_op, plan, low_source, source_lane_type, lane_type,
+          &handled));
+  if (handled) {
+    return iree_ok_status();
+  }
   loom_value_id_t lanes[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   for (uint32_t i = 0; i < plan->lane_count; ++i) {
     loom_value_id_t source_lane = LOOM_VALUE_ID_INVALID;

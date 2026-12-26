@@ -5994,6 +5994,82 @@ def _v_cvt_f32_i32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_cvt_f32_integer_sdwa_overlay(
+    *,
+    descriptor_key: str,
+    instruction_name: str,
+    mnemonic: str,
+    semantic_tag: str,
+    operand_size_exception_reason: str | None = None,
+) -> AmdgpuDescriptorOverlay:
+    # CDNA VOP1 SDWA converts the selected byte/word in place. The sign
+    # extension bit chooses signed or zero extension before the conversion.
+    return AmdgpuDescriptorOverlay(
+        descriptor_key=descriptor_key,
+        instruction_name=instruction_name,
+        mnemonic=f"{mnemonic}_sdwa",
+        encoding_name="VOP1_VOP_SDWA",
+        encoding_condition="has_sdwa",
+        semantic_tag=semantic_tag,
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay(
+                "VSRC0",
+                _vgpr_operand("input"),
+                size_exception_reason=operand_size_exception_reason,
+            ),
+        ),
+        asm_forms=_asm(
+            mnemonic=f"{mnemonic}_sdwa",
+            results=("dst",),
+            operands=("input",),
+            immediates=("dst_sel", "dst_unused", "src0_sel", "src0_sext"),
+            named_immediates=True,
+        ),
+        immediate_fields=("DST_SEL", "DST_UNUSED", "SRC0_SEL", "SRC0_SEXT"),
+        immediates=(
+            _sdwa_selector_immediate("dst_sel"),
+            _SDWA_DST_UNUSED_IMMEDIATE,
+            _sdwa_selector_immediate("src0_sel"),
+            _SDWA_SOURCE_SEXT_IMMEDIATE,
+        ),
+        fixed_encoding_fields=(
+            ("SRC0", 249),
+            ("CLAMP", 0),
+            ("OMOD", 0),
+            ("S0", 0),
+            ("S1", 0),
+            ("SRC0_ABS", 0),
+            ("SRC0_NEG", 0),
+            ("SRC1_ABS", 0),
+            ("SRC1_NEG", 0),
+            ("SRC1_SEL", 0),
+            ("SRC1_SEXT", 0),
+        ),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_cvt_f32_i32_sdwa_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_cvt_f32_integer_sdwa_overlay(
+        descriptor_key="amdgpu.v_cvt_f32_i32.sdwa",
+        instruction_name="V_CVT_F32_I32",
+        mnemonic="v_cvt_f32_i32",
+        semantic_tag="convert.signed.i32.f32",
+    )
+
+
+def _v_cvt_f32_u32_sdwa_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_cvt_f32_integer_sdwa_overlay(
+        descriptor_key="amdgpu.v_cvt_f32_u32.sdwa",
+        instruction_name="V_CVT_F32_U32",
+        mnemonic="v_cvt_f32_u32",
+        semantic_tag="convert.unsigned.u32.f32",
+    )
+
+
 def _v_cvt_f64_integer_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
     return tuple(
         AmdgpuDescriptorOverlay(
@@ -6066,6 +6142,17 @@ def _v_cvt_f32_f16_overlay() -> AmdgpuDescriptorOverlay:
         ),
         constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_cvt_f32_f16_sdwa_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_cvt_f32_integer_sdwa_overlay(
+        descriptor_key="amdgpu.v_cvt_f32_f16.sdwa",
+        instruction_name="V_CVT_F32_F16",
+        mnemonic="v_cvt_f32_f16",
+        semantic_tag="convert.float.f16.f32",
+        # SDWA selects the low or high halfword from a full 32-bit VGPR.
+        operand_size_exception_reason="sdwa-word-source-reads-full-register",
     )
 
 
@@ -8432,7 +8519,10 @@ __all__ = (
     "_v_cvt_f16_f32_output_high_overlay",
     "_v_cvt_f32_f16_overlay",
     "_v_cvt_f32_f16_input_high_overlay",
+    "_v_cvt_f32_f16_sdwa_overlay",
     "_v_cvt_f32_i32_overlay",
+    "_v_cvt_f32_i32_sdwa_overlay",
+    "_v_cvt_f32_u32_sdwa_overlay",
     "_v_cvt_f64_integer_overlays",
     "_v_cvt_integer_f64_overlays",
     "_v_cvt_f64_f32_overlay",

@@ -52,12 +52,11 @@ func.def target(@target) @vector_fptrunc_f16x3_to_bf8(%input: vector<3xf16>) -> 
 low.func.def target<amdgpu.cdna4.core>(@target) abi(hal_kernel) @vector_fptrunc_f16x3_to_bf8(%input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr>) asm {
   %5 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %6 = v_cvt_f32_f16 %5
-  %8 = v_lshrrev_b32_src0_inline %5, 16
-  %9 = v_cvt_f32_f16 %8
-  %10 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %11 = v_cvt_f32_f16 %10
-  %12 = v_cvt_pk_bf8_f32_low %6, %9
-  %converted = v_cvt_pk_bf8_f32_high %12, %11, %11
+  %8 = v_cvt_f32_f16_sdwa %5 {dst_sel = 6, dst_unused = 0, src0_sel = 5, src0_sext = 0}
+  %9 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %10 = v_cvt_f32_f16 %9
+  %11 = v_cvt_pk_bf8_f32_low %6, %8
+  %converted = v_cvt_pk_bf8_f32_high %11, %10, %10
   return %converted
 }
 
@@ -197,16 +196,12 @@ func.def target(@target) @vector_sitofp_i8x4_to_fp8(%input: vector<4xi8>) -> (ve
 
 // ----
 low.func.def target<amdgpu.cdna4.core>(@target) abi(hal_kernel) @vector_sitofp_i8x4_to_fp8(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %9 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
-  %10 = v_cvt_f32_i32 %9
-  %11 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
-  %12 = v_cvt_f32_i32 %11
-  %13 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
-  %14 = v_cvt_f32_i32 %13
-  %15 = v_mov_b32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
-  %16 = v_cvt_f32_i32 %15
-  %22 = v_cvt_pk_fp8_f32_low %10, %12
-  %converted = v_cvt_pk_fp8_f32_high %22, %14, %16
+  %9 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 0, src0_sext = 1}
+  %10 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 1, src0_sext = 1}
+  %11 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 2, src0_sext = 1}
+  %12 = v_cvt_f32_i32_sdwa %input {dst_sel = 6, dst_unused = 0, src0_sel = 3, src0_sext = 1}
+  %18 = v_cvt_pk_fp8_f32_low %9, %10
+  %converted = v_cvt_pk_fp8_f32_high %18, %11, %12
   return %converted
 }
 
