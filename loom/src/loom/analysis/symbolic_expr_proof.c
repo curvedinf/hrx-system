@@ -979,7 +979,7 @@ static iree_status_t loom_symbolic_expr_prove_le_by_condition_relations(
   }
 
   loom_condition_integer_operand_t
-      anchors[LOOM_SYMBOLIC_EXPR_DEFAULT_TERM_LIMIT * 2 + 2];
+      anchors[LOOM_SYMBOLIC_EXPR_DEFAULT_TERM_LIMIT * 2 + 8];
   iree_host_size_t anchor_count = 0;
   for (iree_host_size_t i = 0; i < expression_term_count; ++i) {
     const loom_value_id_t candidates[] = {
@@ -988,6 +988,41 @@ static iree_status_t loom_symbolic_expr_prove_le_by_condition_relations(
     };
     for (iree_host_size_t candidate_index = 0;
          candidate_index < IREE_ARRAYSIZE(candidates); ++candidate_index) {
+      bool duplicate = false;
+      for (iree_host_size_t anchor_index = 0; anchor_index < anchor_count;
+           ++anchor_index) {
+        duplicate |=
+            anchors[anchor_index].value_id == candidates[candidate_index];
+      }
+      if (!duplicate) {
+        anchors[anchor_count++] = (loom_condition_integer_operand_t){
+            .kind = LOOM_CONDITION_INTEGER_OPERAND_VALUE,
+            .value_id = candidates[candidate_index],
+        };
+      }
+    }
+  }
+  const loom_symbolic_expr_t* expressions[] = {left_expression,
+                                               right_expression};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(expressions); ++i) {
+    const loom_symbolic_expr_t* expression = expressions[i];
+    if (expression == NULL) {
+      continue;
+    }
+    const loom_value_id_t candidates[] = {
+        loom_symbolic_expr_has_relation_value(expression)
+            ? expression->relation_value_id
+            : LOOM_VALUE_ID_INVALID,
+        iree_any_bit_set(expression->flags,
+                         LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION)
+            ? expression->source_relation_value_id
+            : LOOM_VALUE_ID_INVALID,
+    };
+    for (iree_host_size_t candidate_index = 0;
+         candidate_index < IREE_ARRAYSIZE(candidates); ++candidate_index) {
+      if (candidates[candidate_index] == LOOM_VALUE_ID_INVALID) {
+        continue;
+      }
       bool duplicate = false;
       for (iree_host_size_t anchor_index = 0; anchor_index < anchor_count;
            ++anchor_index) {

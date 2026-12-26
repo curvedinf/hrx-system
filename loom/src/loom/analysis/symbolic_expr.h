@@ -87,6 +87,12 @@ enum loom_symbolic_expr_flag_bits_e {
   // Canonical terms do not independently carry all complete-expression facts;
   // relation_value_id exactly materializes the fact-bearing value.
   LOOM_SYMBOLIC_EXPR_FLAG_RELATION_VALUE = 1u << 1,
+
+  // source_relation_value_id names a value whose retained integer relations
+  // describe an affine predecessor of this expression. It is used only to
+  // enumerate relation candidates during proofs; the affine matcher validates
+  // any scaling and constant offsets before accepting a proof.
+  LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION = 1u << 2,
 };
 typedef uint32_t loom_symbolic_expr_flags_t;
 
@@ -111,6 +117,10 @@ typedef struct loom_symbolic_expr_t {
   // terms in a completed expression. Meaningful only with
   // LOOM_SYMBOLIC_EXPR_FLAG_RELATION_VALUE.
   loom_value_id_t relation_value_id;
+
+  // Affine relation predecessor retained across constant arithmetic.
+  // Meaningful only with LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION.
+  loom_value_id_t source_relation_value_id;
 
   // Optional producer-owned modular guarantee in addition to the exact terms.
   // This never substitutes for an exact address or integer-order expression.

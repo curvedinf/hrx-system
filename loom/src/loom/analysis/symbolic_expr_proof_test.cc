@@ -729,6 +729,52 @@ TEST_F(SymbolicExprTest, ScaledStrictRelationProvesLessEqualWithUnitExtent) {
   EXPECT_EQ(proof, LOOM_SYMBOLIC_PROOF_TRUE);
 }
 
+TEST_F(SymbolicExprTest, OffsetAssumedRelationProvesScaledBoundAfterArithmetic) {
+  loom_value_id_t base = DefineIndexValue();
+  loom_value_id_t upper_bound = DefineIndexValue();
+  loom_value_id_t one = loom_index_constant_result(BuildIndexConstant(1));
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  loom_op_t* offset_op = nullptr;
+  IREE_ASSERT_OK(loom_index_add_build(&builder_, base, one, index_type,
+                                      LOOM_LOCATION_UNKNOWN, &offset_op));
+  loom_value_id_t offset = loom_index_add_result(offset_op);
+  loom_predicate_t predicate = {
+      .kind = LOOM_PREDICATE_LT,
+      .arg_count = 2,
+      .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_VALUE},
+      .reserved = {},
+      .args = {offset, upper_bound},
+  };
+  loom_op_t* assume_op = nullptr;
+  IREE_ASSERT_OK(loom_index_assume_build(&builder_, &offset, 1, &predicate, 1,
+                                         &index_type, 1, LOOM_LOCATION_UNKNOWN,
+                                         &assume_op));
+  ComputeFacts(assume_op);
+  loom_value_id_t assumed_offset =
+      loom_index_assume_results(assume_op).values[0];
+
+  loom_value_id_t four = loom_index_constant_result(BuildIndexConstant(4));
+  loom_op_t* scaled_offset_op = nullptr;
+  IREE_ASSERT_OK(loom_index_mul_build(&builder_, assumed_offset, four,
+                                      LOOM_LOCATION_UNKNOWN,
+                                      &scaled_offset_op));
+  loom_op_t* end_op = nullptr;
+  IREE_ASSERT_OK(loom_index_add_build(&builder_,
+                                      loom_index_mul_result(scaled_offset_op),
+                                      four, index_type, LOOM_LOCATION_UNKNOWN,
+                                      &end_op));
+  loom_op_t* scaled_bound_op = nullptr;
+  IREE_ASSERT_OK(loom_index_mul_build(&builder_, upper_bound, four,
+                                      LOOM_LOCATION_UNKNOWN,
+                                      &scaled_bound_op));
+  loom_symbolic_proof_result_t proof = LOOM_SYMBOLIC_PROOF_UNKNOWN;
+  IREE_ASSERT_OK(loom_symbolic_expr_prove_value_relation(
+      &expression_context_, LOOM_SYMBOLIC_INTEGER_RELATION_LE,
+      loom_index_add_result(end_op), loom_index_mul_result(scaled_bound_op),
+      &proof));
+  EXPECT_EQ(proof, LOOM_SYMBOLIC_PROOF_TRUE);
+}
+
 // A dense alias still answers indexed pair queries even when expanding all
 // of its unrelated affine relations would exceed the proof's work budget.
 TEST_F(SymbolicExprTest, DenseRetainedRelationsPreserveScaledPairProofs) {

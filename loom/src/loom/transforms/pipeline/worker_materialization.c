@@ -142,6 +142,12 @@ iree_status_t loom_pipeline_worker_materialization_offset(
     expression.relation_value_id = loom_pipeline_worker_materialization_value(
         instance, source->relation_value_id);
   }
+  if (iree_any_bit_set(source->flags,
+                       LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION)) {
+    expression.source_relation_value_id =
+        loom_pipeline_worker_materialization_value(
+            instance, source->source_relation_value_id);
+  }
   return loom_view_materialize_offset_expression(
       builder, &expression, LOOM_VALUE_ID_INVALID,
       loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),

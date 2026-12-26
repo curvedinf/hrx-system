@@ -527,6 +527,54 @@ iree_status_t loom_symbolic_expr_clone(const loom_symbolic_expr_t* input,
   return iree_ok_status();
 }
 
+static void loom_symbolic_expr_clear_source_relation(
+    loom_symbolic_expr_t* expression) {
+  expression->flags &= ~LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION;
+  expression->source_relation_value_id = LOOM_VALUE_ID_INVALID;
+}
+
+static void loom_symbolic_expr_set_source_relation(
+    loom_value_id_t source_value_id, loom_symbolic_expr_t* expression) {
+  if (source_value_id == LOOM_VALUE_ID_INVALID) {
+    loom_symbolic_expr_clear_source_relation(expression);
+    return;
+  }
+  expression->flags |= LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION;
+  expression->source_relation_value_id = source_value_id;
+}
+
+static loom_value_id_t loom_symbolic_expr_source_relation_value(
+    const loom_symbolic_expr_t* expression) {
+  return iree_any_bit_set(expression->flags,
+                          LOOM_SYMBOLIC_EXPR_FLAG_SOURCE_RELATION)
+             ? expression->source_relation_value_id
+             : LOOM_VALUE_ID_INVALID;
+}
+
+static void loom_symbolic_expr_propagate_source_relation(
+    const loom_symbolic_expr_t* left_expression,
+    const loom_symbolic_expr_t* right_expression,
+    loom_symbolic_expr_t* out_expression) {
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  const bool left_constant = loom_symbolic_expr_is_constant(left_expression);
+  const bool right_constant = right_expression != NULL &&
+                              loom_symbolic_expr_is_constant(right_expression);
+  if (right_expression == NULL || right_constant) {
+    source = loom_symbolic_expr_source_relation_value(left_expression);
+  } else if (left_constant) {
+    source = loom_symbolic_expr_source_relation_value(right_expression);
+  } else {
+    const loom_value_id_t left_source =
+        loom_symbolic_expr_source_relation_value(left_expression);
+    const loom_value_id_t right_source =
+        loom_symbolic_expr_source_relation_value(right_expression);
+    if (left_source != LOOM_VALUE_ID_INVALID && left_source == right_source) {
+      source = left_source;
+    }
+  }
+  loom_symbolic_expr_set_source_relation(source, out_expression);
+}
+
 static iree_status_t loom_symbolic_expr_make_linear(
     loom_symbolic_expr_context_t* context, int64_t constant,
     loom_symbolic_term_t* terms, iree_host_size_t term_count,
@@ -591,6 +639,7 @@ static iree_status_t loom_symbolic_expr_make_linear(
       .term_count = write_index,
       .facts = facts,
       .flags = LOOM_SYMBOLIC_EXPR_FLAG_LINEAR,
+      .source_relation_value_id = LOOM_VALUE_ID_INVALID,
   };
   return iree_ok_status();
 }
@@ -692,9 +741,13 @@ static iree_status_t loom_symbolic_expr_add_or_sub_exact(
         .relation_value_id = right_expression->terms[i].relation_value_id,
     };
   }
-  return loom_symbolic_expr_make_linear(context, constant,
-                                        context->scratch_terms, term_ordinal,
-                                        facts, out_expression);
+  IREE_RETURN_IF_ERROR(loom_symbolic_expr_make_linear(
+      context, constant, context->scratch_terms, term_ordinal, facts,
+      out_expression));
+  loom_symbolic_expr_propagate_source_relation(left_expression,
+                                               right_expression,
+                                               out_expression);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_symbolic_expr_add_or_sub(
@@ -770,9 +823,12 @@ static iree_status_t loom_symbolic_expr_mul_i64_exact(
         .relation_value_id = expression->terms[i].relation_value_id,
     };
   }
-  return loom_symbolic_expr_make_linear(
+  IREE_RETURN_IF_ERROR(loom_symbolic_expr_make_linear(
       context, constant, context->scratch_terms, expression->term_count, facts,
-      out_expression);
+      out_expression));
+  loom_symbolic_expr_propagate_source_relation(expression, NULL,
+                                               out_expression);
+  return iree_ok_status();
 }
 
 iree_status_t loom_symbolic_expr_mul_i64(loom_symbolic_expr_context_t* context,
@@ -840,6 +896,7 @@ static iree_status_t loom_symbolic_expr_attach_identity_relation_value(
       expression->terms[0].coefficient != 1) {
     expression->flags |= LOOM_SYMBOLIC_EXPR_FLAG_RELATION_VALUE;
     expression->relation_value_id = relation_value;
+    loom_symbolic_expr_set_source_relation(relation_value, expression);
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(loom_symbolic_expr_ensure_scratch_terms(context, 1));

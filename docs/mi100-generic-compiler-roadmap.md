@@ -648,8 +648,33 @@ Caveats: these are isolated fixture measurements on an idle MI100 whose
 the percentages as relative codegen evidence rather than served end-to-end
 claims until the aggregated served model benchmark is rerun.
 
+### Symbolic relation provenance through affine arithmetic
+
+- `loom/src/loom/analysis/symbolic_expr.{h,c}`: retained the affine relation
+  predecessor (`source_relation_value_id`) when an assumed value with a
+  constant offset is used by subsequent constant add/sub/multiply/shift
+  arithmetic. The materialization relation value remains unchanged; the extra
+  provenance only adds relation candidates consulted by proofs, with the
+  existing affine matcher still validating every scaled offset.
+- `loom/src/loom/analysis/symbolic_expr_proof.c`: condition-relation proof
+  anchors now include expression-level relation values and inherited affine
+  relation sources. This fixes a compile regression where auto-unrolled
+  offset lanes (`i+1`, `i+2`, `i+3`) lost their `index.assume` upper-bound
+  relation after the lane value was shifted/scaled into a vector access,
+  causing the memory-footprint verifier to reject a valid grouped-MXFP4
+  kernel. `loom/src/loom/transforms/pipeline/worker_materialization.c` remaps
+  the retained source value alongside existing expression relations.
+- Test: `SymbolicExprTest.OffsetAssumedRelationProvesScaledBoundAfterArithmetic`
+  in `loom/src/loom/analysis/symbolic_expr_proof_test.cc`.
+
 Targeted verification:
 - `//loom/src/loom/transforms/scf/test:all` PASS
+- `//loom/src/loom/transforms/vector/test:all` PASS (52 tests)
+- `//loom/src/loom/analysis:symbolic_expr_proof_test` PASS (including new
+  offset-relation regression case)
 - `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (467 pass,
   3 skipped)
 - `//loom/src/loom/target:pipeline_test` PASS
+- Served package compile smoke: `ep4multi10` four-rank package reports
+  `kernels=712 compile_errors=0 compile_warnings=0` with the auto-unroll
+  pipeline enabled.
