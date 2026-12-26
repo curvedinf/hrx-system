@@ -1287,3 +1287,16 @@ iterations with `dispatch_complete`; same binary parameters before/after):
 - The carry-chain and mask/transcendental blocks now fill the two-slot SGPR
   read windows with independent work; the remaining eight nops are serial
   dependent `v_exp_f32`/`v_rcp_f32` chains with no independent ready work.
+
+Served greedy diagnostic (`r9probe`, source revision `f67e97224e`, 02:59–03:03
+UTC, compared against `r8probe` revision `6a3f4fcb0f`):
+- W5 cold prompt median 6042.51 -> 6118.07 ms (+1.25%), decode median 49.160 ->
+  49.702 ms/step (+1.10%); 17.5k warm-prefix median 37479.39 -> 37920.31 ms
+  (+1.18%); warmed prompt median 424.35 -> 428.58 ms (+1.00%), warmed decode
+  median 52.807 -> 53.177 ms/step (+0.70%). All content hashes identical.
+- All workloads moved together by ~1%, consistent with a single sequential
+  warm-probe run on the 105 W-capped host drifting with clock/thermal state.
+  The code-generation evidence above is the direct structural effect of the
+  descriptor timing change (21 fewer `s_nop`s in convolution_tiled, 1 fewer in
+  attend_selected); the served run is recorded as a diagnostic, not as a
+  regression or speedup claim.
