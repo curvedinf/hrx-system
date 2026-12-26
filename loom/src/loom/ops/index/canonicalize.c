@@ -1555,11 +1555,77 @@ iree_status_t loom_index_shrsi_canonicalize(loom_op_t* op,
                                        rhs);
 }
 
+static iree_status_t loom_index_shrui_scaled_coordinate(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t lhs,
+    int64_t amount, bool* out_folded) {
+  *out_folded = false;
+  if (amount <= 0 || amount >= 63) {
+    return iree_ok_status();
+  }
+  if (!loom_index_value_facts_are_non_negative_in_unsigned_target_carrier(
+          rewriter, lhs)) {
+    return iree_ok_status();
+  }
+  loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
+  if (!lhs_def) {
+    return iree_ok_status();
+  }
+  // A power-of-two scale commutes with a right shift when the shifted-out
+  // sub-scale addend cannot carry: (x * 2^s + d) >> k == x >> (k - s) for
+  // non-negative x, 0 <= d < 2^s, s <= k, and a result that fits the unsigned
+  // carrier. The scale may be implied by madd or an explicit multiply/shift.
+  loom_value_id_t scaled_value = LOOM_VALUE_ID_INVALID;
+  int64_t scale = 0;
+  loom_value_id_t addend_value = LOOM_VALUE_ID_INVALID;
+  int64_t addend = 0;
+  if (loom_index_match_madd_with_exact_positive_factor(
+          rewriter, lhs_def, &scaled_value, &scale, &addend_value, &addend)) {
+    if (addend < 0 || scale <= 0 || addend >= scale ||
+        !iree_math_is_power_of_two_i64(scale)) {
+      return iree_ok_status();
+    }
+  } else {
+    loom_index_scaled_value_t scaled = {0};
+    if (!loom_index_match_scaled_value_with_exact_positive_factor(
+            rewriter, lhs_def, &scaled) ||
+        scaled.factor <= 0 ||
+        !iree_math_is_power_of_two_i64(scaled.factor)) {
+      return iree_ok_status();
+    }
+    scaled_value = scaled.value;
+    scale = scaled.factor;
+  }
+  const int64_t scale_shift = (int64_t)iree_math_floor_log2_u64((uint64_t)scale);
+  if (scale_shift > amount ||
+      !loom_index_value_facts_are_non_negative_in_unsigned_target_carrier(
+          rewriter, scaled_value)) {
+    return iree_ok_status();
+  }
+  *out_folded = true;
+  if (scale_shift == amount) {
+    return loom_index_replace_single_result_with_value(op, rewriter,
+                                                       scaled_value);
+  }
+  return loom_index_replace_single_result_with_binary_constant_op(
+      op, rewriter, LOOM_OP_INDEX_SHRUI, scaled_value, amount - scale_shift,
+      LOOM_VALUE_ID_INVALID);
+}
+
 iree_status_t loom_index_shrui_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
-  return loom_index_shift_canonicalize(op, rewriter, LOOM_OP_INDEX_SHRUI,
-                                       loom_index_shrui_lhs(op),
-                                       loom_index_shrui_rhs(op));
+  loom_value_id_t lhs = loom_index_shrui_lhs(op);
+  loom_value_id_t rhs = loom_index_shrui_rhs(op);
+  int64_t amount = 0;
+  if (loom_index_query_exact_i64(rewriter, rhs, &amount)) {
+    bool folded = false;
+    IREE_RETURN_IF_ERROR(loom_index_shrui_scaled_coordinate(
+        op, rewriter, lhs, amount, &folded));
+    if (folded) {
+      return iree_ok_status();
+    }
+  }
+  return loom_index_shift_canonicalize(op, rewriter, LOOM_OP_INDEX_SHRUI, lhs,
+                                       rhs);
 }
 
 static iree_status_t loom_index_rotation_canonicalize(loom_op_t* op,

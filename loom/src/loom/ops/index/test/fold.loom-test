@@ -977,6 +977,106 @@ func.def @div_scaled_offset_coordinate(%i: index) -> (index) {
 
 // ====
 
+// A scaled coordinate reduced by its own power-of-two radix drops the scale
+// and any sub-radix addend when the complete value fits the unsigned carrier.
+func.def @shrui_scaled_madd_coordinate(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %c32 = index.constant 32 : index
+  %c16 = index.constant 16 : index
+  %c5 = index.constant 5 : index
+  %sum = index.madd %i2, %c32, %c16 : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+// ----
+func.def @shrui_scaled_madd_coordinate(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  func.return %i2 : index
+}
+
+// ====
+
+func.def @shrui_scaled_mul_coordinate(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %c32 = index.constant 32 : index
+  %c5 = index.constant 5 : index
+  %sum = index.mul %i2, %c32 : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+// ----
+func.def @shrui_scaled_mul_coordinate(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  func.return %i2 : index
+}
+
+// ====
+
+// An addend that reaches the radix changes the quotient and is preserved.
+func.def @shrui_scaled_madd_large_addend(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %c32 = index.constant 32 : index
+  %c32b = index.constant 32 : index
+  %c5 = index.constant 5 : index
+  %sum = index.madd %i2, %c32, %c32b : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+// ----
+func.def @shrui_scaled_madd_large_addend(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %c32 = index.constant 32 : index
+  %c32b = index.constant 32 : index
+  %c5 = index.constant 5 : index
+  %sum = index.madd %i2, %c32, %c32b : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+
+// ====
+
+// Without a non-negative bounded source the scale may wrap before the shift.
+func.def @shrui_scaled_madd_unknown_range(%i: index) -> (index) {
+  %c32 = index.constant 32 : index
+  %c16 = index.constant 16 : index
+  %c5 = index.constant 5 : index
+  %sum = index.madd %i, %c32, %c16 : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+// ----
+func.def @shrui_scaled_madd_unknown_range(%i: index) -> (index) {
+  %c32 = index.constant 32 : index
+  %c16 = index.constant 16 : index
+  %c5 = index.constant 5 : index
+  %sum = index.madd %i, %c32, %c16 : index
+  %q = index.shrui %sum, %c5 : index
+  func.return %q : index
+}
+
+// ====
+
+// A power-of-two scale smaller than the shift radix contributes only a
+// reduced shift; sub-scale addends cannot carry into the result.
+func.def @shrui_scaled_madd_partial(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %c8 = index.constant 8 : index
+  %c4 = index.constant 4 : index
+  %c4shift = index.constant 4 : index
+  %sum = index.madd %i2, %c8, %c4 : index
+  %q = index.shrui %sum, %c4shift : index
+  func.return %q : index
+}
+// ----
+func.def @shrui_scaled_madd_partial(%i: index) -> (index) {
+  %i2 = index.assume %i [range(%i, 0, 1024)] : index
+  %8 = index.constant 1 : index
+  %q = index.shrui %i2, %8 : index
+  func.return %q : index
+}
+
+// ====
+
 // Positive self-division is exact.
 func.def @div_self_positive(%x: index) -> (index) {
   %x2 = index.assume %x [range(%x, 1, 1024)] : index
