@@ -321,3 +321,74 @@ func.def @dynamic_loads_across_pure_ops_stay_scalar(%view: view<8xf32>, %index: 
   %b = view.load %view[%next] : view<8xf32> -> f32
   func.return %a, %scaled, %b : f32, f32, f32
 }
+
+// ====
+
+func.def @adjacent_f16_stores_across_scf_if(%view: view<8xf16>, %a: f16, %b: f16, %cond: i1) -> () {
+  view.store %a, %view[0] : f16, view<8xf16>
+  %selected = scf.if %cond -> (f16) {
+    scf.yield %a : f16
+  } else {
+    scf.yield %b : f16
+  }
+  view.store %selected, %view[1] : f16, view<8xf16>
+  func.return
+}
+
+// ----
+func.def @adjacent_f16_stores_across_scf_if(%view: view<8xf16>, %a: f16, %b: f16, %cond: i1) {
+  %selected = scf.select %cond, %a, %b : f16
+  %5 = vector.from_elements %a, %selected : vector<2xf16>
+  vector.store %5, %view[0] : vector<2xf16>, view<8xf16>
+  func.return
+}
+
+// ====
+
+func.def @adjacent_f16_stores_across_scf_if_effectful_region(%view: view<8xf16>, %other: view<4xf16>, %a: f16, %b: f16, %cond: i1) -> () {
+  view.store %a, %view[0] : f16, view<8xf16>
+  %selected = scf.if %cond -> (f16) {
+    %loaded = view.load %other[0] : view<4xf16> -> f16
+    scf.yield %loaded : f16
+  } else {
+    scf.yield %b : f16
+  }
+  view.store %selected, %view[1] : f16, view<8xf16>
+  func.return
+}
+
+// ----
+func.def @adjacent_f16_stores_across_scf_if_effectful_region(%view: view<8xf16>, %other: view<4xf16>, %a: f16, %b: f16, %cond: i1) {
+  view.store %a, %view[0] : f16, view<8xf16>
+  %selected = scf.if %cond -> (f16) {
+    %loaded = view.load %other[0] : view<4xf16> -> f16
+    scf.yield %loaded : f16
+  } else {
+    scf.yield %b : f16
+  }
+  view.store %selected, %view[1] : f16, view<8xf16>
+  func.return
+}
+
+// ====
+
+func.def @adjacent_f16_stores_across_scf_if_computed_value(%view: view<8xf16>, %a: f16, %b: f16, %cond: i1) -> () {
+  view.store %a, %view[0] : f16, view<8xf16>
+  %selected = scf.if %cond -> (f16) {
+    %sum = scalar.addf %a, %b : f16
+    scf.yield %sum : f16
+  } else {
+    scf.yield %b : f16
+  }
+  view.store %selected, %view[1] : f16, view<8xf16>
+  func.return
+}
+
+// ----
+func.def @adjacent_f16_stores_across_scf_if_computed_value(%view: view<8xf16>, %a: f16, %b: f16, %cond: i1) {
+  %sum = scalar.addf %a, %b : f16
+  %selected = scf.select %cond, %sum, %b : f16
+  %6 = vector.from_elements %a, %selected : vector<2xf16>
+  vector.store %6, %view[0] : vector<2xf16>, view<8xf16>
+  func.return
+}

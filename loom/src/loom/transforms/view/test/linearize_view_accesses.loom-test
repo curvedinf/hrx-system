@@ -291,8 +291,9 @@ func.def @linearize_strided_vector_tile(%input: buffer, %output: buffer, %origin
 
 // ====
 
-// Transposed layouts remain ranked for direct source-memory lowering.
-func.def @leave_transposed_accesses_ranked(%input: buffer, %origin: offset, %row0: index, %column0: index) {
+// Scalar accesses on transposed layouts use the physical linear offset; vector
+// accesses remain ranked for direct source-memory lowering.
+func.def @linearize_scalar_transposed_keep_vector_ranked(%input: buffer, %origin: offset, %row0: index, %column0: index) {
   %row = index.assume %row0 [range(%row0, 0, 7)] : index
   %column = index.assume %column0 [range(%column0, 0, 12)] : index
   %layout = encoding.layout.strided [1, 8] : encoding<layout>
@@ -304,13 +305,38 @@ func.def @leave_transposed_accesses_ranked(%input: buffer, %origin: offset, %row
 }
 
 // ----
-func.def @leave_transposed_accesses_ranked(%input: buffer, %origin: offset, %row0: index, %column0: index) {
+func.def @linearize_scalar_transposed_keep_vector_ranked(%input: buffer, %origin: offset, %row0: index, %column0: index) {
   %row = index.assume %row0 [range(%row0, 0, 7)] : index
   %column = index.assume %column0 [range(%column0, 0, 12)] : index
-  %source = buffer.view %input[%origin] : buffer -> view<8x16xf32, #encoding.layout.strided<strides=[1, 8]>>
-  %scalar = view.load %source[%row, %column] : view<8x16xf32, #encoding.layout.strided<strides=[1, 8]>> -> f32
-  %vector = vector.load %source[%row, %column] : view<8x16xf32, #encoding.layout.strided<strides=[1, 8]>> -> vector<4xf32>
+  %source$7 = buffer.view %input[%origin] : buffer -> view<8x16xf32, #encoding.layout.strided<strides=[1, 8]>>
+  %source$13 = buffer.view %input[%origin] : buffer -> view<128xf32>
+  %10 = index.constant 8 : index
+  %15 = index.madd %column, %10, %row : index
+  %scalar = view.load %source$13[%15] : view<128xf32> -> f32
+  %vector = vector.load %source$7[%row, %column] : view<8x16xf32, #encoding.layout.strided<strides=[1, 8]>> -> vector<4xf32>
   test.use %scalar, %vector : f32, vector<4xf32>
+  func.return
+}
+
+// ====
+
+func.def @linearize_scalar_transposed_store(%output: buffer, %origin: offset, %row0: index, %column0: index, %value: i16) {
+  %row = index.assume %row0 [range(%row0, 0, 63)] : index
+  %column = index.assume %column0 [range(%column0, 0, 63)] : index
+  %layout = encoding.layout.strided [1, 68] : encoding<layout>
+  %target = buffer.view %output[%origin] : buffer -> view<64x64xi16, %layout>
+  view.store %value, %target[%row, %column] : i16, view<64x64xi16, %layout>
+  func.return
+}
+
+// ----
+func.def @linearize_scalar_transposed_store(%output: buffer, %origin: offset, %row0: index, %column0: index, %value: i16) {
+  %row = index.assume %row0 [range(%row0, 0, 63)] : index
+  %column = index.assume %column0 [range(%column0, 0, 63)] : index
+  %target = buffer.view %output[%origin] : buffer -> view<4348xi16>
+  %9 = index.constant 68 : index
+  %13 = index.madd %column, %9, %row : index
+  view.store %value, %target[%13] : i16, view<4348xi16>
   func.return
 }
 

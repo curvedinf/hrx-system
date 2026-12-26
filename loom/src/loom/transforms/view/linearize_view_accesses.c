@@ -292,7 +292,8 @@ static iree_status_t loom_linearize_view_accesses_collect_access(
 
 static bool loom_linearize_view_accesses_static_view_layout(
     const loom_fact_context_t* fact_context, const loom_module_t* module,
-    loom_type_t view_type, loom_linearize_view_accesses_layout_t* out_layout) {
+    loom_type_t view_type, bool require_contiguous_trailing_axis,
+    loom_linearize_view_accesses_layout_t* out_layout) {
   loom_value_facts_t stride_storage[LOOM_ENCODING_ADDRESS_LAYOUT_MAX_RANK] = {
       0};
   loom_value_fact_address_layout_t layout = {0};
@@ -348,9 +349,12 @@ static bool loom_linearize_view_accesses_static_view_layout(
     out_layout->strides[axis] = stride;
   }
   // A dense rank-1 replacement is profitable when the logical trailing row is
-  // physically contiguous. Transposed and lane-strided layouts retain their
-  // ranked form for direct source-memory lowering.
-  if (out_layout->strides[rank - 1] != 1) {
+  // physically contiguous. Vector and encoded accesses retain their ranked
+  // form for direct source-memory lowering; scalar accesses on an explicit
+  // address layout can use the same physical linear offset even when another
+  // axis is contiguous.
+  if (out_layout->strides[rank - 1] != 1 &&
+      require_contiguous_trailing_axis) {
     return false;
   }
   if (!iree_checked_add_i64(maximum_offset, 1, &out_layout->linear_length)) {
@@ -366,7 +370,8 @@ static bool loom_linearize_view_accesses_static_view_layout(
   if (out_layout->encoding_role == LOOM_ENCODING_ROLE_ADDRESS_LAYOUT) {
     return true;
   }
-  if (out_layout->encoding_role != LOOM_ENCODING_ROLE_PHYSICAL_STORAGE) {
+  if (out_layout->encoding_role != LOOM_ENCODING_ROLE_PHYSICAL_STORAGE ||
+      out_layout->strides[rank - 1] != 1) {
     return false;
   }
 
@@ -906,7 +911,8 @@ static iree_status_t loom_linearize_view_accesses_rewrite_load(
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
   if (!loom_linearize_view_accesses_static_view_layout(
-          fact_context, context->module, view_type, &layout)) {
+          fact_context, context->module, view_type,
+          /*require_contiguous_trailing_axis=*/false, &layout)) {
     return iree_ok_status();
   }
 
@@ -977,7 +983,8 @@ static iree_status_t loom_linearize_view_accesses_rewrite_store(
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
   if (!loom_linearize_view_accesses_static_view_layout(
-          fact_context, context->module, view_type, &layout)) {
+          fact_context, context->module, view_type,
+          /*require_contiguous_trailing_axis=*/false, &layout)) {
     return iree_ok_status();
   }
 
@@ -1042,7 +1049,8 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_load(
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
   if (!loom_linearize_view_accesses_static_view_layout(
-          fact_context, context->module, view_type, &layout)) {
+          fact_context, context->module, view_type,
+          /*require_contiguous_trailing_axis=*/true, &layout)) {
     return iree_ok_status();
   }
 
@@ -1180,7 +1188,8 @@ static iree_status_t loom_linearize_view_accesses_rewrite_vector_store(
   loom_linearize_view_accesses_layout_t layout;
   const loom_fact_context_t* fact_context = &context->fact_table->context;
   if (!loom_linearize_view_accesses_static_view_layout(
-          fact_context, context->module, view_type, &layout)) {
+          fact_context, context->module, view_type,
+          /*require_contiguous_trailing_axis=*/true, &layout)) {
     return iree_ok_status();
   }
 

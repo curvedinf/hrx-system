@@ -8,6 +8,7 @@
 
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -45,11 +46,44 @@ static bool loom_view_memory_coalescing_memory_flags_allowed(
 
 // Pure value operations between adjacent accesses do not observe memory or
 // have side effects, so a combined access may cross them without changing
-// program semantics. Nested regions, hints, and any effectful operation stop
-// the run conservatively.
-static bool loom_view_memory_coalescing_op_is_transparent(
-    const loom_module_t* module, const loom_op_t* op) {
-  if (!op || op->region_count != 0 || op->successor_count != 0) {
+// program semantics. Result-producing scf.if selections whose regions contain
+// only such transparent operations compute pure values as well; allow local
+// coalescing to cross those selects. Hints, loops, and any effectful operation
+// or region stop the run conservatively.
+static bool loom_view_memory_coalescing_op_is_transparent_impl(
+    const loom_module_t* module, const loom_op_t* op, uint32_t depth);
+
+static bool loom_view_memory_coalescing_region_is_transparent(
+    const loom_module_t* module, const loom_region_t* region, uint32_t depth) {
+  if (!region || region->block_count != 1) {
+    return false;
+  }
+  const loom_block_t* block = loom_region_const_entry_block(region);
+  if (!block || block->arg_count != 0 ||
+      region->read_effect_count != 0 || region->write_effect_count != 0 ||
+      region->convergent_effect_count != 0 ||
+      region->observable_effect_count != 0 ||
+      region->resource_identity_count != 0 || region->memory_access_count != 0 ||
+      region->hint_source_count != 0 ||
+      region->read_ordering_source_count != 0) {
+    return false;
+  }
+  const loom_op_t* cursor = block->first_op;
+  while (cursor && cursor->next_op != NULL) {
+    if (iree_any_bit_set(cursor->flags, LOOM_OP_FLAG_DEAD) ||
+        !loom_view_memory_coalescing_op_is_transparent_impl(module, cursor,
+                                                            depth)) {
+      return false;
+    }
+    cursor = cursor->next_op;
+  }
+  return cursor != NULL && loom_scf_yield_isa(cursor);
+}
+
+static bool loom_view_memory_coalescing_op_is_transparent_impl(
+    const loom_module_t* module, const loom_op_t* op, uint32_t depth) {
+  if (!op || op->successor_count != 0 ||
+      iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return false;
   }
   const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
@@ -63,8 +97,32 @@ static bool loom_view_memory_coalescing_op_is_transparent(
               LOOM_TRAIT_CONTEXTUAL)) {
     return false;
   }
-  return iree_any_bit_set(traits, LOOM_TRAIT_PURE | LOOM_TRAIT_FACT_IDENTITY |
-                                      LOOM_TRAIT_VALUE_ALIAS);
+  if (op->region_count == 0) {
+    return iree_any_bit_set(traits, LOOM_TRAIT_PURE |
+                                        LOOM_TRAIT_FACT_IDENTITY |
+                                        LOOM_TRAIT_VALUE_ALIAS);
+  }
+  if (depth >= 4 || !loom_scf_if_isa(op) || op->result_count == 0 ||
+      op->tied_result_count != 0) {
+    return false;
+  }
+  for (uint8_t region_index = 0; region_index < op->region_count;
+       ++region_index) {
+    const loom_region_t* region = loom_op_regions(op)[region_index];
+    if (region == NULL) {
+      continue;
+    }
+    if (!loom_view_memory_coalescing_region_is_transparent(module, region,
+                                                           depth + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool loom_view_memory_coalescing_op_is_transparent(
+    const loom_module_t* module, const loom_op_t* op) {
+  return loom_view_memory_coalescing_op_is_transparent_impl(module, op, 0);
 }
 
 // Returns true when the innermost coordinate of |load| is a literal index.

@@ -872,3 +872,67 @@ These are isolated fixture measurements on the 105 W-capped MI100 host; the
 structural evidence is the exact bitwise rewrite plus the reduced VALU issue
 count, which matches the MI100 issue/occupancy sensitivity documented in the
 referenced int8-vllm and int8-aiter tuning notes.
+
+## Round 4 — Scalar transposed-layout linearization and coalescing across pure selects
+
+Date: 2026-12-26
+
+### Scalar transposed-layout linearization with pure-select coalescing
+
+- `loom/src/loom/transforms/view/linearize_view_accesses.c`: scalar
+  `view.load`/`view.store` accesses on explicit address-layout views now
+  linearize into a rank-1 physical-offset view even when the trailing axis is
+  not unit-stride (for example the padded `[1, 68]` RHS layout selected by
+  `workgroup-rhs-layout`). The pass multiplies each proven-in-bounds coordinate
+  by its static layout stride and builds a rank-1 companion view with extent
+  equal to the maximum reachable element span; the original ranked view remains
+  for vector and fragment accesses, whose direct strided lowering needs the
+  ranked shape. Encoded physical-storage views and all vector accesses retain
+  the previous trailing-contiguous requirement.
+- `loom/src/loom/transforms/view/memory_coalescing.c`: source-memory
+  coalescing now treats result-producing `scf.if` regions containing only
+  transparent pure value operations as transparent themselves. This lets
+  adjacent scalar accesses separated by guarded value selection coalesce into
+  one vector access, while nested loops, effectful regions, memory accesses, or
+  untracked region effects still stop the run. Once unroll expands a scalar
+  tile-staging loop, adjacent linearized physical offsets separated by pure
+  selects/extracts coalesce into wide vector stores.
+- This follows the MI100 guidance recorded in
+  `../int8-vllm/docs/mi100_decode_opt/` and
+  `../int8-aiter/csrc/kernels/`: collapse issue-heavy scalar stores into wide
+  vector stores and respect the 128-byte LDS bank geometry when choosing the
+  workgroup layout.
+- Tests: `load_coalescing.loom-test` adds pure `scf.if` (including computed
+  region values) coalescing and an effectful-region rejection;
+  `linearize_view_accesses.loom-test` verifies scalar transposed load/store
+  physical linearization (`column * 68 + row`) while sibling vector accesses
+  stay ranked.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:all` PASS (10 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (467 passed,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- Differential hardware check (`/tmp/strided_store_check.loom`, scalar
+  strided-view stores vs dense physical-offset reference over varied i16
+  lanes, `check.compare` bitwise): PASS; compiled output contains 16-byte
+  vector stores at both padded column offsets.
+- Served package compile smoke: `ep4multi10` boots `kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated fixture evidence (gfx908, `loom-benchmark` dispatch_complete,
+`/tmp/route_u4/macro64_bench_baseline.loom`, `benchmark=@timing_q8_m512_k4096_n1024`,
+batch 8, 4 measured iterations after warmup; pre-change Round 3 binary vs new
+binary):
+- `llm.portable.mma.macro64` instruction count 729 -> 697 (-4.4%), vector ALU
+  324 -> 314, local-memory instruction count 62 -> 34 (-28), `ds_write_b16`
+  32 -> 0, `ds_write_b128` 1 -> 5, VGPR 47 -> 48 with 50% occupancy and zero
+  spills unchanged.
+- p50 timing 369.3 -> 347.2 us (-6.0%), mean 367.7 -> 344.8 us (-6.2%).
+- Spot checks on `bench_spqkbench.pf32_new` (358 instr / 181 VALU / 64 VGPR),
+  `attend_selected` (687 / 310 / 28), `grouped_mxfp4_mma_wave64` (2982 / 2313 /
+  101), and `probability_topk_wide_triple` (1203 / 515 / 76) were unchanged.
+
+These are isolated fixture measurements on the 105 W-capped MI100 host; the
+structural evidence is the replacement of 32 scalar halfword LDS writes with
+wide LDS writes and the verified bitwise equivalence.
