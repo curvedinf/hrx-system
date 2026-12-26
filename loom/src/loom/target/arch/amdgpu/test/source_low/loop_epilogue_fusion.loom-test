@@ -38,30 +38,28 @@ low.kernel.def target<amdgpu.cdna1.core>(@target) abi_layout({constant_count = 0
   %output_view = resource<hal_binding> {extent = 2048, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %begin = s_mov_b32 0
   %extent = s_mov_b32 8
-  %49 = v_lshlrev_b32_src0_inline %lane, 5
-  %50 = s_mov_b32 4
-  %51 = s_mov_b32 1
-  %52 = s_mov_b32 2
-  %53 = s_mov_b32 3
-  low.br ^_bb1(%begin: reg<amdgpu.sgpr>, %49: reg<amdgpu.vgpr>)
-^_bb1(%index: reg<amdgpu.sgpr>, %44: reg<amdgpu.vgpr>):
-  %54 = s_cmp_lt_i32 %index, %extent
-  low.cond_br %54, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+  %58 = s_mov_b32 4
+  %59 = s_mov_b32 1
+  %60 = s_mov_b32 2
+  %61 = s_mov_b32 3
+  low.br ^_bb1(%begin: reg<amdgpu.sgpr>)
+^_bb1(%index: reg<amdgpu.sgpr>):
+  %62 = s_cmp_lt_i32 %index, %extent
+  low.cond_br %62, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %55 = v_mov_b32_copy %index
-  global_store_dword_saddr %44, %55, %output_view
-  %index_1 = s_add_u32 %index, %51
-  %57 = v_mov_b32_copy %index_1
-  global_store_dword_saddr %44, %57, %output_view {offset = 4}
-  %index_2 = s_add_u32 %index, %52
-  %59 = v_mov_b32_copy %index_2
-  global_store_dword_saddr %44, %59, %output_view {offset = 8}
-  %index_3 = s_add_u32 %index, %53
-  %61 = v_mov_b32_copy %index_3
-  global_store_dword_saddr %44, %61, %output_view {offset = 12}
-  %62 = v_add_u32_src0_inline %44, 16
-  %63 = s_add_u32 %index, %50
-  low.br ^_bb1(%63: reg<amdgpu.sgpr>, %62: reg<amdgpu.vgpr>)
+  %index_1 = s_add_u32 %index, %59
+  %index_2 = s_add_u32 %index, %60
+  %index_3 = s_add_u32 %index, %61
+  %66 = v_mov_b32_copy %index
+  %67 = v_mov_b32_copy %index_1
+  %68 = v_mov_b32_copy %index_2
+  %69 = v_mov_b32_copy %index_3
+  %70 = concat(%66, %67, %68, %69) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %72 = v_lshl_add_u32_shift_imm %lane, %66, 3
+  %73 = v_lshlrev_b32_src0_inline %72, 2
+  global_store_dwordx4_saddr %73, %70, %output_view
+  %74 = s_add_u32 %index, %58
+  low.br ^_bb1(%74: reg<amdgpu.sgpr>)
 ^_bb3:
   return
 }

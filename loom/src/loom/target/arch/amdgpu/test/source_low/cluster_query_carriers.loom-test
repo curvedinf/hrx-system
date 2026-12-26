@@ -98,152 +98,152 @@ kernel.def @wide_cluster_queries(%groups_x: index, %groups_y: index, %groups_z: 
 
 // ----
 low.kernel.def target<amdgpu.rdna4.gfx125x.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 1, resource_count = 1, resource_offsets = [0], resource_parameter_indices = [0], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) cluster_size(2, 2, 2) @wide_cluster_queries() asm {
-  %132 = live_in<amdgpu.cluster_workgroup_info> : reg<amdgpu.sgpr>
-  %133 = live_in<amdgpu.cluster_id_yz> : reg<amdgpu.sgpr>
-  %134 = live_in<amdgpu.cluster_id_x> : reg<amdgpu.sgpr>
-  %135 = live_in<amdgpu.dispatch_ptr> : reg<amdgpu.sgpr x2>
+  %125 = live_in<amdgpu.cluster_workgroup_info> : reg<amdgpu.sgpr>
+  %126 = live_in<amdgpu.cluster_id_yz> : reg<amdgpu.sgpr>
+  %127 = live_in<amdgpu.cluster_id_x> : reg<amdgpu.sgpr>
+  %128 = live_in<amdgpu.dispatch_ptr> : reg<amdgpu.sgpr x2>
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %view = resource<hal_binding> {extent = 336, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %138 = s_and_b32_rhs_inline %132, 15
-  %group_x = s_lshl1_add_u32 %134, %138
-  %140 = s_and_b32_lit %133, 65535
-  %141 = s_bfe_u32_lit %132, 262148
-  %group_y = s_lshl1_add_u32 %140, %141
-  %143 = s_lshr_b32_rhs_inline %133, 16
-  %144 = s_bfe_u32_lit %132, 262152
-  %group_z = s_lshl1_add_u32 %143, %144
-  %146 = s_getreg_b32_cluster_workgroup_flat_id
-  %147 = s_mov_b32 0
-  %161 = s_load_dword_offset_only %135 {offset = 12}
-  %162 = s_lshl_b32_rhs_inline %161, 1
-  %163 = s_load_dword_offset_only %135 {offset = 16}
-  %164 = s_and_b32_lit %163, 65535
-  %165 = s_lshl_b32_rhs_inline %164, 1
-  %166 = s_lshr_b32_rhs_inline %163, 16
-  %167 = s_lshl_b32_rhs_inline %166, 1
-  %first_x = s_cmp_eq_i32 %group_x, %147
-  %first_y = s_cmp_eq_i32 %group_y, %147
-  %first_z = s_cmp_eq_i32 %group_z, %147
+  %131 = s_and_b32_rhs_inline %125, 15
+  %group_x = s_lshl1_add_u32 %127, %131
+  %133 = s_and_b32_lit %126, 65535
+  %134 = s_bfe_u32_lit %125, 262148
+  %group_y = s_lshl1_add_u32 %133, %134
+  %136 = s_lshr_b32_rhs_inline %126, 16
+  %137 = s_bfe_u32_lit %125, 262152
+  %group_z = s_lshl1_add_u32 %136, %137
+  %139 = s_getreg_b32_cluster_workgroup_flat_id
+  %140 = s_mov_b32 0
+  %154 = s_load_dword_offset_only %128 {offset = 12}
+  %155 = s_lshl_b32_rhs_inline %154, 1
+  %156 = s_load_dword_offset_only %128 {offset = 16}
+  %157 = s_and_b32_lit %156, 65535
+  %158 = s_lshl_b32_rhs_inline %157, 1
+  %159 = s_lshr_b32_rhs_inline %156, 16
+  %160 = s_lshl_b32_rhs_inline %159, 1
+  %first_x = s_cmp_eq_i32 %group_x, %140
+  %first_y = s_cmp_eq_i32 %group_y, %140
+  %first_z = s_cmp_eq_i32 %group_z, %140
   %first_lane = v_cmp_eq_i32_src1_inline %lane {rhs = 0}
-  %186 = s_mov_b32 1
-  %187 = s_cselect_b32 %186, %147, %first_x
-  %188 = s_cselect_b32 %186, %147, %first_y
-  %189 = s_and_b32 %187, %188
-  %first_xy = s_cmp_lg_i32 %189, %147
-  %193 = s_cselect_b32 %186, %147, %first_xy
-  %194 = s_cselect_b32 %186, %147, %first_z
-  %195 = s_and_b32 %193, %194
-  %first_xyz = s_cmp_lg_i32 %195, %147
-  %198 = s_mov_b32 2
-  %202 = slice %first_lane[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %203 = s_cselect_b32 %202, %147, %first_xyz
-  %204 = slice %first_lane[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %205 = s_cselect_b32 %204, %147, %first_xyz
-  %leader = concat(%203, %205) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %207, %208 = s_and_saveexec_b64 %leader
-  low.cond_br %208, ^enter, ^_bb4 : reg<amdgpu.scc>
+  %179 = s_mov_b32 1
+  %180 = s_cselect_b32 %179, %140, %first_x
+  %181 = s_cselect_b32 %179, %140, %first_y
+  %182 = s_and_b32 %180, %181
+  %first_xy = s_cmp_lg_i32 %182, %140
+  %186 = s_cselect_b32 %179, %140, %first_xy
+  %187 = s_cselect_b32 %179, %140, %first_z
+  %188 = s_and_b32 %186, %187
+  %first_xyz = s_cmp_lg_i32 %188, %140
+  %191 = s_mov_b32 2
+  %195 = slice %first_lane[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %196 = s_cselect_b32 %195, %140, %first_xyz
+  %197 = slice %first_lane[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %198 = s_cselect_b32 %197, %140, %first_xyz
+  %leader = concat(%196, %198) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %200, %201 = s_and_saveexec_b64 %leader
+  low.cond_br %201, ^enter, ^_bb4 : reg<amdgpu.scc>
 ^enter:
-  %209 = s_mov_b32 7
-  %210 = s_mov_b32 1
-  %212 = s_mov_b32 8
-  %215 = s_mov_b32 9
-  %218 = s_mov_b32 10
-  %221 = s_mov_b32 11
-  %224 = s_mov_b32 12
-  %227 = s_mov_b32 13
-  %230 = s_mov_b32 14
-  %233 = s_mov_b32 15
-  %236 = s_mov_b32 16
-  %239 = s_mov_b32 17
-  %242 = s_mov_b32 18
-  %245 = s_mov_b32 19
-  %248 = s_mov_b32 20
-  %251 = v_mov_b32 2
-  %253 = v_mov_b32_copy %162
-  %255 = v_mov_b32_copy %147
-  %256 = concat(%253, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %258 = v_mov_b32_copy %165
-  %261 = concat(%258, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %263 = v_mov_b32_copy %167
-  %266 = concat(%263, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %268 = v_mov_b32_copy %134
-  %271 = concat(%268, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %273 = v_mov_b32_copy %140
-  %276 = concat(%273, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %278 = v_mov_b32_copy %143
-  %281 = concat(%278, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %283 = v_mov_b32_copy %138
-  %286 = concat(%283, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %288 = v_mov_b32_copy %141
-  %291 = concat(%288, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %293 = v_mov_b32_copy %144
-  %296 = concat(%293, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %298 = v_mov_b32_copy %146
-  %301 = concat(%298, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %303 = v_mov_b32_copy %198
-  %306 = concat(%303, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %308 = v_mov_b32_copy %161
-  %311 = concat(%308, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %313 = v_mov_b32_copy %164
-  %316 = concat(%313, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %318 = v_mov_b32_copy %166
-  %321 = concat(%318, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  low.br ^loop(%251: reg<amdgpu.vgpr>, %256: reg<amdgpu.vgpr x2>, %261: reg<amdgpu.vgpr x2>, %266: reg<amdgpu.vgpr x2>, %271: reg<amdgpu.vgpr x2>, %276: reg<amdgpu.vgpr x2>, %281: reg<amdgpu.vgpr x2>, %286: reg<amdgpu.vgpr x2>, %291: reg<amdgpu.vgpr x2>, %296: reg<amdgpu.vgpr x2>, %301: reg<amdgpu.vgpr x2>, %306: reg<amdgpu.vgpr x2>, %311: reg<amdgpu.vgpr x2>, %316: reg<amdgpu.vgpr x2>, %321: reg<amdgpu.vgpr x2>)
+  %202 = s_mov_b32 7
+  %203 = s_mov_b32 1
+  %205 = s_mov_b32 8
+  %208 = s_mov_b32 9
+  %211 = s_mov_b32 10
+  %214 = s_mov_b32 11
+  %217 = s_mov_b32 12
+  %220 = s_mov_b32 13
+  %223 = s_mov_b32 14
+  %226 = s_mov_b32 15
+  %229 = s_mov_b32 16
+  %232 = s_mov_b32 17
+  %235 = s_mov_b32 18
+  %238 = s_mov_b32 19
+  %241 = s_mov_b32 20
+  %244 = v_mov_b32 2
+  %246 = v_mov_b32_copy %155
+  %248 = v_mov_b32_copy %140
+  %249 = concat(%246, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %251 = v_mov_b32_copy %158
+  %254 = concat(%251, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %256 = v_mov_b32_copy %160
+  %259 = concat(%256, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %261 = v_mov_b32_copy %127
+  %264 = concat(%261, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %266 = v_mov_b32_copy %133
+  %269 = concat(%266, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %271 = v_mov_b32_copy %136
+  %274 = concat(%271, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %276 = v_mov_b32_copy %131
+  %279 = concat(%276, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %281 = v_mov_b32_copy %134
+  %284 = concat(%281, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %286 = v_mov_b32_copy %137
+  %289 = concat(%286, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %291 = v_mov_b32_copy %139
+  %294 = concat(%291, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %296 = v_mov_b32_copy %191
+  %299 = concat(%296, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %301 = v_mov_b32_copy %154
+  %304 = concat(%301, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %306 = v_mov_b32_copy %157
+  %309 = concat(%306, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %311 = v_mov_b32_copy %159
+  %314 = concat(%311, %248) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^loop(%244: reg<amdgpu.vgpr>, %249: reg<amdgpu.vgpr x2>, %254: reg<amdgpu.vgpr x2>, %259: reg<amdgpu.vgpr x2>, %264: reg<amdgpu.vgpr x2>, %269: reg<amdgpu.vgpr x2>, %274: reg<amdgpu.vgpr x2>, %279: reg<amdgpu.vgpr x2>, %284: reg<amdgpu.vgpr x2>, %289: reg<amdgpu.vgpr x2>, %294: reg<amdgpu.vgpr x2>, %299: reg<amdgpu.vgpr x2>, %304: reg<amdgpu.vgpr x2>, %309: reg<amdgpu.vgpr x2>, %314: reg<amdgpu.vgpr x2>)
 ^loop(%remaining: reg<amdgpu.vgpr>, %bits_count_x: reg<amdgpu.vgpr x2>, %bits_count_y: reg<amdgpu.vgpr x2>, %bits_count_z: reg<amdgpu.vgpr x2>, %bits_cluster_x: reg<amdgpu.vgpr x2>, %bits_cluster_y: reg<amdgpu.vgpr x2>, %bits_cluster_z: reg<amdgpu.vgpr x2>, %bits_local_x: reg<amdgpu.vgpr x2>, %bits_local_y: reg<amdgpu.vgpr x2>, %bits_local_z: reg<amdgpu.vgpr x2>, %bits_local_flat: reg<amdgpu.vgpr x2>, %bits_size: reg<amdgpu.vgpr x2>, %bits_clusters_x: reg<amdgpu.vgpr x2>, %bits_clusters_y: reg<amdgpu.vgpr x2>, %bits_clusters_z: reg<amdgpu.vgpr x2>):
-  %322 = v_mov_b32 112
-  %323 = v_mul_lo_u32 %remaining, %322
-  global_store_b64_saddr %323, %bits_count_x, %view
-  global_store_b64_saddr %323, %bits_count_y, %view {offset = 8}
-  global_store_b64_saddr %323, %bits_count_z, %view {offset = 16}
-  global_store_b64_saddr %323, %bits_cluster_x, %view {offset = 24}
-  global_store_b64_saddr %323, %bits_cluster_y, %view {offset = 32}
-  global_store_b64_saddr %323, %bits_cluster_z, %view {offset = 40}
-  global_store_b64_saddr %323, %bits_local_x, %view {offset = 48}
-  global_store_b64_saddr %323, %bits_local_y, %view {offset = 56}
-  global_store_b64_saddr %323, %bits_local_z, %view {offset = 64}
-  global_store_b64_saddr %323, %bits_local_flat, %view {offset = 72}
-  global_store_b64_saddr %323, %bits_size, %view {offset = 80}
-  global_store_b64_saddr %323, %bits_clusters_x, %view {offset = 88}
-  global_store_b64_saddr %323, %bits_clusters_y, %view {offset = 96}
-  global_store_b64_saddr %323, %bits_clusters_z, %view {offset = 104}
+  %315 = concat(%bits_count_x, %bits_count_y) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %316 = v_mov_b32 112
+  %317 = v_mul_lo_u32 %remaining, %316
+  global_store_b128_saddr %317, %315, %view
+  %318 = concat(%bits_count_z, %bits_cluster_x) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %318, %view {offset = 16}
+  %321 = concat(%bits_cluster_y, %bits_cluster_z) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %321, %view {offset = 32}
+  %324 = concat(%bits_local_x, %bits_local_y) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %324, %view {offset = 48}
+  %327 = concat(%bits_local_z, %bits_local_flat) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %327, %view {offset = 64}
+  %330 = concat(%bits_size, %bits_clusters_x) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %330, %view {offset = 80}
+  %333 = concat(%bits_clusters_y, %bits_clusters_z) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %317, %333, %view {offset = 96}
   %more = v_cmp_gt_i32_src1_inline %remaining {rhs = 0}
-  %351 = s_mov_b64_exec_read
-  %352, %353 = s_and_b64_scc %more, %351
-  low.cond_br %353, ^body, ^_bb4 : reg<amdgpu.scc>
+  %337 = s_mov_b64_exec_read
+  %338, %339 = s_and_b64_scc %more, %337
+  low.cond_br %339, ^body, ^_bb4 : reg<amdgpu.scc>
 ^body:
-  %354 = s_mov_b32 4294967295
-  %next = v_add_u32 %354, %remaining
-  %357 = v_mov_b32_copy %209
-  %359 = v_mov_b32_copy %210
-  %360 = concat(%357, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %362 = v_mov_b32_copy %212
-  %365 = concat(%362, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %367 = v_mov_b32_copy %215
-  %370 = concat(%367, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %372 = v_mov_b32_copy %218
-  %375 = concat(%372, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %377 = v_mov_b32_copy %221
-  %380 = concat(%377, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %382 = v_mov_b32_copy %224
-  %385 = concat(%382, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %387 = v_mov_b32_copy %227
-  %390 = concat(%387, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %392 = v_mov_b32_copy %230
-  %395 = concat(%392, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %397 = v_mov_b32_copy %233
-  %400 = concat(%397, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %402 = v_mov_b32_copy %236
-  %405 = concat(%402, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %407 = v_mov_b32_copy %239
-  %410 = concat(%407, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %412 = v_mov_b32_copy %242
-  %415 = concat(%412, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %417 = v_mov_b32_copy %245
-  %420 = concat(%417, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %422 = v_mov_b32_copy %248
-  %425 = concat(%422, %359) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  low.br ^loop(%next: reg<amdgpu.vgpr>, %360: reg<amdgpu.vgpr x2>, %365: reg<amdgpu.vgpr x2>, %370: reg<amdgpu.vgpr x2>, %375: reg<amdgpu.vgpr x2>, %380: reg<amdgpu.vgpr x2>, %385: reg<amdgpu.vgpr x2>, %390: reg<amdgpu.vgpr x2>, %395: reg<amdgpu.vgpr x2>, %400: reg<amdgpu.vgpr x2>, %405: reg<amdgpu.vgpr x2>, %410: reg<amdgpu.vgpr x2>, %415: reg<amdgpu.vgpr x2>, %420: reg<amdgpu.vgpr x2>, %425: reg<amdgpu.vgpr x2>)
+  %340 = s_mov_b32 4294967295
+  %next = v_add_u32 %340, %remaining
+  %343 = v_mov_b32_copy %202
+  %345 = v_mov_b32_copy %203
+  %346 = concat(%343, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %348 = v_mov_b32_copy %205
+  %351 = concat(%348, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %353 = v_mov_b32_copy %208
+  %356 = concat(%353, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %358 = v_mov_b32_copy %211
+  %361 = concat(%358, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %363 = v_mov_b32_copy %214
+  %366 = concat(%363, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %368 = v_mov_b32_copy %217
+  %371 = concat(%368, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %373 = v_mov_b32_copy %220
+  %376 = concat(%373, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %378 = v_mov_b32_copy %223
+  %381 = concat(%378, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %383 = v_mov_b32_copy %226
+  %386 = concat(%383, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %388 = v_mov_b32_copy %229
+  %391 = concat(%388, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %393 = v_mov_b32_copy %232
+  %396 = concat(%393, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %398 = v_mov_b32_copy %235
+  %401 = concat(%398, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %403 = v_mov_b32_copy %238
+  %406 = concat(%403, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %408 = v_mov_b32_copy %241
+  %411 = concat(%408, %345) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  low.br ^loop(%next: reg<amdgpu.vgpr>, %346: reg<amdgpu.vgpr x2>, %351: reg<amdgpu.vgpr x2>, %356: reg<amdgpu.vgpr x2>, %361: reg<amdgpu.vgpr x2>, %366: reg<amdgpu.vgpr x2>, %371: reg<amdgpu.vgpr x2>, %376: reg<amdgpu.vgpr x2>, %381: reg<amdgpu.vgpr x2>, %386: reg<amdgpu.vgpr x2>, %391: reg<amdgpu.vgpr x2>, %396: reg<amdgpu.vgpr x2>, %401: reg<amdgpu.vgpr x2>, %406: reg<amdgpu.vgpr x2>, %411: reg<amdgpu.vgpr x2>)
 ^_bb4:
-  s_mov_b64_exec %207
+  s_mov_b64_exec %200
   return
 }

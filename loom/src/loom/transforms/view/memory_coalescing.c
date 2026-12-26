@@ -43,6 +43,43 @@ static bool loom_view_memory_coalescing_memory_flags_allowed(
                              LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT));
 }
 
+// Pure value operations between adjacent accesses do not observe memory or
+// have side effects, so a combined access may cross them without changing
+// program semantics. Nested regions, hints, and any effectful operation stop
+// the run conservatively.
+static bool loom_view_memory_coalescing_op_is_transparent(
+    const loom_module_t* module, const loom_op_t* op) {
+  if (!op || op->region_count != 0 || op->successor_count != 0) {
+    return false;
+  }
+  const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
+  if (iree_any_bit_set(
+          traits,
+          LOOM_TRAIT_READS_MEMORY | LOOM_TRAIT_WRITES_MEMORY |
+              LOOM_TRAIT_UNKNOWN_EFFECTS | LOOM_TRAIT_NON_DETERMINISTIC |
+              LOOM_TRAIT_MEMORY_FENCE | LOOM_TRAIT_CONVERGENT |
+              LOOM_TRAIT_OBSERVABLE_EFFECT | LOOM_TRAIT_UNIQUE_IDENTITY |
+              LOOM_TRAIT_TERMINATOR | LOOM_TRAIT_HINT |
+              LOOM_TRAIT_CONTEXTUAL)) {
+    return false;
+  }
+  return iree_any_bit_set(traits, LOOM_TRAIT_PURE | LOOM_TRAIT_FACT_IDENTITY |
+                                      LOOM_TRAIT_VALUE_ALIAS);
+}
+
+// Returns true when the innermost coordinate of |load| is a literal index.
+// Crossing pure operations for a dynamic innermost coordinate can produce a
+// vector access whose runtime bound is not implied by the individual scalar
+// loads (for example loop-unrolled lanes with separate assumptions); keep such
+// combinations on the immediately-adjacent path.
+static bool loom_view_memory_coalescing_load_last_axis_is_static(
+    const loom_op_t* load_op, uint8_t view_rank) {
+  const loom_attribute_t static_indices =
+      loom_view_load_static_indices(load_op);
+  return static_indices.i64_array != NULL &&
+         static_indices.i64_array[view_rank - 1] != INT64_MIN;
+}
+
 static bool loom_view_memory_coalescing_lanes_for_type(
     loom_type_t scalar_type, uint32_t* out_max_lanes) {
   *out_max_lanes = 0;
@@ -204,10 +241,25 @@ iree_status_t loom_view_load_coalescing_rewrite(
   // regardless of which member triggered the rewrite.
   loom_op_t* before_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES - 1];
   uint32_t before_count = 0;
-  loom_op_t* current_op = op;
+  loom_op_t* current_load = op;
+  loom_op_t* cursor = op;
+  bool before_crossed_pure = false;
   while (before_count + 1 < maximum_lanes) {
-    loom_op_t* previous_op = current_op->prev_op;
-    if (previous_op == NULL || !loom_view_load_isa(previous_op) ||
+    loom_op_t* previous_op = cursor->prev_op;
+    if (previous_op == NULL) {
+      break;
+    }
+    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
+                                                      previous_op)) {
+      if (!loom_view_memory_coalescing_load_last_axis_is_static(
+              current_load, view_rank)) {
+        break;
+      }
+      before_crossed_pure = true;
+      cursor = previous_op;
+      continue;
+    }
+    if (!loom_view_load_isa(previous_op) ||
         loom_view_load_memory_flags(previous_op) != memory_flags ||
         loom_view_load_view(previous_op) != view ||
         !loom_type_equal(
@@ -215,27 +267,46 @@ iree_status_t loom_view_load_coalescing_rewrite(
                                    loom_view_load_result(previous_op)),
             scalar_type) ||
         !loom_view_memory_coalescing_cache_policy_matches(
-            rewriter->module, previous_op, &cache_policy)) {
+            rewriter->module, previous_op, &cache_policy) ||
+        (before_crossed_pure &&
+         !loom_view_memory_coalescing_load_last_axis_is_static(previous_op,
+                                                               view_rank))) {
       break;
     }
     bool adjacent = false;
     IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
         expression_context, loom_view_load_static_indices(previous_op),
         loom_view_load_indices(previous_op),
-        loom_view_load_static_indices(current_op),
-        loom_view_load_indices(current_op), view_rank, &adjacent));
+        loom_view_load_static_indices(current_load),
+        loom_view_load_indices(current_load), view_rank, &adjacent));
     if (!adjacent) {
       break;
     }
     before_ops[before_count++] = previous_op;
-    current_op = previous_op;
+    current_load = previous_op;
+    cursor = previous_op;
   }
   loom_op_t* forward_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES] = {op};
   uint32_t forward_count = 1;
-  current_op = op;
+  current_load = op;
+  cursor = op;
+  bool forward_crossed_pure = false;
   while (before_count + forward_count < maximum_lanes) {
-    loom_op_t* next_op = current_op->next_op;
-    if (next_op == NULL || !loom_view_load_isa(next_op) ||
+    loom_op_t* next_op = cursor->next_op;
+    if (next_op == NULL) {
+      break;
+    }
+    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
+                                                      next_op)) {
+      if (!loom_view_memory_coalescing_load_last_axis_is_static(
+              current_load, view_rank)) {
+        break;
+      }
+      forward_crossed_pure = true;
+      cursor = next_op;
+      continue;
+    }
+    if (!loom_view_load_isa(next_op) ||
         loom_view_load_memory_flags(next_op) != memory_flags ||
         loom_view_load_view(next_op) != view ||
         !loom_type_equal(
@@ -243,20 +314,24 @@ iree_status_t loom_view_load_coalescing_rewrite(
                                    loom_view_load_result(next_op)),
             scalar_type) ||
         !loom_view_memory_coalescing_cache_policy_matches(
-            rewriter->module, next_op, &cache_policy)) {
+            rewriter->module, next_op, &cache_policy) ||
+        (forward_crossed_pure &&
+         !loom_view_memory_coalescing_load_last_axis_is_static(next_op,
+                                                               view_rank))) {
       break;
     }
     bool adjacent = false;
     IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
-        expression_context, loom_view_load_static_indices(current_op),
-        loom_view_load_indices(current_op),
+        expression_context, loom_view_load_static_indices(current_load),
+        loom_view_load_indices(current_load),
         loom_view_load_static_indices(next_op),
         loom_view_load_indices(next_op), view_rank, &adjacent));
     if (!adjacent) {
       break;
     }
     forward_ops[forward_count++] = next_op;
-    current_op = next_op;
+    current_load = next_op;
+    cursor = next_op;
   }
 
   loom_op_t* load_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];
@@ -308,6 +383,9 @@ iree_status_t loom_view_load_coalescing_rewrite(
   const loom_value_id_t loaded_vector = loom_vector_load_result(vector_load_op);
 
   for (uint32_t lane = 0; lane < load_count; ++lane) {
+    if (lane != 0) {
+      loom_builder_set_before(&rewriter->builder, load_ops[lane]);
+    }
     const int64_t lane_index[1] = {(int64_t)lane};
     loom_op_t* extract_op = NULL;
     IREE_RETURN_IF_ERROR(loom_vector_extract_build(
@@ -364,10 +442,19 @@ iree_status_t loom_view_store_coalescing_rewrite(
   }
   loom_op_t* before_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES - 1];
   uint32_t before_count = 0;
-  loom_op_t* current_op = op;
+  loom_op_t* current_store = op;
+  loom_op_t* cursor = op;
   while (before_count + 1 < maximum_lanes) {
-    loom_op_t* previous_op = current_op->prev_op;
-    if (previous_op == NULL || !loom_view_store_isa(previous_op) ||
+    loom_op_t* previous_op = cursor->prev_op;
+    if (previous_op == NULL) {
+      break;
+    }
+    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
+                                                      previous_op)) {
+      cursor = previous_op;
+      continue;
+    }
+    if (!loom_view_store_isa(previous_op) ||
         loom_view_store_memory_flags(previous_op) != memory_flags ||
         loom_view_store_view(previous_op) != view ||
         !loom_type_equal(
@@ -382,20 +469,30 @@ iree_status_t loom_view_store_coalescing_rewrite(
     IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
         expression_context, loom_view_store_static_indices(previous_op),
         loom_view_store_indices(previous_op),
-        loom_view_store_static_indices(current_op),
-        loom_view_store_indices(current_op), view_rank, &adjacent));
+        loom_view_store_static_indices(current_store),
+        loom_view_store_indices(current_store), view_rank, &adjacent));
     if (!adjacent) {
       break;
     }
     before_ops[before_count++] = previous_op;
-    current_op = previous_op;
+    current_store = previous_op;
+    cursor = previous_op;
   }
   loom_op_t* forward_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES] = {op};
   uint32_t forward_count = 1;
-  current_op = op;
+  current_store = op;
+  cursor = op;
   while (before_count + forward_count < maximum_lanes) {
-    loom_op_t* next_op = current_op->next_op;
-    if (next_op == NULL || !loom_view_store_isa(next_op) ||
+    loom_op_t* next_op = cursor->next_op;
+    if (next_op == NULL) {
+      break;
+    }
+    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
+                                                      next_op)) {
+      cursor = next_op;
+      continue;
+    }
+    if (!loom_view_store_isa(next_op) ||
         loom_view_store_memory_flags(next_op) != memory_flags ||
         loom_view_store_view(next_op) != view ||
         !loom_type_equal(
@@ -408,15 +505,16 @@ iree_status_t loom_view_store_coalescing_rewrite(
     }
     bool adjacent = false;
     IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_indices_adjacent(
-        expression_context, loom_view_store_static_indices(current_op),
-        loom_view_store_indices(current_op),
+        expression_context, loom_view_store_static_indices(current_store),
+        loom_view_store_indices(current_store),
         loom_view_store_static_indices(next_op),
         loom_view_store_indices(next_op), view_rank, &adjacent));
     if (!adjacent) {
       break;
     }
     forward_ops[forward_count++] = next_op;
-    current_op = next_op;
+    current_store = next_op;
+    cursor = next_op;
   }
 
   loom_op_t* store_ops[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];
@@ -435,6 +533,9 @@ iree_status_t loom_view_store_coalescing_rewrite(
     store_values[index] = loom_view_store_value(store_ops[index]);
   }
   loom_op_t* first_op = store_ops[0];
+  // Build the combined store at the last member of the run so every stored
+  // value is already available while earlier pure operations stay in order.
+  loom_op_t* insertion_op = store_ops[store_count - 1];
 
   const loom_type_t vector_type =
       loom_type_shaped_1d(LOOM_TYPE_VECTOR, loom_type_element_type(scalar_type),
@@ -459,7 +560,7 @@ iree_status_t loom_view_store_coalescing_rewrite(
         LOOM_VECTOR_STORE_BUILD_FLAG_HAS_CACHE_TEMPORAL;
   }
 
-  loom_builder_set_before(&rewriter->builder, first_op);
+  loom_builder_set_before(&rewriter->builder, insertion_op);
   loom_op_t* vector_build_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_from_elements_build(
       &rewriter->builder, store_values, store_count, vector_type,

@@ -718,3 +718,33 @@ Targeted verification:
 - `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (467 pass,
   3 skipped)
 - `//loom/src/loom/target:pipeline_test` PASS
+
+### Memory coalescing across transparent pure operations
+
+- `loom/src/loom/transforms/view/memory_coalescing.c`: adjacent scalar
+  `view.load`/`view.store` runs may now span intervening pure, non-memory,
+  non-convergent operations instead of requiring literal op adjacency. Load
+  coalescing keeps the combined `vector.load` at the first load and places each
+  lane extract at its original load site; store coalescing builds the combined
+  vector and store at the last store site so all stored values remain
+  available. The eligibility check rejects regions, effects/fences, hints, and
+  non-pure operations.
+- Dynamic innermost-coordinate loads remain on the immediate-adjacency path:
+  crossing a pure op there could create a vector footprint whose bound is not
+  implied by loop-unrolled per-lane assumptions (caught by the `ep4multi10`
+  package compile gate on `sparse_indexer`). Static-innermost load runs retain
+  the new path.
+- Tests: `load_coalescing.loom-test` adds pure-op separated load/store runs,
+  pure-op separated returned loads, and negative cases for intervening loads
+  and dynamic innermost-coordinate loads. Updated source-low goldens for
+  affected query-carrier stores and the fused loop epilogue store (now one
+  128-bit store instead of four scalar stores).
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:all` PASS (9 tests, including added
+  coalescing cases)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (469 pass,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- Served package compile smoke: `ep4multi10` four-rank package boots
+  `kernels=712 compile_errors=0 compile_warnings=0`.

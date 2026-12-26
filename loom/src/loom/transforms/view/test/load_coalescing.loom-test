@@ -246,3 +246,78 @@ func.def @different_store_views_stay_scalar(%left: view<2xi32>, %right: view<2xi
   view.store %b, %right[1] : i32, view<2xi32>
   func.return
 }
+
+// ====
+
+func.def @adjacent_loads_across_pure_ops_to_vector_load(%view: view<8xf32>, %scale: f32) -> (f32, f32, f32) {
+  %a = view.load %view[0] : view<8xf32> -> f32
+  %scaled = scalar.mulf %a, %scale : f32
+  %b = view.load %view[1] : view<8xf32> -> f32
+  func.return %a, %scaled, %b : f32, f32, f32
+}
+
+// ----
+func.def @adjacent_loads_across_pure_ops_to_vector_load(%view: view<8xf32>, %scale: f32) -> (f32, f32, f32) {
+  %8 = vector.load %view[0] : view<8xf32> -> vector<2xf32>
+  %a = vector.extract %8[0] : vector<2xf32> -> f32
+  %scaled = scalar.mulf %a, %scale : f32
+  %b = vector.extract %8[1] : vector<2xf32> -> f32
+  func.return %a, %scaled, %b : f32, f32, f32
+}
+
+// ====
+
+func.def @returned_loads_across_pure_ops_to_vector_load(%view: view<8xf32>, %addend: f32) -> (f32, f32, f32) {
+  %a = view.load %view[0] : view<8xf32> -> f32
+  %middle = scalar.addf %a, %addend : f32
+  %b = view.load %view[1] : view<8xf32> -> f32
+  %c = view.load %view[2] : view<8xf32> -> f32
+  func.return %middle, %b, %c : f32, f32, f32
+}
+
+// ----
+func.def @returned_loads_across_pure_ops_to_vector_load(%view: view<8xf32>, %addend: f32) -> (f32, f32, f32) {
+  %9 = vector.load %view[0] : view<8xf32> -> vector<3xf32>
+  %a = vector.extract %9[0] : vector<3xf32> -> f32
+  %middle = scalar.addf %a, %addend : f32
+  %b = vector.extract %9[1] : vector<3xf32> -> f32
+  %c = vector.extract %9[2] : vector<3xf32> -> f32
+  func.return %middle, %b, %c : f32, f32, f32
+}
+
+// ====
+
+func.def @adjacent_stores_across_pure_ops_to_vector_store(%view: view<8xf32>, %a: f32, %b: f32) {
+  view.store %a, %view[0] : f32, view<8xf32>
+  %derived = scalar.addf %a, %b : f32
+  view.store %derived, %view[1] : f32, view<8xf32>
+  func.return
+}
+
+// ----
+func.def @adjacent_stores_across_pure_ops_to_vector_store(%view: view<8xf32>, %a: f32, %b: f32) {
+  %derived = scalar.addf %a, %b : f32
+  %4 = vector.from_elements %a, %derived : vector<2xf32>
+  vector.store %4, %view[0] : vector<2xf32>, view<8xf32>
+  func.return
+}
+
+// ====
+
+func.def @intervening_load_blocks_coalescing(%left: view<2xf32>, %right: view<2xf32>) -> (f32, f32, f32) {
+  %a = view.load %left[0] : view<2xf32> -> f32
+  %other = view.load %right[0] : view<2xf32> -> f32
+  %b = view.load %left[1] : view<2xf32> -> f32
+  func.return %a, %b, %other : f32, f32, f32
+}
+
+// ====
+
+func.def @dynamic_loads_across_pure_ops_stay_scalar(%view: view<8xf32>, %index: index, %scale: f32) -> (f32, f32, f32) {
+  %one = index.constant 1 : index
+  %next = index.add %index, %one : index
+  %a = view.load %view[%index] : view<8xf32> -> f32
+  %scaled = scalar.mulf %a, %scale : f32
+  %b = view.load %view[%next] : view<8xf32> -> f32
+  func.return %a, %scaled, %b : f32, f32, f32
+}
