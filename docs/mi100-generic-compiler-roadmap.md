@@ -3037,3 +3037,76 @@ UTC). Known-answer request correct and identical on all ranks (sha
 - Tradeoff: boot-time compiled kernel count doubled (`712 -> 1416` across the
   four ranks) and boot wall time increased to ~19 s; per-symbol exact-value
   classes remain bounded by the existing shared class limit.
+
+## Round 31 — Fold zero-initialized workgroup fragment accumulators
+
+Date: 2026-12-26
+
+### Workgroup fragment-init folding and lifetime-enabling barrier
+
+- Added the `workgroup-fragment-init` function pass in
+  `loom/src/loom/transforms/view/workgroup_fragment_init.{h,c}` and registered
+  it after `workgroup-load-staging` in
+  `loom/src/loom/target/pipeline.c` (`source_preparation_before_legalize`).
+- The pass finds `vector.fragment.load<init>` operations whose dense rank-2
+  workgroup view has an immediately preceding constant-zero fill. It proves
+  coverage per workgroup invocation over the static view with a bounded
+  concrete evaluator for index, work-item, subgroup, and loop expressions:
+  - straight-line `vector.store` fills are checked over all workgroup threads
+    and vector lanes;
+  - `scf.for` scalar fills are checked over all lanes and induction values;
+  - coverage is separated by the view byte offset so subgroup-partitioned
+    views each prove full coverage.
+- A covered init load is replaced by `vector.splatf 0.0` plus
+  `vector.fragment<init>` with the same dense shape operands. Additional zero
+  init fragments in the same function use a distinct runtime uniform zero
+  (`sitofp(workgroup.id + k) - itself`) so two live accumulators never alias
+  one low-level CDNA1 AGPR carrier, which the target cannot copy directly
+  (`v_accvgpr_mov_b32` is absent on gfx908).
+- A safe constant-zero clear is erased after folding its init reads when every
+  later read is proven overwritten:
+  - a full-tile `vector.fragment.store<result>` after a barrier;
+  - or a following loop iteration that overwrites the full view uniformly
+    across each subgroup before a workgroup barrier and before any target read.
+  Divergent conditions in the overwrite loop are rejected by checking
+  subgroup-uniform condition values.
+- For the loop-overwrite case the pass inserts a workgroup barrier directly
+  before the loop when that lifetime separation is needed, allowing the
+  workgroup allocation layout pass to pack the result tile with a dead staged
+  tile rather than keeping three separate buffers alive.
+- Tests: added `workgroup_fragment_init.loom-test` covering complete scalar
+  clear folding (init read replaced, clear/barrier removed) and rejection of a
+  half-view clear. Broad
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  suite passes (1368 passed, 4 skipped).
+
+Served verification:
+- Rebuilt `loom-serve` from committed source at `bccbc1f3df`; four-rank
+  `ep4multi10` booted at 15:06:49-15:07:07 UTC with `models=4 kernels=1416
+  compile_errors=0 compile_warnings=0`.
+- Known-answer requests matched on all four ranks and all produced the
+  reference `d085963076de7bb2` / `42`.
+- Profile capture (`/tmp/prof_r31b.ireeprof`) versus Round 30g confirms the
+  transformation reaches production model kernels:
+  - `llm.mistral5.experts.grouped_mxfp4_mma_wave64`: VGPR `85 -> 83`, LDS
+    `14848 -> 12800`, instructions `1146/1153 -> 1142/1147`; prefill aggregate
+    `28.97 -> 25.55 ms` (`-11.8%`, 56 launches), decode `5.51 -> 5.42 ms`
+    (`-1.6%`).
+  - `llm.portable.mma.macro32`: VGPR `36 -> 33`, LDS `16896 -> 12800`
+    (occupancy `30% -> 50%`), instructions `601 -> 590`; prefill aggregate
+    `72.79 -> 72.47 ms` (`-0.4%`; grid-limited shape with only 48 workgroups
+    does not gain from extra per-CU residency).
+  - Other kernels matched Round 30 resource sizes; total profile prefill
+    `165.55 -> 163.95 ms` with `allreduce_large` increasing by 1.76 ms from
+    rank skew.
+- Greedy diagnostic probe (`/tmp/opt_probe_r31b/results.json`) ran 15:09:12-
+  15:11:03 UTC; known-answer correctness passed and all cold/warmed content
+  hashes matched `r30g` (`e656b63b6b8a`/`da8879d822c0`/`60845e21e4be`,
+  `854881cb0aca`, `dcb3a2bb5b42`/`32e24577fbd1`/`807a44667ce3`). Sampled clock
+  averaged ~942 MHz versus ~973 MHz in Round 30g, and probe medians were
+  5598.80/5644.38/5687.95 ms cold prompt, 35251.23 ms warm-prefix prompt,
+  377.85/378.43/385.36 ms warmed prompt, and 35.019/38.122/37.685 ms cold /
+  warm-prefix / warmed decode per step; the dominated kernel-time reduction is
+  visible in the profile while host probe timing was clock-confounded.
