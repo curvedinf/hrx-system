@@ -1503,3 +1503,130 @@ Isolated code-generation evidence (`/tmp/group_linked3.loom`,
   median `109432.0` (`-5.11%`). Single-dispatch fixture variance on the
   105 W-capped host is large (one old outlier at 99.4 us), so the structural
   instruction/local-memory reduction is the direct evidence.
+
+
+## Round 12 — SDWA f16 output packing and low-nibble table-index mask bypass
+
+Date: 2026-12-26
+
+### Pack paired f32-to-f16 conversions through SDWA destination writes
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py` and `sets.py`: added
+  CDNA `amdgpu.v_cvt_f16_f32.sdwa` and
+  `amdgpu.v_cvt_f16_f32.output_high.sdwa` overlays using the existing
+  `VOP1_VOP_SDWA` encoding (`SRC0` fixed at 249, clamp/omod/abs/neg fields
+  zero). The low form writes a low-16-bit VGPR result with the existing
+  f16 result contract; the high form writes the high-16-bit part of a tied
+  VGPR result and carries an implicit preserved low-16-bit operand, so the
+  pair produces one packed `f16x2` register without a separate pack step.
+  The overlays are installed only on the CDNA1/2/3/4 and gfx9_4_generic
+  sets; RDNA3+ descriptor sets do not expose VOP1 SDWA conversions.
+- `loom/src/loom/target/arch/amdgpu/lower/encoding/float16.{h,c}`: resolved
+  the two descriptors into the f16 pack descriptor bundle and emit paired
+  f32 sources directly as
+  `v_cvt_f16_f32_sdwa ... {dst_sel=4, dst_unused=0, src0_sel=6, src0_sext=0}`
+  followed by
+  `v_cvt_f16_f32_output_high_sdwa ... {dst_sel=5, dst_unused=2, src0_sel=6,
+  src0_sext=0}` (`dst_sel` 4/5 are WORD0/WORD1, `dst_unused` 0/2 are
+  PAD/PRESERVE on CDNA1). The pair path is chosen only when both descriptors
+  and a high source lane are present; the existing RNE pair, RDNA true16
+  output-high, and native `v_cvt_pkrtz_f16_f32` fallbacks remain intact.
+  This follows the generic MI100 integer/f16 packing pattern in
+  `../int8-aiter` and `../int8-vllm`: write subword results directly into
+  their final packed destination instead of materializing an intermediate
+  lane and repacking. No model kernel or quantization format changes.
+- `loom/src/loom/target/arch/amdgpu/lower/table.c`: packed-byte permute
+  table lookup masks each index selector byte to its low nibble
+  (`& 0x07070707`) and selects the table half with bit 3
+  (`0x01010101 << 3`, merged through `0x03020100`). When the index value is
+  preceded by uniform constant `vector.andi` masks whose low nibble is all
+  ones (`(mask & 0x0f) == 0x0f`), the lookup now bypasses those masks and
+  consumes the upstream value directly; traversing up to four layers also
+  removes chained masks. The rule is restricted to the packed-byte permute
+  strategy, packed-i8 index kind, and tables with at least three registers,
+  where the emitter masks subsume the bypassed low-nibble mask. Masks that
+  do not guarantee the low nibble (for example `mask=7`, which must force
+  the table-half selection bit to zero) are retained. The dead pre-mask
+  then disappears through normal DCE.
+
+### Targeted verification
+
+- `//loom/py/loom/target/arch/amdgpu:descriptor_integration_test` and
+  `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS;
+  added `test_cdna_sdwa_f16_output_descriptors_pack_low_and_preserve_high`
+  covering CDNA1/2/3/4 and gfx9_4_generic descriptor metadata, the tied
+  high-word result and preserved low-word operand, and absence on RDNA3+
+  sets.
+- Added `loom/src/loom/target/arch/amdgpu/test/source_low/table_lookup_low_nibble_mask.loom-test`
+  covering the `mask=15` bypass (including the shifted high-nibble lookup)
+  and a `mask=7` negative case that retains the pre-mask. Updated five
+  source-low goldens (`packed_lookup_widths`, `packed_lookup_widths_cdna`,
+  `table`, `table_targets`, `vector_fp4_decode`).
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (471 passed,
+  3 skipped). Broad
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/... //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1149 passed, 4 skipped).
+- Hardware bitwise differential (`/tmp/r12_f16_check.loom`, gfx908):
+  16 varied f32 values including negative zero, overflow/inf, subnormals,
+  and large magnitudes converted to `f16x2`; compiled assembly shows 8 low
+  and 8 high SDWA conversions with no `v_pack_b32_f16`, and all 16 outputs
+  match the static oracle bitwise.
+- Hardware bitwise differential (`/tmp/r12_table_check.loom`, gfx908):
+  a 16-byte table and 16-byte payload with high bits set exercise both
+  low-nibble and shifted high-nibble masked table lookups; all 32 output
+  bytes match the independent static oracle bitwise. Source-low emission
+  confirms the lower-input mask is bypassed and the only remaining
+  `v_and_b32_lit ..., 252645135` masks come from logical-right-shift lane
+  lowering of the upper lookup.
+- Served package compile smoke: `ep4multi10` four-rank package boots
+  `models=4 kernels=712 compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence (`/tmp/group_linked3.loom`,
+`@timing_grp_active64`, gfx908, compile report details):
+- Round 11 baseline (`/tmp/grp_r11c_new`): 2580 instructions, 1929 vector
+  ALU, 37 local-memory descriptors, 112 VGPR (14 alignment overhead units)
+  / 20% occupancy, spills 0; `v_and_b32` 206, `v_cvt_f16_f32` 64,
+  `v_pack_b32_f16` 16.
+- Table-mask bypass alone (`/tmp/grp_r12_new`): 2531 instructions (-49),
+  1872 vector ALU (-57), 112 VGPR, `v_and_b32` 150 (-56), conversions
+  unchanged.
+- With both changes (`/tmp/grp_r12_final`): 2507 instructions (-73 vs
+  Round 11, -24 vs table-only), 1856 vector ALU (-73 / -16), 97 VGPR
+  (112 -> 97, overhead units 14 -> 0, scheduled peak live 97), 20%
+  occupancy unchanged, spills 0; `v_and_b32` 150, plain `v_cvt_f16_f32` 32
+  (down from 64; the remaining 32 are single-lane conversions),
+  `v_pack_b32_f16` 0, `v_cvt_f16_f32_sdwa` 16,
+  `v_cvt_f16_f32_output_high_sdwa` 16. The 16 paired conversions replace
+  32 plain conversions plus 16 packs with 32 SDWA writes, and the tied
+  output form removes the pack temporaries.
+
+Isolated fixture A/B (`@timing_grp_active64`, dispatch_complete, batch 1,
+warmup 1, one measured iteration, clean-HEAD Round 11 binary
+`/tmp/lb_r11c_new` vs Round 12 binary `/tmp/lb_r12_new`, interleaved three
+times):
+- old p50 ns `[106710, 105760, 112010]` median 106710; new p50 ns
+  `[104790, 105830, 104019]` median 104790 (-1.80%).
+- old mean ns `[107305.5, 106632.7, 113329.5]` median 107305.5; new mean ns
+  `[105376.2, 107781.8, 108885.1]` median 107781.8 (+0.44%).
+- Single-dispatch fixture variance on the 105 W-capped host is larger than
+  the small instruction reduction, so the structural instruction/VGPR
+  reduction is the direct evidence; the timing sample is recorded as noisy
+  and not a speedup claim.
+
+##### Generated server diagnostic (Round 12 vs Round 11)
+
+Source committed at `142763d329` before the probe. Four-rank `ep4multi10`
+booted at 04:28:10-04:28:18 UTC; probe ran 04:29:43-04:31:55 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and
+all eight content hashes are identical to `r11probe` (04:02-04:04 UTC). This
+is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe W1-W5
+throughput, and includes clock/thermal drift (Sclk samples ranged across
+300-1289 MHz during the runs).
+- W5 cold prompt median `5854.27 -> 5809.07 ms` (`-0.77%`; per-prompt
+  `5820.21/5854.27/5912.59 -> 5776.91/5809.07/5866.89 ms`), decode median
+  `47.091 -> 46.831 ms/step` (`-0.55%`; `46.705/47.091/47.508 ->
+  46.466/46.831/47.222`).
+- 17.5k warm-prefix prompt median `36358.55 -> 36075.06 ms` (`-0.78%`),
+  warmed decode median `50.294 -> 49.932 ms/step` (`-0.72%`).
+- Warmed prompt median `401.59 -> 400.14 ms` (`-0.36%`), warmed decode
+  median `50.634 -> 50.351 ms/step` (`-0.56%`).
