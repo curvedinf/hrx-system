@@ -3110,3 +3110,73 @@ Served verification:
   377.85/378.43/385.36 ms warmed prompt, and 35.019/38.122/37.685 ms cold /
   warm-prefix / warmed decode per step; the dominated kernel-time reduction is
   visible in the profile while host probe timing was clock-confounded.
+
+## Round 32 — Size staged workgroup rows from static block counts
+
+Date: 2026-12-26
+
+### Exact staging footprint for statically known row widths
+
+- `loom/src/loom/transforms/view/workgroup_load_staging.c`: added a bounded
+  recursive evaluator for non-negative index expressions (`index.constant`,
+  casts, assumptions, add/sub/mul/scale/madd, div/rem, bitwise ops, and
+  shifts). Static call-site specialization materializes widths as constants,
+  so a row's block count can be proven at pass time even when the view still
+  carries a dynamic middle dimension.
+- When the block count is statically known and fits the 128-block staging cap,
+  the pass now allocates exactly `blocks * 36 * 4` bytes and emits a
+  `[blocks x 36]` staged view instead of always reserving 18 KiB. It drops the
+  runtime `fits` compare/select and, when no row guard is required, emits an
+  unconditional copy guard predicate. When the static block count exceeds the
+  cap, staging is skipped entirely: no workgroup allocation, copy loop,
+  barrier, or per-load fallback branch is emitted for that row.
+- `loom/src/loom/transforms/view/test/workgroup_load_staging.loom-test`:
+  updated the static-blocks golden (`18432 -> 13824`, `[128x36] -> [96x36]`),
+  added a folded-constant-width case (`3072 >> 5 = 96` blocks) and a static
+  wide-row negative (`5120` width keeps global loads with no workgroup
+  storage).
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/...` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test
+  //loom/py/loom/target/arch/amdgpu/...` PASS (1368 passed, 4 skipped).
+- Standalone `/tmp/gemv_bench_static.loom` (`@gemv_q8_0_bench`, gfx908, width
+  constant 3072): compile report VGPR `79 -> 60`, LDS `18432 -> 13824`,
+  residency tier `3 -> 4` (occupancy `30% -> 40%`, tightening accepted with
+  zero spills), instructions `282`; device-profiled final-batch mean
+  `27.64 us -> 24.05 us` (`-13.0%`, 64-dispatch profile; p50 `27.52 -> 23.84
+  us`) versus the equivalent dynamic-width fixture.
+
+Served verification:
+- Rebuilt `loom-serve` from committed source at `84d1a3a54a`; four-rank
+  `ep4multi10` booted at 15:22:16-15:22:34 UTC (`models=4 kernels=1416
+  compile_errors=0 compile_warnings=0`).
+- Known-answer requests matched on all four ranks (`d085963076de7bb2` / `42`),
+  and all greedy probe timings were captured after source commit.
+- Profile capture (`/tmp/prof_r32a`, `prof_r32a.dispatch.jsonl`) confirmed the
+  production specializations now allocate exact staging buffers:
+  - `llm.portable.gemv_q8_0` main 3072-wide variant (`eid 1593`, 260 calls):
+    VGPR `83 -> 60`, LDS `18432 -> 13824`, occupancy `30% -> 40%`,
+    instructions `266 -> 265`; profile decode aggregate `8.75 -> 8.69 ms`
+    (`-0.7%`, memory/cache bound in the serving mix).
+  - Wide-row `gemv_q8_0` variants with `blocks > 128` dropped staging
+    completely: VGPR `83 -> 44/60`, LDS `18432 -> 0`, no barrier.
+  - `llm.portable.head_logits_rows`: both variants VGPR `83 -> 60`, LDS
+    `18432 -> 13824`, occupancy `30% -> 40%`; short-prompt dispatch
+    `5.70 -> 4.53 ms` (`-20.5%`), decode `1.51 -> 1.35 ms` (`-10.6%`).
+  - Total short-prompt profile `163.95 -> 159.43 ms` (`-2.8%`; allreduce rank
+    skew also dropped in this capture); decode total `30.56 -> 29.38 ms`.
+- Greedy diagnostic probe (`/tmp/opt_probe_r32a/results.json`) ran
+  15:23:45-15:25:30 UTC; known-answer correctness passed and all cold/warmed
+  content hashes matched Round 30g. Clock samples averaged ~980 MHz (median
+  1029 MHz) versus ~942 MHz in Round 31b and ~973 MHz in Round 30g.
+  - W5 cold decode medians `33.348/33.517/33.751 -> 32.970/33.173/33.444
+    ms/step` (`-1.0%` median); warm-prefix decode `36.341 -> 36.092 ms/step`;
+    warmed decode `36.171/36.349/36.447 -> 35.828/35.994/36.113 ms/step`
+    (`-0.98%`).
+  - Prompt medians also improved: cold `5297.54 -> 5247.10 ms`,
+    warm-prefix `33125.23 -> 32986.53 ms`, warmed `365.55 -> 358.07 ms`
+    (medians of three trials); headings remain greedy diagnostics, not
+    W1-W5 recipe claims.
