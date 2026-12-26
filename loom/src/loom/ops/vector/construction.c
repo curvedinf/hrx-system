@@ -1136,6 +1136,7 @@ static bool loom_vector_scalar_lane_chain_kind_supported(
     case LOOM_OP_SCALAR_TRUNCI:
     case LOOM_OP_SCALAR_SITOFP:
     case LOOM_OP_SCALAR_UITOFP:
+    case LOOM_OP_SCALAR_BITCAST:
       return true;
     default:
       return false;
@@ -1278,68 +1279,12 @@ static bool loom_vector_value_get_lane_extract_with_facts(
   return true;
 }
 
-iree_status_t loom_vector_from_elements_fold_contiguous_slice(
-    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
-  *out_changed = false;
-  const loom_value_slice_t elements = loom_vector_from_elements_elements(op);
-  const loom_type_t result_type = loom_module_value_type(
-      rewriter->module, loom_vector_from_elements_result(op));
-  int64_t lane_count = 0;
-  if (!loom_vector_type_is_static_1d_vector(result_type, &lane_count) ||
-      lane_count == 0 || lane_count != (int64_t)elements.count) {
-    return iree_ok_status();
-  }
-  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-  loom_type_t source_type = loom_type_none();
-  int64_t first_lane = 0;
-  if (!loom_vector_value_get_lane_extract_with_facts(
-          rewriter, elements.values[0], &source, &source_type, &first_lane)) {
-    return iree_ok_status();
-  }
-  int64_t source_lane_count = 0;
-  if (!loom_vector_type_is_static_1d_vector(source_type,
-                                            &source_lane_count) ||
-      loom_type_element_type(source_type) !=
-          loom_type_element_type(result_type) ||
-      first_lane > source_lane_count - lane_count) {
-    return iree_ok_status();
-  }
-  for (iree_host_size_t lane = 1; lane < elements.count; ++lane) {
-    loom_value_id_t lane_source = LOOM_VALUE_ID_INVALID;
-    loom_type_t lane_source_type = loom_type_none();
-    int64_t lane_index = 0;
-    if (!loom_vector_value_get_lane_extract_with_facts(
-            rewriter, elements.values[lane], &lane_source,
-            &lane_source_type, &lane_index) ||
-        lane_source != source ||
-        !loom_type_equal(lane_source_type, source_type) ||
-        lane_index != first_lane + (int64_t)lane) {
-      return iree_ok_status();
-    }
-  }
-  if (first_lane == 0 && loom_type_equal(source_type, result_type)) {
-    IREE_RETURN_IF_ERROR(
-        loom_rewriter_replace_all_uses_and_erase(rewriter, op, &source, 1));
-    *out_changed = true;
-    return iree_ok_status();
-  }
-  loom_builder_set_before(&rewriter->builder, op);
-  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  loom_op_t* slice_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-      &rewriter->builder, source, NULL, 0, &first_lane, 1, result_type,
-      op->location, &slice_op));
-  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
-      op, rewriter, slice_op, checkpoint));
-  *out_changed = true;
-  return iree_ok_status();
-}
-
-static bool loom_vector_match_scalar_lane_chain(
+static bool loom_vector_value_get_lane_chain_with_facts(
     const loom_rewriter_t* rewriter, loom_value_id_t lane_value,
-    iree_host_size_t lane_index, loom_vector_lane_chain_t* out_chain) {
+    loom_vector_lane_chain_t* out_chain, int64_t* out_lane) {
   *out_chain = (loom_vector_lane_chain_t){0};
   out_chain->source = LOOM_VALUE_ID_INVALID;
+  *out_lane = -1;
 
   loom_value_id_t value = lane_value;
   while (out_chain->step_count < LOOM_VECTOR_LANE_CHAIN_MAX_STEPS) {
@@ -1347,7 +1292,6 @@ static bool loom_vector_match_scalar_lane_chain(
     if (!loom_vector_value_def_op(rewriter, value, &source_op)) {
       break;
     }
-
     loom_vector_lane_chain_step_t step = {0};
     loom_value_id_t input = LOOM_VALUE_ID_INVALID;
     if (!loom_vector_describe_scalar_lane_chain_step(
@@ -1357,20 +1301,8 @@ static bool loom_vector_match_scalar_lane_chain(
     out_chain->steps[out_chain->step_count++] = step;
     value = input;
   }
-
-  loom_op_t* overflow_op = NULL;
-  if (out_chain->step_count == LOOM_VECTOR_LANE_CHAIN_MAX_STEPS &&
-      loom_vector_value_def_op(rewriter, value, &overflow_op)) {
-    loom_vector_lane_chain_step_t overflow_step = {0};
-    loom_value_id_t overflow_input = LOOM_VALUE_ID_INVALID;
-    if (loom_vector_describe_scalar_lane_chain_step(
-            rewriter->module, overflow_op, &overflow_step, &overflow_input)) {
-      return false;
-    }
-  }
-
-  return loom_vector_value_is_static_lane_extract(
-      rewriter, value, lane_index, &out_chain->source, &out_chain->source_type);
+  return loom_vector_value_get_lane_extract_with_facts(
+      rewriter, value, &out_chain->source, &out_chain->source_type, out_lane);
 }
 
 static bool loom_vector_lane_chain_matches(
@@ -1429,10 +1361,143 @@ static iree_status_t loom_vector_build_lane_chain_step(
     case LOOM_OP_SCALAR_UITOFP:
       return loom_vector_uitofp_build(builder, input, input_type, result_type,
                                       location, out_op);
+    case LOOM_OP_SCALAR_BITCAST:
+      return loom_vector_bitcast_build(builder, input, input_type, result_type,
+                                       location, out_op);
     default:
       break;
   }
   IREE_ASSERT_UNREACHABLE("unsupported vector lane-chain step kind");
+  return iree_ok_status();
+}
+
+static bool loom_vector_lane_chain_type_matches(
+    loom_type_t source_type, const loom_vector_lane_chain_t* chain,
+    loom_type_t result_type) {
+  if (!loom_type_is_vector(source_type) ||
+      !loom_type_is_vector(result_type)) {
+    return false;
+  }
+  loom_type_t validated_input_type =
+      loom_vector_same_shape_with_element_type(
+          result_type, loom_type_element_type(source_type));
+  for (iree_host_size_t step_ordinal = chain->step_count; step_ordinal > 0;
+       --step_ordinal) {
+    const iree_host_size_t step_index = step_ordinal - 1;
+    const loom_vector_lane_chain_step_t* step = &chain->steps[step_index];
+    if (loom_type_element_type(validated_input_type) !=
+        loom_type_element_type(step->input_type)) {
+      return false;
+    }
+    validated_input_type = loom_vector_same_shape_with_element_type(
+        result_type, loom_type_element_type(step->result_type));
+    if (step_index == 0) {
+      validated_input_type = result_type;
+    }
+    if (loom_type_element_type(validated_input_type) !=
+        loom_type_element_type(step->result_type)) {
+      return false;
+    }
+  }
+  return loom_type_element_type(validated_input_type) ==
+         loom_type_element_type(result_type);
+}
+
+static iree_status_t loom_vector_build_lane_chain(
+    loom_builder_t* builder, const loom_vector_lane_chain_t* chain,
+    loom_value_id_t source, loom_type_t source_type,
+    loom_type_t result_type, loom_location_id_t location,
+    loom_value_id_t* out_value) {
+  loom_value_id_t replacement = source;
+  loom_type_t input_type = source_type;
+  for (iree_host_size_t step_ordinal = chain->step_count; step_ordinal > 0;
+       --step_ordinal) {
+    const iree_host_size_t step_index = step_ordinal - 1;
+    const loom_vector_lane_chain_step_t* step = &chain->steps[step_index];
+    loom_type_t step_result_type = loom_vector_same_shape_with_element_type(
+        result_type, loom_type_element_type(step->result_type));
+    if (step_index == 0) {
+      step_result_type = result_type;
+    }
+    loom_op_t* replacement_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_build_lane_chain_step(
+        builder, step, replacement, input_type, step_result_type, location,
+        &replacement_op));
+    replacement = loom_op_const_results(replacement_op)[0];
+    input_type = step_result_type;
+  }
+  *out_value = replacement;
+  return iree_ok_status();
+}
+
+iree_status_t loom_vector_from_elements_fold_contiguous_slice(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  const loom_value_slice_t elements = loom_vector_from_elements_elements(op);
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_vector_from_elements_result(op));
+  int64_t lane_count = 0;
+  if (!loom_vector_type_is_static_1d_vector(result_type, &lane_count) ||
+      lane_count == 0 || lane_count != (int64_t)elements.count) {
+    return iree_ok_status();
+  }
+
+  loom_vector_lane_chain_t expected_chain = {0};
+  int64_t first_lane = 0;
+  if (!loom_vector_value_get_lane_chain_with_facts(
+          rewriter, elements.values[0], &expected_chain, &first_lane) ||
+      first_lane < 0) {
+    return iree_ok_status();
+  }
+  int64_t source_lane_count = 0;
+  const loom_type_t source_slice_type =
+      loom_vector_same_shape_with_element_type(
+          result_type, loom_type_element_type(expected_chain.source_type));
+  if (!loom_vector_type_is_static_1d_vector(expected_chain.source_type,
+                                            &source_lane_count) ||
+      first_lane > source_lane_count - lane_count ||
+      !loom_vector_lane_chain_type_matches(source_slice_type,
+                                           &expected_chain, result_type)) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t lane = 1; lane < elements.count; ++lane) {
+    loom_vector_lane_chain_t candidate_chain = {0};
+    int64_t lane_index = 0;
+    if (!loom_vector_value_get_lane_chain_with_facts(
+            rewriter, elements.values[lane], &candidate_chain,
+            &lane_index) ||
+        !loom_vector_lane_chain_matches(&expected_chain, &candidate_chain) ||
+        lane_index != first_lane + (int64_t)lane) {
+      return iree_ok_status();
+    }
+  }
+  if (first_lane == 0 && expected_chain.step_count == 0 &&
+      loom_type_equal(expected_chain.source_type, result_type)) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+        rewriter, op, &expected_chain.source, 1));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_value_id_t source = expected_chain.source;
+  if (!loom_type_equal(expected_chain.source_type, source_slice_type)) {
+    loom_op_t* slice_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+        &rewriter->builder, source, NULL, 0, &first_lane, 1,
+        source_slice_type, op->location, &slice_op));
+    source = loom_vector_slice_result(slice_op);
+  }
+  loom_value_id_t replacement = source;
+  IREE_RETURN_IF_ERROR(loom_vector_build_lane_chain(
+      &rewriter->builder, &expected_chain, source, source_slice_type,
+      result_type, op->location, &replacement));
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  *out_changed = true;
   return iree_ok_status();
 }
 
@@ -1455,75 +1520,41 @@ iree_status_t loom_vector_from_elements_combine_lanes(loom_op_t* op,
   }
 
   loom_vector_lane_chain_t expected_chain = {0};
-  if (!loom_vector_match_scalar_lane_chain(rewriter, elements.values[0], 0,
-                                           &expected_chain) ||
-      expected_chain.step_count == 0) {
+  int64_t first_lane = 0;
+  if (!loom_vector_value_get_lane_chain_with_facts(
+          rewriter, elements.values[0], &expected_chain, &first_lane) ||
+      first_lane != 0 || expected_chain.step_count == 0) {
     return iree_ok_status();
   }
   int64_t source_lane_count = 0;
   if (!loom_vector_type_is_static_1d_vector(expected_chain.source_type,
                                             &source_lane_count) ||
       source_lane_count != result_lane_count ||
-      !loom_type_shape_equals(expected_chain.source_type, result_type)) {
+      !loom_type_shape_equals(expected_chain.source_type, result_type) ||
+      !loom_vector_lane_chain_type_matches(expected_chain.source_type,
+                                           &expected_chain, result_type)) {
     return iree_ok_status();
   }
 
   for (iree_host_size_t lane_index = 1; lane_index < elements.count;
        ++lane_index) {
     loom_vector_lane_chain_t candidate_chain = {0};
-    if (!loom_vector_match_scalar_lane_chain(rewriter,
-                                             elements.values[lane_index],
-                                             lane_index, &candidate_chain) ||
+    int64_t candidate_lane = 0;
+    if (!loom_vector_value_get_lane_chain_with_facts(
+            rewriter, elements.values[lane_index], &candidate_chain,
+            &candidate_lane) ||
+        candidate_lane != (int64_t)lane_index ||
         !loom_vector_lane_chain_matches(&expected_chain, &candidate_chain)) {
-      return iree_ok_status();
-    }
-  }
-
-  loom_type_t validated_input_type = expected_chain.source_type;
-  for (iree_host_size_t step_ordinal = expected_chain.step_count;
-       step_ordinal > 0; --step_ordinal) {
-    const iree_host_size_t step_index = step_ordinal - 1;
-    const loom_vector_lane_chain_step_t* step =
-        &expected_chain.steps[step_index];
-    if (loom_type_element_type(validated_input_type) !=
-        loom_type_element_type(step->input_type)) {
-      return iree_ok_status();
-    }
-    validated_input_type = loom_vector_same_shape_with_element_type(
-        result_type, loom_type_element_type(step->result_type));
-    if (step_index == 0) {
-      validated_input_type = result_type;
-    }
-    if (loom_type_element_type(validated_input_type) !=
-        loom_type_element_type(step->result_type)) {
       return iree_ok_status();
     }
   }
 
   loom_builder_set_before(&rewriter->builder, op);
   loom_value_id_t value_checkpoint = loom_rewriter_value_checkpoint(rewriter);
-
   loom_value_id_t replacement = expected_chain.source;
-  loom_type_t input_type = expected_chain.source_type;
-  loom_op_t* replacement_op = NULL;
-  for (iree_host_size_t step_ordinal = expected_chain.step_count;
-       step_ordinal > 0; --step_ordinal) {
-    const iree_host_size_t step_index = step_ordinal - 1;
-    const loom_vector_lane_chain_step_t* step =
-        &expected_chain.steps[step_index];
-    loom_type_t step_result_type = loom_vector_same_shape_with_element_type(
-        result_type, loom_type_element_type(step->result_type));
-    if (step_index == 0) {
-      step_result_type = result_type;
-    }
-
-    IREE_RETURN_IF_ERROR(loom_vector_build_lane_chain_step(
-        &rewriter->builder, step, replacement, input_type, step_result_type,
-        op->location, &replacement_op));
-    replacement = loom_op_const_results(replacement_op)[0];
-    input_type = step_result_type;
-  }
-
+  IREE_RETURN_IF_ERROR(loom_vector_build_lane_chain(
+      &rewriter->builder, &expected_chain, expected_chain.source,
+      expected_chain.source_type, result_type, op->location, &replacement));
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, value_checkpoint));
   IREE_RETURN_IF_ERROR(

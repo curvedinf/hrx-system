@@ -112,3 +112,151 @@ func.def @mixed_sources_stay_elements(%left: vector<16xi16>, %right: vector<16xi
   %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
   func.return %result : vector<4xi16>
 }
+
+// ====
+
+// Contiguous bitcasts of lane extracts preserve packed lane order through a
+// slice followed by one vector bitcast.
+func.def @slice_bitcast_low_half(%values: vector<16xf16>) -> (vector<8xi16>) {
+  %e0 = vector.extract %values[0] : vector<16xf16> -> f16
+  %e1 = vector.extract %values[1] : vector<16xf16> -> f16
+  %e2 = vector.extract %values[2] : vector<16xf16> -> f16
+  %e3 = vector.extract %values[3] : vector<16xf16> -> f16
+  %e4 = vector.extract %values[4] : vector<16xf16> -> f16
+  %e5 = vector.extract %values[5] : vector<16xf16> -> f16
+  %e6 = vector.extract %values[6] : vector<16xf16> -> f16
+  %e7 = vector.extract %values[7] : vector<16xf16> -> f16
+  %b0 = scalar.bitcast %e0 : f16 to i16
+  %b1 = scalar.bitcast %e1 : f16 to i16
+  %b2 = scalar.bitcast %e2 : f16 to i16
+  %b3 = scalar.bitcast %e3 : f16 to i16
+  %b4 = scalar.bitcast %e4 : f16 to i16
+  %b5 = scalar.bitcast %e5 : f16 to i16
+  %b6 = scalar.bitcast %e6 : f16 to i16
+  %b7 = scalar.bitcast %e7 : f16 to i16
+  %result = vector.from_elements %b0, %b1, %b2, %b3, %b4, %b5, %b6, %b7 : vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ----
+func.def @slice_bitcast_low_half(%values: vector<16xf16>) -> (vector<8xi16>) {
+  %19 = vector.slice %values[0] : vector<16xf16> -> vector<8xf16>
+  %result = vector.bitcast %19 : vector<8xf16> to vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ====
+
+// A suffix slice with constant dynamic indices folds the same way.
+func.def @slice_bitcast_high_half_with_constant_indices(%values: vector<16xf16>) -> (vector<8xi16>) {
+  %i0 = index.constant 8 : index
+  %i1 = index.constant 9 : index
+  %i2 = index.constant 10 : index
+  %i3 = index.constant 11 : index
+  %i4 = index.constant 12 : index
+  %i5 = index.constant 13 : index
+  %i6 = index.constant 14 : index
+  %i7 = index.constant 15 : index
+  %e0 = vector.extract %values[%i0] : vector<16xf16> -> f16
+  %e1 = vector.extract %values[%i1] : vector<16xf16> -> f16
+  %e2 = vector.extract %values[%i2] : vector<16xf16> -> f16
+  %e3 = vector.extract %values[%i3] : vector<16xf16> -> f16
+  %e4 = vector.extract %values[%i4] : vector<16xf16> -> f16
+  %e5 = vector.extract %values[%i5] : vector<16xf16> -> f16
+  %e6 = vector.extract %values[%i6] : vector<16xf16> -> f16
+  %e7 = vector.extract %values[%i7] : vector<16xf16> -> f16
+  %b0 = scalar.bitcast %e0 : f16 to i16
+  %b1 = scalar.bitcast %e1 : f16 to i16
+  %b2 = scalar.bitcast %e2 : f16 to i16
+  %b3 = scalar.bitcast %e3 : f16 to i16
+  %b4 = scalar.bitcast %e4 : f16 to i16
+  %b5 = scalar.bitcast %e5 : f16 to i16
+  %b6 = scalar.bitcast %e6 : f16 to i16
+  %b7 = scalar.bitcast %e7 : f16 to i16
+  %result = vector.from_elements %b0, %b1, %b2, %b3, %b4, %b5, %b6, %b7 : vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ----
+func.def @slice_bitcast_high_half_with_constant_indices(%values: vector<16xf16>) -> (vector<8xi16>) {
+  %35 = vector.slice %values[8] : vector<16xf16> -> vector<8xf16>
+  %result = vector.bitcast %35 : vector<8xf16> to vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ====
+
+// Full-width scalar bitcast reconstruction collapses to one vector bitcast.
+func.def @full_bitcast_combine_lanes(%values: vector<4xf16>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<4xf16> -> f16
+  %e1 = vector.extract %values[1] : vector<4xf16> -> f16
+  %e2 = vector.extract %values[2] : vector<4xf16> -> f16
+  %e3 = vector.extract %values[3] : vector<4xf16> -> f16
+  %b0 = scalar.bitcast %e0 : f16 to i16
+  %b1 = scalar.bitcast %e1 : f16 to i16
+  %b2 = scalar.bitcast %e2 : f16 to i16
+  %b3 = scalar.bitcast %e3 : f16 to i16
+  %result = vector.from_elements %b0, %b1, %b2, %b3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @full_bitcast_combine_lanes(%values: vector<4xf16>) -> (vector<4xi16>) {
+  %result = vector.bitcast %values : vector<4xf16> to vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ====
+
+// A partial slice with a numeric lane chain builds the slice and vector op.
+func.def @slice_trunci_low_half(%values: vector<8xi32>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<8xi32> -> i32
+  %e1 = vector.extract %values[1] : vector<8xi32> -> i32
+  %e2 = vector.extract %values[2] : vector<8xi32> -> i32
+  %e3 = vector.extract %values[3] : vector<8xi32> -> i32
+  %t0 = scalar.trunci %e0 : i32 to i16
+  %t1 = scalar.trunci %e1 : i32 to i16
+  %t2 = scalar.trunci %e2 : i32 to i16
+  %t3 = scalar.trunci %e3 : i32 to i16
+  %result = vector.from_elements %t0, %t1, %t2, %t3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @slice_trunci_low_half(%values: vector<8xi32>) -> (vector<4xi16>) {
+  %11 = vector.slice %values[0] : vector<8xi32> -> vector<4xi32>
+  %result = vector.trunci %11 : vector<4xi32> to vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ====
+
+// Mismatched scalar lane chains are not folded as one vector operation.
+func.def @mixed_lane_chains_stay_elements(%values: vector<4xi32>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<4xi32> -> i32
+  %e1 = vector.extract %values[1] : vector<4xi32> -> i32
+  %e2 = vector.extract %values[2] : vector<4xi32> -> i32
+  %e3 = vector.extract %values[3] : vector<4xi32> -> i32
+  %t0 = scalar.trunci %e0 : i32 to i16
+  %t1 = scalar.trunci %e1 : i32 to i16
+  %b2 = scalar.bitcast %e2 : i32 to f32
+  %f2 = scalar.fptosi %b2 : f32 to i16
+  %t3 = scalar.trunci %e3 : i32 to i16
+  %result = vector.from_elements %t0, %t1, %f2, %t3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @mixed_lane_chains_stay_elements(%values: vector<4xi32>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<4xi32> -> i32
+  %e1 = vector.extract %values[1] : vector<4xi32> -> i32
+  %e2 = vector.extract %values[2] : vector<4xi32> -> i32
+  %e3 = vector.extract %values[3] : vector<4xi32> -> i32
+  %t0 = scalar.trunci %e0 : i32 to i16
+  %t1 = scalar.trunci %e1 : i32 to i16
+  %b2 = scalar.bitcast %e2 : i32 to f32
+  %f2 = scalar.fptosi %b2 : f32 to i16
+  %t3 = scalar.trunci %e3 : i32 to i16
+  %result = vector.from_elements %t0, %t1, %f2, %t3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
