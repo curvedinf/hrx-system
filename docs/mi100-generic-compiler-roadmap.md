@@ -2318,3 +2318,101 @@ W1-W5 throughput, and includes clock/thermal drift (recorded peak Sclk
   warm-prefix prompt `35318.76 -> 34215.58` (`-3.13%`), warm-prefix decode
   `49.876 -> 48.002` (`-3.76%`), warmed prompt `391.92 -> 370.31`
   (`-5.51%`), and warmed decode `50.392 -> 48.348` (`-4.06%`).
+
+## Round 21 — Collapse forwarded low CFG register tuples across traversals
+
+Date: 2026-12-26
+
+### Fixed-point low CFG tuple decomposition with a continuation guard
+
+- `loom/src/loom/codegen/low/transforms/cfg_tuple_decomposition.c`: the
+  existing single planning traversal could decompose a sliced inner tuple
+  block argument and leave the outer forwarded tuple that fed it intact, so
+  downstream register allocation still materialized contiguous tuple copies
+  at branch/loop edges. The pass now iterates `low-decompose-cfg-tuples`
+  planning until a traversal claims no slots.
+- `loom/src/loom/codegen/low/transforms/cfg_tuple_projection.{c,h}`: added a
+  continuation projection rule used on traversals after the first. The first
+  traversal keeps the original behavior for every register tuple with more
+  than one unit; repeated traversals only collapse forwarded tuples with at
+  least five register units. On the model's grouped MXFP4 down-projection
+  specialization, allowing repeated traversal of 4-unit tuples together with
+  16-unit tuples raised VGPR count `100 -> 140` (residency `2 -> 1` subgroups
+  per SIMD) and slowed that kernel by `~40%` in `/tmp/group_down_like.loom`;
+  the continuation guard keeps its VGPR count at `100` while preserving the
+  large-tuple forwarding wins in rows/gemv/head kernels. Statistics accumulate
+  across traversals.
+- `loom/src/loom/codegen/low/transforms/test/cfg_tuple_decomposition.loom-test`:
+  added an 8-register forwarded tuple chain case that verifies one pass
+  invocation reaches the fixed point. Existing x2/x4 grouping behavior is
+  preserved and `cfg_tuple_groups` stays unchanged.
+
+Targeted verification:
+- `//loom/src/loom/codegen/low/transforms/test:cfg_tuple_decomposition` and
+  `cfg_tuple_groups` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test` PASS (1356 passed, 4 skipped).
+- Hardware differential `/tmp/tuple_pack_check.loom` (`--scenario-correctness=true`
+  on gfx908): vector<16xf32> loop-carried chain through nested `scf.for` /
+  `scf.if` and forwarded blocks vs scalar reference, bitwise PASS over 128
+  varied f32 inputs including `-0.0`, `+0.0`, `1.5e-38`, and large negatives.
+
+Model-root instruction-count evidence (standalone compilation from
+`/tmp/model_ep4multi10.loom` with `/tmp/loom-compile-r20` vs committed
+`/tmp/loom-compile-r21final`, target gfx908, all successful roots):
+- `rows_f16`: 500 -> 485 (-15, -3.00%), `v_mov_b32` 100 -> 84
+- `rows_bf16`: 500 -> 485 (-15, -3.00%), `v_mov_b32` 100 -> 84
+- `rows_q4_k`: 732 -> 721 (-11, -1.50%), `v_mov_b32` 100 -> 93
+- `rows_q5_k`: 766 -> 735 (-31, -4.05%), `v_mov_b32` 127 -> 97
+- `rows_q5_0`: 808 -> 794 (-14, -1.73%), `v_mov_b32` 87 -> 76
+- `rows_q6_k`: 771 -> 757 (-14, -1.82%), `v_mov_b32` 102 -> 101
+- `rows_q8_0`: 548 -> 528 (-20, -3.65%), `v_mov_b32` 87 -> 72
+- `head_logits_rows`: 5384 -> 5270 (-114, -2.12%), `v_mov_b32` 864 -> 766
+- `gemv_q4_0`: 1758 -> 1678 (-80, -4.55%), `v_mov_b32` 230 -> 144
+- `gemv_q8_0`: 1410 -> 1318 (-92, -6.52%), `v_mov_b32` 238 -> 118
+- Unchanged: `packed_singleton_gemv` 1588, `embedding.ordinary_f32_kernel`
+  1811, `scaled_projection_q4k` 371, `allreduce_large` 899,
+  `mistral5.attend_selected` 1013; `mistral5.sparse_qk` 682 -> 683 (+1).
+- Total across this 16-root set: 19541 -> 19136 (-405, -2.07%).
+- Isolated grouped down specialization (`/tmp/group_down_like.loom`,
+  G=13184 M=512 K=4096 N=768 X=128 T=10): Round 20 VGPR 100 / peak 100,
+  p50 3.112 ms, mean 3.078 ms; unrestricted fixed point VGPR 140 / peak 140,
+  p50 4.342 ms, mean 4.303 ms; final continuation-guarded pass VGPR 100 /
+  peak 100, p50 3.126 ms, mean 3.091 ms.
+- Full-model 3k profile capture (`/tmp/prof_r20_3k` vs
+  `/tmp/prof_r21final_3k`, one cold 3.24k-token request each): prompt
+  `6019.7 -> 5761.1 ms` (`-4.30%`), predicted `144.2 -> 137.9 ms` (`-4.37%`);
+  per-function dispatch time deltas include `grouped_mxfp4_mma_wave64`
+  `3.459 -> 3.419 s` (-1.2%; no regression after the guard),
+  `mistral5.sparse_qk` `2.569 -> 2.373 s` (-7.6%), `gemv_q8_0`
+  `0.328 -> 0.267 s` (-18.6%), `gdp.recurrent_register`
+  `3.765 -> 3.611 s` (-4.1%), `mma.macro64` `5.641 -> 5.516 s` (-2.2%),
+  `attend_selected` `1.082 -> 1.060 s` (-2.0%). These are single-request
+  profile captures with clock/thermal variance, not controlled benchmarks.
+
+##### Generated server diagnostic (Round 21 vs Round 20)
+
+Source committed at `fa16b087a0` before the probe. Four-rank `ep4multi10`
+booted at 07:49:23-07:49:31 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 07:51:05-07:53:10 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all content
+hashes are identical to `r20probe`. This is a single-arm greedy C1
+diagnostic on the shared 105 W-capped host, not recipe W1-W5 throughput, and
+includes clock/thermal drift (recorded peak Sclk 1319 MHz in `r21final` vs
+1404 MHz in `r20probe`; active-sample mean clock ~1018 vs ~1024 MHz).
+- W5 cold prompt median `5476.02 -> 5447.93 ms` (`-0.51%`; per-prompt
+  `5436.50/5476.02/5521.97 -> 5407.10/5447.93/5500.26`), decode median
+  `44.964 -> 44.267 ms/step` (`-1.55%`; `44.672/44.964/45.288 ->
+  43.972/44.267/44.626`).
+- 17.5k warm-prefix prompt median `34215.58 -> 34009.97 ms` (`-0.60%`),
+  warmed decode median `48.002 -> 47.196 ms/step` (`-1.68%`).
+- Warmed prompt median `370.31 -> 368.34 ms` (`-0.53%`; per-trial
+  `370.31/368.69/378.02 -> 368.09/368.34/374.91`), warmed decode median
+  `48.348 -> 47.620 ms/step` (`-1.51%`; `48.087/48.348/48.461 ->
+  47.373/47.620/47.731`).
+- Earlier adjacent r20/r21 single-arm controls on the same host showed
+  several-percent run-to-run drift (`r20c` cold prompt 5857.67 ms vs
+  `r20probe` 5476.02 ms), confirming that only the consistent structural
+  code changes, bitwise correctness, occupancy restoration, and same-period
+  comparisons should be treated as signal.
