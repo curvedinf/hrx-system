@@ -112,6 +112,7 @@ loom_cc_library(
         ":scf_memory",
         ":scf_pipeline_plan",
         ":scf_unroll",
+        ":scf_unroll_tile",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/error:parameter",

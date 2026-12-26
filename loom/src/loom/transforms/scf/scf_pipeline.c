@@ -30,9 +30,16 @@
 #include "loom/target/pass_environment.h"
 #include "loom/transforms/scf/scf_pipeline_plan.h"
 #include "loom/transforms/scf/scf_unroll.h"
+#include "loom/transforms/scf/scf_unroll_tile.h"
 #include "loom/util/fact_extensions.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/walk.h"
+
+// Automatic read-ahead of a wide-vector body duplicates producer values
+// across iterations. Keep the static body vector footprint below one quarter
+// of the 256-unit VGPR budget so read-ahead does not trade loop latency for a
+// lower occupancy wave limit.
+#define LOOM_SCF_PIPELINE_AUTO_VECTOR_PRESSURE_LIMIT 64u
 
 #define LOOM_SCF_PIPELINE_STATISTICS(V, statistics_type)             \
   V(statistics_type, loops_pipelined, "loops-pipelined",             \
@@ -479,6 +486,8 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
                                                     false);
   }
   const uint32_t auto_depth = loom_scf_pipeline_auto_depth(pass);
+  iree_arena_allocator_t pressure_arena;
+  iree_arena_initialize(pass->arena->block_pool, &pressure_arena);
   for (iree_host_size_t i = loops->first; i != UINT32_MAX;
        i = loops->values[i].next) {
     loom_scf_pipeline_loop_t* loop = &loops->values[i];
@@ -505,6 +514,23 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
       loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
       continue;
     }
+    loom_scf_unroll_body_vector_pressure_t pressure = {0};
+    uint32_t pressure_op_count = 0;
+    bool pressure_eligible =
+        loop->source->result_count != 0 &&
+        loom_scf_unroll_recurrence_body_eligible(
+            module, loop->source, &pressure_arena, &pressure_op_count,
+            &pressure);
+    if (!pressure_eligible) {
+      pressure_eligible = loom_scf_unroll_linear_body_eligible(
+          module, loop->source, &pressure_arena, &pressure_op_count,
+          &pressure);
+    }
+    if (pressure_eligible &&
+        pressure.peak_units >= LOOM_SCF_PIPELINE_AUTO_VECTOR_PRESSURE_LIMIT) {
+      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
+      continue;
+    }
     if (auto_depth > 1) {
       loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
     }
@@ -513,6 +539,7 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
           LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;
     }
   }
+  iree_arena_deinitialize(&pressure_arena);
   // Preparation candidates inside any selected pipeline scope (explicit or
   // inferred) resolve after the inferred parent flags are final.
   for (iree_host_size_t i = 0; i < loops->count; ++i) {

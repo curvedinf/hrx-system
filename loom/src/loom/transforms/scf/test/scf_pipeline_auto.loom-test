@@ -240,3 +240,159 @@ func.def @auto_skips_nested_loop_when_inner_loop_is_selected(%input: buffer, %in
 
 // ----
 {"invocations":[{"pass":"pipeline-scf-for","kind":"func","anchor":"func","pipeline":"__command_line","symbol":"auto_skips_nested_loop_when_inner_loop_is_selected","instruction_index":1,"duration_ns":0,"changed":true,"status":{"code":0,"name":"OK"},"statistics":{"loops-pipelined":1,"policies-cleared":0},"details":[{"category":"scf-pipeline","loop":0,"outcome":"pipelined","schedule":"read_ahead","depth":2,"queue_records":1,"values_per_record":1,"read_count":1},{"category":"scf-pipeline-stage","loop":0,"position":0,"op":"view.load","stage":"producer","iteration_lookahead":1},{"category":"scf-pipeline-stage","loop":0,"position":1,"op":"scalar.addf","stage":"consumer","iteration_lookahead":0},{"category":"value-facts","acquisition_count":1,"cache_hit_count":0,"recomputation_count":1,"preparation_count":0,"invalidation_count":2,"scope_clear_count":1,"computed_value_count":17,"cleared_value_count":17}]}]}
+
+// ====
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_pipelines_low_vector_pressure(%input: buffer, %begin: index, %end: index, %initial: vector<4xf32>) -> (vector<4xf32>) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %38 = index.constant 9223372036854775806 : index
+  %39 = index.cmp sle, %begin, %38 : index
+  %40 = index.min %begin, %38 : index
+  %41 = index.constant 1 : index
+  %42 = index.add %40, %41 : index
+  %43 = index.cmp slt, %42, %end : index
+  %44 = scalar.andi %39, %43 : i1
+  %result = scf.if %44 -> (vector<4xf32>) {
+    %46 = index.assume %begin [lt(%begin, %end)] : index
+    %x = view.load %source[%46] : view<64xf32> -> f32
+    %51, %52 = scf.for %48 = [%42 to %end step %step](%49 = %initial : vector<4xf32>, %50 = %x : f32) -> (vector<4xf32>, f32) {
+      %x = view.load %source[%48] : view<64xf32> -> f32
+      %s = vector.splat %50 : vector<4xf32>
+      %next = vector.addf %49, %s : vector<4xf32>
+      scf.yield %next, %x : vector<4xf32>, f32
+    }
+    %s = vector.splat %52 : vector<4xf32>
+    %next = vector.addf %51, %s : vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  } else {
+    %60 = scf.for %58 = [%begin to %end step %step](%59 = %initial : vector<4xf32>) -> (vector<4xf32>) {
+      %x = view.load %source[%58] : view<64xf32> -> f32
+      %s = vector.splat %x : vector<4xf32>
+      %next = vector.addf %59, %s : vector<4xf32>
+      scf.yield %next : vector<4xf32>
+    }
+    scf.yield %60 : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
+// ----
+func.def @auto_pipelines_low_vector_pressure(%input: buffer, %begin: index, %end: index, %initial: vector<4xf32>) -> (vector<4xf32>) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %38 = index.constant 9223372036854775806 : index
+  %39 = index.cmp sle, %begin, %38 : index
+  %40 = index.min %begin, %38 : index
+  %41 = index.constant 1 : index
+  %42 = index.add %40, %41 : index
+  %43 = index.cmp slt, %42, %end : index
+  %44 = scalar.andi %39, %43 : i1
+  %result = scf.if %44 -> (vector<4xf32>) {
+    %46 = index.assume %begin [lt(%begin, %end)] : index
+    %x$18 = view.load %source[%46] : view<64xf32> -> f32
+    %35 = index.constant 9223372036854775806 : index
+    %36 = index.cmp sle, %42, %35 : index
+    %37 = index.min %42, %35 : index
+    %$38 = index.constant 1 : index
+    %$39 = index.add %37, %$38 : index
+    %$40 = index.cmp slt, %$39, %end : index
+    %$41 = scalar.andi %36, %$40 : i1
+    %51, %52 = scf.if %$41 -> (vector<4xf32>, f32) {
+      %$44 = index.assume %42 [lt(%42, %end)] : index
+      %x = view.load %source[%$44] : view<64xf32> -> f32
+      %50, %$51, %$52 = scf.for %$46 = [%$39 to %end step %step](%47 = %initial : vector<4xf32>, %48 = %x$18 : f32, %49 = %x : f32) -> (vector<4xf32>, f32, f32) {
+        %x = view.load %source[%$46] : view<64xf32> -> f32
+        %s = vector.splat %48 : vector<4xf32>
+        %next = vector.addf %47, %s : vector<4xf32>
+        scf.yield %next, %49, %x : vector<4xf32>, f32, f32
+      }
+      %s = vector.splat %$51 : vector<4xf32>
+      %next = vector.addf %50, %s : vector<4xf32>
+      scf.yield %next, %$52 : vector<4xf32>, f32
+    } else {
+      %61, %62 = scf.for %58 = [%42 to %end step %step](%59 = %initial : vector<4xf32>, %$60 = %x$18 : f32) -> (vector<4xf32>, f32) {
+        %x = view.load %source[%58] : view<64xf32> -> f32
+        %s = vector.splat %$60 : vector<4xf32>
+        %next = vector.addf %59, %s : vector<4xf32>
+        scf.yield %next, %x : vector<4xf32>, f32
+      }
+      scf.yield %61, %62 : vector<4xf32>, f32
+    }
+    %s = vector.splat %52 : vector<4xf32>
+    %next = vector.addf %51, %s : vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  } else {
+    %66 = index.constant 9223372036854775806 : index
+    %67 = index.cmp sle, %begin, %66 : index
+    %68 = index.min %begin, %66 : index
+    %69 = index.constant 1 : index
+    %70 = index.add %68, %69 : index
+    %71 = index.cmp slt, %70, %end : index
+    %72 = scalar.andi %67, %71 : i1
+    %60 = scf.if %72 -> (vector<4xf32>) {
+      %74 = index.assume %begin [lt(%begin, %end)] : index
+      %x = view.load %source[%74] : view<64xf32> -> f32
+      %79, %80 = scf.for %76 = [%70 to %end step %step](%77 = %initial : vector<4xf32>, %78 = %x : f32) -> (vector<4xf32>, f32) {
+        %x = view.load %source[%76] : view<64xf32> -> f32
+        %s = vector.splat %78 : vector<4xf32>
+        %next = vector.addf %77, %s : vector<4xf32>
+        scf.yield %next, %x : vector<4xf32>, f32
+      }
+      %s = vector.splat %80 : vector<4xf32>
+      %next = vector.addf %79, %s : vector<4xf32>
+      scf.yield %next : vector<4xf32>
+    } else {
+      %88 = scf.for %86 = [%begin to %end step %step](%87 = %initial : vector<4xf32>) -> (vector<4xf32>) {
+        %x = view.load %source[%86] : view<64xf32> -> f32
+        %s = vector.splat %x : vector<4xf32>
+        %next = vector.addf %87, %s : vector<4xf32>
+        scf.yield %next : vector<4xf32>
+      }
+      scf.yield %88 : vector<4xf32>
+    }
+    scf.yield %60 : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
+// ====
+// RUN: pass pipeline-scf-for{auto-depth=2}
+
+func.def @auto_skips_high_vector_pressure(%input: buffer, %begin: index, %end: index, %a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %r0, %r1, %r2 = scf.for %i = [%begin to %end step %step](%aidx = %a : vector<16xf32>, %bidx = %b : vector<16xf32>, %cidx = %c : vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+    %x = view.load %source[%i] : view<64xf32> -> f32
+    %s = vector.splat %x : vector<16xf32>
+    %na = vector.addf %aidx, %s : vector<16xf32>
+    %nb = vector.addf %bidx, %s : vector<16xf32>
+    %nc = vector.addf %cidx, %s : vector<16xf32>
+    scf.yield %na, %nb, %nc : vector<16xf32>, vector<16xf32>, vector<16xf32>
+  }
+  func.return %r0 : vector<16xf32>
+}
+
+// ----
+func.def @auto_skips_high_vector_pressure(%input: buffer, %begin: index, %end: index, %a: vector<16xf32>, %b: vector<16xf32>, %c: vector<16xf32>) -> (vector<16xf32>) {
+  %origin = index.constant 0 : offset
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<64xf32>
+  %r0, %r1, %r2 = scf.for %i = [%begin to %end step %step](%aidx = %a : vector<16xf32>, %bidx = %b : vector<16xf32>, %cidx = %c : vector<16xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+    %x = view.load %source[%i] : view<64xf32> -> f32
+    %s = vector.splat %x : vector<16xf32>
+    %na = vector.addf %aidx, %s : vector<16xf32>
+    %nb = vector.addf %bidx, %s : vector<16xf32>
+    %nc = vector.addf %cidx, %s : vector<16xf32>
+    scf.yield %na, %nb, %nc : vector<16xf32>, vector<16xf32>, vector<16xf32>
+  }
+  func.return %r0 : vector<16xf32>
+}
