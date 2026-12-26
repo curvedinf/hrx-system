@@ -481,6 +481,8 @@ loom_target_pipeline_build_source_safe_normalization_after_legalize(
         builder, IREE_SV("vector-memory-to-scalar")));
   }
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("relax-spin-acquire")));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("linearize-view-accesses")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup(builder));
 

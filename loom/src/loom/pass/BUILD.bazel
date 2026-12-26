@@ -379,6 +379,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/vector:to_scalar",
         "//loom/src/loom/transforms/view:boundary_transport",
         "//loom/src/loom/transforms/view:linearize_view_accesses",
+        "//loom/src/loom/transforms/view:relax_spin_acquire",
         "//loom/src/loom/transforms/view:transport",
         "//loom/src/loom/transforms/view:workgroup_rhs_layout",
     ],

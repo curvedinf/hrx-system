@@ -64,6 +64,7 @@
 #include "loom/transforms/vector/to_scalar.h"
 #include "loom/transforms/view/boundary_transport.h"
 #include "loom/transforms/view/linearize_view_accesses.h"
+#include "loom/transforms/view/relax_spin_acquire.h"
 #include "loom/transforms/view/transport.h"
 #include "loom/transforms/view/workgroup_rhs_layout.h"
 
@@ -695,6 +696,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .create = loom_refine_boundaries_create,
         .option_schema = kRefineBoundariesOptionSchema,
         .option_schema_count = IREE_ARRAYSIZE(kRefineBoundariesOptionSchema),
+    },
+    {
+        .key = IREE_SVL("relax-spin-acquire"),
+        .info = loom_relax_spin_acquire_pass_info,
+        .function_run = loom_relax_spin_acquire_run,
     },
     {
         .key = IREE_SVL("sanitizer-insert-assertions"),

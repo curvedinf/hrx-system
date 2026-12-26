@@ -1014,3 +1014,61 @@ pre-change Round 4 binary vs new binary):
 - p50 timing 2307.0 -> 2303.5 us (within single-arm run variance; the
   structural win is removing half the static barriers around the dependent
   top-k reduction loop).
+
+## Round 6 — Relax acquire-poll spin loops to a single post-loop acquire fence
+
+Date: 2026-12-26
+
+### Spin-wait acquire-load relaxation
+
+- `loom/src/loom/transforms/view/relax_spin_acquire.{h,c}` + pass
+  `relax-spin-acquire`: on AMDGPU target functions, recognizes canonical
+  `scf.while` polling loops whose after-region contains exactly one
+  device/system-scope `view.atomic.load` with `ordering = acquire` and only
+  pure value ops otherwise, with the loaded result carried back as the sole
+  loop argument and consumed by the condition region through pure operations.
+  The pass changes the in-loop load to `ordering = relaxed` and inserts one
+  `buffer.fence` with the same scope and `ordering = acquire` immediately
+  after the loop. The final relaxed observation of the publication word
+  synchronizes through that fence before any post-loop memory access; no
+  memory access inside the loop can observe the acquired writes, so
+  per-iteration acquire cache maintenance is redundant. Sequential-consistency
+  loads, narrow scopes, multi-argument recurrences, and loops with any
+  additional memory operation or effect remain unchanged; malformed or
+  non-AMDGPU functions are left untouched.
+- This follows the MI100 spin-wait guidance in `../int8-aiter/csrc/kernels/`
+  (`topk_per_row_kernels.cu` uses explicit backoff in its poll loop) and
+  `../int8-vllm/docs/mi100_decode_opt/`: polling loops that hammer coherent
+  memory/cache maintenance while waiting for peer ranks hurt the whole
+  device. Removing per-iteration acquire cache invalidation is a safe
+  memory-model-preserving first step; an instruction-level pause/backoff
+  remains a separate follow-up.
+- `loom/src/loom/target/pipeline.c`: runs `relax-spin-acquire` during
+  source-safe normalization before view linearization while `scf.while`
+  control flow is still structured.
+- `loom/src/loom/pass/builtin_registry.c` and
+  `loom/src/loom/pass/BUILD.bazel`: register the pass in sorted descriptor
+  order and link its library.
+- Tests: new
+  `loom/src/loom/transforms/view/test/relax_spin_acquire.loom-test` covers
+  the canonical system-scope acquire poll (becomes relaxed inside the loop
+  with one post-loop acquire fence) and negative cases for `seq_cst`,
+  workgroup-scope acquire, and a body with an additional memory load.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:all` PASS (11 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (all
+  non-skipped cases)
+- `//loom/src/loom/target:pipeline_test` PASS
+- Served package compile smoke: `ep4multi10` boots `kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence (gfx908, `/tmp/route_u4/allreduce_large_e4.loom`,
+root `@llm.collective.allreduce_large`):
+- Before: 664 instructions; the system-scope acquire polling loop executes
+  `global_load_dword ... glc; s_waitcnt vmcnt(0); buffer_wbinvl1_vol; s_branch`
+  on every iteration.
+- After: 666 instructions (one added post-loop fence); the polling loop has no
+  `buffer_wbinvl1_vol` and exits through a single `buffer.fence` acquire, while
+  the initial non-loop acquire load and the release ordering site retain their
+  cache maintenance.

@@ -1,0 +1,171 @@
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @relax_acquire_spin_loop() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @relax_acquire_spin_loop() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = relaxed, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  buffer.fence scope(system) ordering(acquire)
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+// Sequential consistency and non-device/system scopes keep the acquire load.
+kernel.def target(@target) @keep_seq_cst_and_narrow_acquire() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %seq = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = seq_cst, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %narrow = scf.while(%current = %seq : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = workgroup} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  view.store %narrow, %words[%slot] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keep_seq_cst_and_narrow_acquire() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %seq = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = seq_cst, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %narrow = scf.while(%current = %seq : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = workgroup} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  view.store %narrow, %words[%slot] : i32, view<4xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+// Extra memory traffic in the body keeps the per-iteration acquire.
+kernel.def target(@target) @keep_body_with_memory_access() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    %extra = view.load %words[0] : view<4xi32> -> i32
+    %combined = scalar.addi %observed, %extra : i32
+    scf.yield %combined : i32
+  }
+  view.store %ready, %words[0] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keep_body_with_memory_access() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    %extra = view.load %words[0] : view<4xi32> -> i32
+    %combined = scalar.addi %observed, %extra : i32
+    scf.yield %combined : i32
+  }
+  view.store %ready, %words[0] : i32, view<4xi32>
+  kernel.return
+}

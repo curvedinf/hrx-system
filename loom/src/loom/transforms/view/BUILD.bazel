@@ -179,6 +179,27 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "relax_spin_acquire",
+    srcs = ["relax_spin_acquire.c"],
+    hdrs = ["relax_spin_acquire.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:atomic",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:pass_environment",
+        "//loom/src/loom/util:walk",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "transport",
     srcs = ["transport.c"],
     hdrs = ["transport.h"],
