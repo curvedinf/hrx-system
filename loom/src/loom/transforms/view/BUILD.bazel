@@ -127,6 +127,33 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "workgroup_fragment_init",
+    srcs = ["workgroup_fragment_init.c"],
+    hdrs = ["workgroup_fragment_init.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:pass_environment",
+        "//loom/src/loom/util:walk",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "workgroup_load_staging",
     srcs = ["workgroup_load_staging.c"],
     hdrs = ["workgroup_load_staging.h"],

@@ -1,0 +1,97 @@
+// RUN: pass workgroup-fragment-init
+
+// A full scalar zero fill of a workgroup tile followed by a barrier and an
+// init fragment load folds to a zero fragment and removes the clear/barrier.
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @folds_zero_initialized_fragment() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : index
+  %offset_zero = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %cells = index.constant 256 : index
+  %step = index.constant 64 : index
+  %four = index.constant 4 : index
+  %fifteen = index.constant 15 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %bytes = index.constant 1024 : offset
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %tile_view = buffer.view %storage[%offset_zero] : buffer -> view<16x16xf32>
+  %lane = kernel.subgroup.lane.id : index
+  scf.for %i = [%lane to %cells step %step] {
+    %r = index.shrui %i, %four : index
+    %c = index.andi %i, %fifteen : index
+    view.store %zero_f, %tile_view[%r, %c] : f32, view<16x16xf32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %init = vector.fragment.load<init> %tile_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<4xf32>
+  %out = buffer.view %output[%offset_zero] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %init, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @folds_zero_initialized_fragment() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : index
+  %offset_zero = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %cells = index.constant 256 : index
+  %step = index.constant 64 : index
+  %four = index.constant 4 : index
+  %fifteen = index.constant 15 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %bytes = index.constant 1024 : offset
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %tile_view = buffer.view %storage[%offset_zero] : buffer -> view<16x16xf32>
+  %lane = kernel.subgroup.lane.id : index
+  %20 = vector.splatf 0.0 : vector<4xf32>
+  %21 = vector.fragment<init> %20 shape [%tile, %tile] : vector<4xf32>
+  %out = buffer.view %output[%offset_zero] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %21, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass workgroup-fragment-init
+
+// A clear that covers only half of the view cannot initialize the fragment.
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @keeps_partial_zero_fill() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : index
+  %offset_zero = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %half = index.constant 128 : index
+  %step = index.constant 64 : index
+  %four = index.constant 4 : index
+  %fifteen = index.constant 15 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %bytes = index.constant 1024 : offset
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %tile_view = buffer.view %storage[%offset_zero] : buffer -> view<16x16xf32>
+  %lane = kernel.subgroup.lane.id : index
+  scf.for %i = [%lane to %half step %step] {
+    %r = index.shrui %i, %four : index
+    %c = index.andi %i, %fifteen : index
+    view.store %zero_f, %tile_view[%r, %c] : f32, view<16x16xf32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %init = vector.fragment.load<init> %tile_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<4xf32>
+  %out = buffer.view %output[%offset_zero] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %init, %out[0, 0] shape [%tile, %tile] : vector<4xf32>, view<16x16xf32>
+  kernel.return
+}

@@ -381,6 +381,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/view:linearize_view_accesses",
         "//loom/src/loom/transforms/view:relax_spin_acquire",
         "//loom/src/loom/transforms/view:transport",
+        "//loom/src/loom/transforms/view:workgroup_fragment_init",
         "//loom/src/loom/transforms/view:workgroup_load_staging",
         "//loom/src/loom/transforms/view:workgroup_rhs_layout",
         "//loom/src/loom/transforms/view:workgroup_vector_layout",

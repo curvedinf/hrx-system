@@ -25,6 +25,7 @@ loom_check_test_suite(
         "root_selection.loom-test",
         "transport.loom-test",
         "transport_offsets.loom-test",
+        "workgroup_fragment_init.loom-test",
         "workgroup_load_staging.loom-test",
         "workgroup_rhs_layout.loom-test",
         "workgroup_vector_layout.loom-test",
