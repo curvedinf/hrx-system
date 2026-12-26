@@ -2006,3 +2006,77 @@ W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
 - Warmed prompt median `399.83 -> 395.39 ms` (`-1.11%`; per-trial
   `396.13/399.83/401.17 -> 394.69/395.39/404.80 ms`), warmed decode median
   `50.611 -> 50.450 ms/step` (`-0.32%`).
+
+## Round 17 — Guard at-most-one-trip loops instead of iterating
+
+Date: 2026-12-26
+
+### Conditionalize resultless `scf.for` loops with bounded single execution
+
+- `loom/src/loom/ops/scf/canonicalize_loop.c`: after zero- and exact
+  single-trip loop handling, added a canonicalization for policy-free,
+  resultless `scf.for` loops whose integer lower/upper/step facts prove at most
+  one iteration (`lower_lo + step_lo >= upper_hi`, checked addition with
+  positive step and non-float bounds). The transform emits
+  `index.cmp slt/ult, lower, upper` (signed for index, unsigned for offset)
+  and moves the body into the `scf.if` then-region with the induction value
+  replaced by the lower bound, removing the loop backedge, induction update,
+  and per-iteration compare/exec-mask maintenance. Multi-block, policy-bearing,
+  resultful, or multi-trip loops are unchanged.
+- `loom/src/loom/ops/scf/test/canonicalize.loom-test`: added a positive
+  workitem-strided at-most-one resultless case and a negative two-trip
+  range case. Updated `memory_footprint.loom-test` for the conditionalized
+  guarded-loop fixture.
+- Verification: `//loom/src/loom/ops/scf/test:all` PASS (66 tests),
+  `//loom/src/loom/transforms/scf/test:all` PASS,
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1151 passed, 4 skipped).
+  Hardware bitwise differential `/tmp/atmostone_check.loom`
+  (`--scenario-correctness=true`) PASS across 64 varied lower bounds with
+  manual-conditional reference for the transformed inner loop.
+- Served package compile smoke: four-rank `ep4multi10` booted
+  05:48:38-05:48:46 UTC with `models=4 kernels=712 compile_errors=0
+  compile_warnings=0`.
+
+Isolated code-generation evidence:
+- Macro64 fixture (`/tmp/route_u4/macro64_bench_baseline.loom`,
+  `/tmp/macro64_r16` -> `/tmp/macro64_r17`): listed instructions 634 -> 607
+  (-27, -4.26%); `v_mov_b32` 73 -> 59 (-14), `s_branch` 27 -> 22 (-5),
+  `s_mov_b64_exec_read` 5 -> 1 (-4), `v_add_u32` 24 -> 20 (-4),
+  `v_cmp_lt_i32` 4 -> 2 (-2), `s_cbranch_scc0` 17 -> 18 (+1),
+  `s_cbranch_scc1` 6 -> 5 (-1), `s_mov_b32` 52 -> 53 (+1),
+  `s_waitcnt` 28 -> 27 (-1), `v_swap_b32` 1 -> 3 (+2). Three workitem-strided
+  resultless loops become guarded bodies and drop the loop-carried IVs and
+  backedge branches.
+- Grouped MXFP4 fixture (`/tmp/group_linked3.loom`, `/tmp/grp_r16_new` ->
+  `/tmp/grp_r17`) and scalar-demand fixture (`/tmp/gdp_conv.loom`,
+  `/tmp/conv_r16_final` -> `/tmp/conv_r17`): generated assembly bytes are
+  identical.
+
+Isolated timing (clean Round 16 binary `/tmp/lb_r16_new` vs Round 17 binary
+`/tmp/lb_r17_new`, five interleaved pairs on the shared 105 W-capped host):
+- Macro64 fixture (`dispatch_complete`, batch 8, warmup 2, four measured
+  iterations): old p50 ns `[341409, 341832, 342506, 343119, 342047]` median
+  342047; new p50 ns `[335521, 341082, 340061, 338138, 336818]` median 338138
+  (-1.14%). Old mean ns median 342120.541; new mean ns median 336837.974
+  (-1.54%). Every new sample was below every old sample.
+
+##### Generated server diagnostic (Round 17 vs Round 16)
+
+Source committed at `eff7c2c56a` before the probe. Four-rank `ep4multi10`
+booted at 05:48:38-05:48:46 UTC; probe ran 05:50:18-05:52:29 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and all
+eight content hashes are identical to `r16probe` (05:33:48-05:35:59 UTC).
+This is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
+1363 MHz in `r17probe` vs 1472 MHz in `r16probe`).
+- W5 cold prompt median `5709.18 -> 5676.62 ms` (`-0.57%`; per-prompt
+  `5662.65/5709.18/5765.42 -> 5631.43/5676.62/5725.59 ms`), decode median
+  `46.964 -> 46.907 ms/step` (`-0.12%`; `46.611/46.964/47.360 ->
+  46.562/46.907/47.263`).
+- 17.5k warm-prefix prompt median `35508.42 -> 35318.76 ms` (`-0.53%`),
+  warmed decode median `50.011 -> 49.876 ms/step` (`-0.27%`).
+- Warmed prompt median `395.39 -> 391.92 ms` (`-0.88%`; per-trial
+  `394.69/395.39/404.80 -> 391.45/391.92/403.50 ms`), warmed decode median
+  `50.450 -> 50.392 ms/step` (`-0.11%`).
