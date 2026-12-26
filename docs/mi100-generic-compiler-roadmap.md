@@ -3274,3 +3274,18 @@ Served verification:
   prefill and `104.08 -> 102.84 ms` decode. Long prompt (`/tmp/prof_r33long`
   vs `/tmp/prof_r34long`): grouped `1155.2 -> 1107.5 ms` (`-4.1%`); total
   non-collective device time within noise (`+0.9%`).
+
+### Round 34 follow-up — rejected: non-temporal weight-stream loads
+
+- vLLM's gfx908 skinny GEMMs (`csrc/rocm/skinny_gemms.cu`, `loadnt`) mark
+  streamed weight loads non-temporal. A prototype `streaming-load-hints` pass
+  marked K-loop `vector.load`s whose address depends on `workgroup.id<x>` with
+  `{cache_scope = device, cache_temporal = non_temporal}` (gfx908 lowers this
+  to SLC through the existing `cdna2_glc_slc` policy). Identical binaries
+  except the SLC bit; measured on isolated fixtures with the same command:
+  - `macro64` `q8_m512_k768_n4096`: `194.3 -> 202.5 us` (`+4.2%`)
+  - `macro64` `q8_m512_k4096_n1024`: `450.1 -> 482.6 us` (`+7.2%`)
+  - grouped MXFP4 `@timing_gmodel`: `2432 -> 2825 us` (`+16.2%`)
+  Weight tiles are re-read by concurrently resident row-tile workgroups and
+  neighbouring column tiles, so evict-first loses real L2 hits. The pass was
+  removed; the cache-policy plumbing remains available for explicit hints.
