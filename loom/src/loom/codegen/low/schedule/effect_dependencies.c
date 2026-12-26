@@ -66,11 +66,14 @@ static bool loom_low_schedule_effect_is_ordered(
       // planning remains separate: independent atomics need no volatile drain.
       return iree_any_bit_set(access_flags, LOOM_MEMORY_ACCESS_FLAG_VOLATILE |
                                                 LOOM_MEMORY_ACCESS_FLAG_ATOMIC);
+    case LOOM_LOW_EFFECT_KIND_CONVERGENT:
+      // Pure lane-crossing computations remain convergent for participation
+      // but do not impose a total issue order on independent value work.
+      return iree_any_bit_set(effect->flags, LOOM_LOW_EFFECT_FLAG_ORDERED);
     case LOOM_LOW_EFFECT_KIND_UNKNOWN:
     case LOOM_LOW_EFFECT_KIND_CALL:
     case LOOM_LOW_EFFECT_KIND_BARRIER:
     case LOOM_LOW_EFFECT_KIND_COUNTER:
-    case LOOM_LOW_EFFECT_KIND_CONVERGENT:
     case LOOM_LOW_EFFECT_KIND_CONTROL:
     default:
       return true;

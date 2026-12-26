@@ -399,6 +399,27 @@ edge state 1 -> 2: none
 
 // ====
 
+// Pure lane-crossing computations still read the snapshot but do not open an
+// ordering frontier between independent readers.
+// RUN: emit low-schedule-query @lane_crossing_state_readers kind=state strategy=resource-stall order=1,2 consumer=1,2 edge=order:1:2,state:1:2
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @lane_crossing_state_readers(%state_lhs: reg<test.schedule_state>, %state_rhs: reg<test.schedule_state>, %value0: reg<test.i32>, %value1: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>) asm {
+  %state = test.state.add.schedule_state %state_lhs, %state_rhs
+  %read0 = test.lane_crossing.explicit.state.read.i32 %value0, %state
+  %read1 = test.lane_crossing.explicit.state.read.i32 %value1, %state
+  return %read0, %read1
+}
+
+// ----
+block 0 order: 1, 2
+node 1 <- none
+node 2 <- none
+edge order 1 -> 2: none
+edge state 1 -> 2: none
+
+// ====
+
 // A producer's ordinary result does not depend on observations of its state
 // output. The next state writer still waits for the reader.
 // RUN: emit low-schedule-query @independent_state_and_data kind=state strategy=resource-stall consumer=1,2,3

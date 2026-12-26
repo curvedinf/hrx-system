@@ -1630,7 +1630,7 @@ def _v_permlane64_b32_overlay() -> AmdgpuDescriptorOverlay:
             AmdgpuOperandOverlay("VDST", _vgpr_result()),
             AmdgpuOperandOverlay("SRC0", _vgpr_operand("value")),
         ),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
 
 
@@ -2872,7 +2872,7 @@ def _v_permlanex16_b32_src12_sgpr_overlay(
             ),
         ),
         fixed_encoding_fields=((op_sel_field, 2),),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
@@ -2905,7 +2905,7 @@ def _v_permlanex16_b32_src12_inline_overlay() -> AmdgpuDescriptorOverlay:
             _source_inline_u32_immediate("selector_low"),
             _source_inline_u32_immediate("selector_high"),
         ),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
         flags=(DescriptorFlag.DEAD_REMOVABLE,),
     )
 
@@ -3240,7 +3240,7 @@ def _v_binary_f32_dpp_overlay(
             ("BANK_MASK", 0xF),
             ("BOUND_CTRL", 1),
         ),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
 
 
@@ -6820,7 +6820,7 @@ def _v_cvt_pk_dpp16_overlay(
             ("BANK_MASK", 0xF),
             ("BOUND_CTRL", 1),
         ),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
 
 
@@ -7952,7 +7952,7 @@ def _v_cndmask_b32_dpp_overlay(
             ("BANK_MASK", 0xF),
             ("BOUND_CTRL", 1),
         ),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
 
 
@@ -8098,7 +8098,7 @@ def _v_permlane_swap_overlays(
             native_assembly_values=native_register_values,
         ),
         constraints=_PERMLANE_SWAP_CONSTRAINTS,
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
     extended_mnemonic = f"{mnemonic}_e64"
     extended = replace(
@@ -8215,7 +8215,7 @@ def _v_mov_b32_dpp_overlay(
         immediate_fields=tuple(immediate_fields),
         immediates=tuple(immediates),
         fixed_encoding_fields=tuple(fixed_encoding_fields),
-        effects=(_CONVERGENT_EFFECT,),
+        effects=(_LANE_CROSSING_EFFECT,),
     )
 
 

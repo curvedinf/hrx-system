@@ -1779,6 +1779,20 @@ TEST_LOW_CONVERGENT_I32_DESCRIPTOR = Descriptor(
     schedule_class=_SCHEDULE_SCALAR_ALU,
 )
 
+TEST_LOW_LANE_CROSSING_EXPLICIT_STATE_READ_I32_DESCRIPTOR = Descriptor(
+    key="test.lane_crossing.explicit.state.read.i32",
+    mnemonic="test.lane_crossing.explicit.state.read.i32",
+    semantic_tag="test.lane_crossing.explicit.state.read.i32",
+    operands=(
+        _i32_result(),
+        _i32_operand("value"),
+        _schedule_state_operand_read("state"),
+    ),
+    effects=(Effect(EffectKind.CONVERGENT),),
+    asm_forms=_asm(results=("dst",), operands=("value", "state")),
+    schedule_class=_SCHEDULE_SCALAR_ALU,
+)
+
 TEST_LOW_PROJECTABLE_EFFECT_I32_DESCRIPTOR = Descriptor(
     key="test.projectable_effect.i32",
     mnemonic="test.projectable_effect.i32",
@@ -3499,6 +3513,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
         TEST_LOW_STATE_ADD_SCHEDULE_STATE_DESCRIPTOR,
         TEST_LOW_EXPLICIT_STATE_ADD_SCHEDULE_STATE_DESCRIPTOR,
         TEST_LOW_CONVERGENT_EXPLICIT_STATE_READ_I32_DESCRIPTOR,
+        TEST_LOW_LANE_CROSSING_EXPLICIT_STATE_READ_I32_DESCRIPTOR,
         TEST_LOW_STATE_SAMPLE_I32_DESCRIPTOR,
         TEST_LOW_STATE_READ_BOTH_I32_DESCRIPTOR,
         TEST_LOW_STATE_ASSIGN_I32_DESCRIPTOR,

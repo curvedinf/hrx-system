@@ -2699,6 +2699,12 @@ _CONVERGENT_EFFECT = Effect(
     flags=(EffectFlag.ORDERED,),
 )
 
+# Pure lane-crossing VALU operations (DPP and PERMLANE) require all active
+# lanes to execute the instruction, but their relative issue order among
+# independent value computations carries no memory or execution-mask
+# semantics. State/EXEC writes keep the ordered convergent effect above.
+_LANE_CROSSING_EFFECT = Effect(EffectKind.CONVERGENT)
+
 _PC_RELATIVE_EFFECT = Effect(
     EffectKind.CONVERGENT,
     flags=(EffectFlag.ORDERED,),
@@ -3593,6 +3599,7 @@ __all__ = (
     "_CDNA_SMEM_OFFSET_ONLY_FIXED_FIELDS",
     "_CDNA_SMEM_SGPR_IMM_FIXED_FIELDS",
     "_CONVERGENT_EFFECT",
+    "_LANE_CROSSING_EFFECT",
     "_COUNTER_ALU",
     "_COUNTER_ASYNC",
     "_COUNTER_LDS",

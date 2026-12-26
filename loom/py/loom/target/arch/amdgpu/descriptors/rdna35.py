@@ -162,7 +162,7 @@ def _v_dpp_uniform_rhs_variant_overlays(
             ),
             immediates=(selector_immediate,),
             fixed_encoding_fields=fixed_encoding_fields,
-            effects=(*base_overlay.effects, _CONVERGENT_EFFECT),
+            effects=(*base_overlay.effects, _LANE_CROSSING_EFFECT),
             flags=flags,
         ),
         AmdgpuDescriptorOverlay(
@@ -192,7 +192,7 @@ def _v_dpp_uniform_rhs_variant_overlays(
                 selector_immediate,
             ),
             fixed_encoding_fields=fixed_encoding_fields,
-            effects=(*base_overlay.effects, _CONVERGENT_EFFECT),
+            effects=(*base_overlay.effects, _LANE_CROSSING_EFFECT),
             flags=flags,
         ),
     )

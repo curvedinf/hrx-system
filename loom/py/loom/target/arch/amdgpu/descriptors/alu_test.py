@@ -15,6 +15,7 @@ from loom.target.arch.amdgpu.descriptors.api import (
 from loom.target.low_descriptors import (
     ConstraintKind,
     DescriptorOpKind,
+    EffectFlag,
     EffectKind,
     OperandAddressMapKind,
     OperandFormImmediateAction,
@@ -106,6 +107,53 @@ def test_half_wave_exchange_has_a_convergent_vgpr_contract(target: str) -> None:
     # The ISA snapshots both halves before writing, including when D == S0.
     assert exchange.constraints == ()
     assert tuple(effect.kind for effect in exchange.effects) == (EffectKind.CONVERGENT,)
+    assert exchange.effects[0].flags == ()
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_pure_lane_crossing_effects_avoid_total_issue_order(target: str) -> None:
+    overlays = {
+        overlay.descriptor_key: overlay
+        for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+    }
+    lane_crossing_keys = (
+        "amdgpu.v_add_f32.dpp",
+        "amdgpu.v_add_f32.dpp16",
+        "amdgpu.v_mov_b32_dpp",
+        "amdgpu.v_mov_b32_dpp16",
+        "amdgpu.v_cndmask_b32.dpp",
+        "amdgpu.v_cndmask_b32.dpp16",
+        "amdgpu.v_cvt_pk_u16_u32.dpp16",
+        "amdgpu.v_permlanex16_b32.src12_sgpr",
+        "amdgpu.v_permlanex16_b32.src12_inline",
+        "amdgpu.v_permlane64_b32",
+    )
+    seen = 0
+    for key in lane_crossing_keys:
+        overlay = overlays.get(key)
+        if overlay is None:
+            continue
+        seen += 1
+        convergent = [
+            effect
+            for effect in overlay.effects
+            if effect.kind is EffectKind.CONVERGENT
+        ]
+        assert convergent, key
+        assert all(effect.flags == () for effect in convergent), key
+    assert seen > 0
+    # Cross-lane reads into SGPRs and EXEC writes still force issue order.
+    for key in (
+        "amdgpu.v_readfirstlane_b32",
+        "amdgpu.v_readlane_b32.src1_sgpr",
+        "amdgpu.v_readlane_b32.src1_inline",
+    ):
+        overlay = overlays[key]
+        assert any(
+            effect.kind is EffectKind.CONVERGENT
+            and EffectFlag.ORDERED in effect.flags
+            for effect in overlay.effects
+        ), key
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)

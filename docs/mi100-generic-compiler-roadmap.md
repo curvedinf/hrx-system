@@ -1072,3 +1072,72 @@ root `@llm.collective.allreduce_large`):
   `buffer_wbinvl1_vol` and exits through a single `buffer.fence` acquire, while
   the initial non-loop acquire load and the release ordering site retain their
   cache maintenance.
+
+## Round 7 — Unordered convergent scheduling for pure lane-crossing VALU
+
+Date: 2026-12-26
+
+### Pure DPP/PERMLANE values no longer fence the implicit EXEC snapshot
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/common.py`: introduced
+  `_LANE_CROSSING_EFFECT = Effect(EffectKind.CONVERGENT)` for pure value
+  computations whose operands/results cross lanes through DPP or PERMLANE.
+  The existing ordered `_CONVERGENT_EFFECT` remains for operations that write
+  SGPR state or EXEC (`v_readfirstlane_b32`, `v_readlane_b32`, `v_mbcnt_*`,
+  `s_*_exec*`), barriers, and memory-producing convergent operations.
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py` and `rdna35.py`: moved
+  the pure DPP/PERMLANE overlays (`v_add/mul/min/max_f32` DPP variants,
+  `v_mov_b32_dpp*`, `v_cndmask_b32_dpp*`, `v_cvt_pk_*_dpp16*`,
+  `v_permlanex16_b32*`, `v_permlane64_b32`, `v_permlane{16,32}_swap_b32`, and
+  RDNA3.5 DPP uniform-RHS overlays) to `_LANE_CROSSING_EFFECT`. These
+  descriptors still carry the CONVERGENT trait, so DCE/CSE/speculation rules
+  retain active-lane participation; they simply no longer request a total
+  issue-order fence around the implicit EXEC state read that every VALU
+  descriptor carries.
+- `loom/src/loom/codegen/low/schedule/effect_dependencies.c`:
+  `loom_low_schedule_effect_is_ordered` now honors
+  `LOOM_LOW_EFFECT_FLAG_ORDERED` for `LOOM_LOW_EFFECT_KIND_CONVERGENT`.
+  Non-ordered convergent effects still remain ordered against real EXEC state
+  writes through the ordinary state value-read dependencies, but independent
+  lane-crossing VALU ops no longer open an ordering frontier through
+  `node_has_ordered_effect` in `graph.c`. This lets the scheduler interleave
+  independent vector work between dependent DPP stages and fill the fixed
+  lane-permute issue latency instead of emitting `s_nop` or serializing whole
+  reductions. This matches the MI100 reference kernels in `../int8-aiter`
+  (`gemm_packed_g128_gfx908.hip`, `mxfp4_moe/moe_aux/moe_sort_quant.cuh`),
+  which interleave independent vector work around lane-shuffle/DPP stages
+  rather than treating every lane-crossing instruction as a global fence.
+- Tests: updated `alu_test.py` (pure lane-crossing effects have no ORDERED
+  flag while `v_readfirstlane`/`v_readlane` keep it), `rdna35_test.py`
+  (uniform-RHS DPP effects are unordered convergent), and tested the implicit
+  EXEC state-read ordering behavior with a new
+  `test.lane_crossing.explicit.state.read.i32` descriptor plus the
+  `lane_crossing_state_readers` case in
+  `loom/src/loom/codegen/low/schedule/test/state_updates.loom-test`. Updated
+  two source-low goldens whose DPP scheduling now overlaps independent work
+  (`low_vcc_dpp`, `low_rdna35_dpp_integer_compare`).
+
+Targeted verification:
+- `//loom/src/loom/codegen/low/schedule/test:all` PASS (19 tests)
+- `//loom/py/loom/target/arch/amdgpu/descriptors:descriptors_test` PASS
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (469 passed,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- `//loom/src/loom/transforms/view/test:all` PASS (11 tests)
+- Differential hardware checks: `/tmp/bf16_pack_check.loom`,
+  `/tmp/strided_store_check.loom`, and
+  `/tmp/route_u4/route_triple_bench.loom @fc_main.both_checker
+  --scenario-correctness=true` all PASS bitwise.
+- Served package compile smoke: `ep4multi10` boots `models=4 kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence (gfx908, `/tmp/recurrent_test.loom`,
+`llm.mistral5.gdp.recurrent_register`, batch 8, warmup 1, measured 8
+iterations with `dispatch_complete`):
+- Instruction count 471 -> 465, `s_nop` 21 -> 15, VGPR 24 -> 23, local
+  memory 12 unchanged, occupancy 100%, DPP 24 and `ds_bpermute_b32` 12
+  unchanged. The removed nops come from interleaving independent vector work
+  between the two independent four-stage DPP reductions in the recurrent update.
+- Single-arm fixture p50 250080 -> 244479 ns (mean 249497 -> 244378 ns);
+  treated as a small structural diagnostic because baseline had 4 measured
+  iterations and the post-change run had 8.

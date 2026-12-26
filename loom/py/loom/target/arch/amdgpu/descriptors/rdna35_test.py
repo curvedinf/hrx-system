@@ -66,6 +66,12 @@ def test_rdna35_dpp_f32_overlays_model_uniform_rhs_forms() -> None:
                 assert overlay.encoding_condition == encoding_condition
                 assert overlay.semantic_tag == f"float.{semantic}.f32"
                 assert overlay.fixed_encoding_fields == fixed_fields
+                assert tuple(
+                    effect.kind
+                    for effect in overlay.effects
+                    if effect.kind is EffectKind.CONVERGENT
+                ) == (EffectKind.CONVERGENT,)
+                assert all(not effect.flags for effect in overlay.effects)
 
             assert tuple(
                 operand.xml_field_name for operand in sgpr_overlay.operands
@@ -181,6 +187,14 @@ def test_rdna35_dpp_uniform_rhs_overlays_remain_exact_target_only() -> None:
     assert exact_keys <= gfx115x_keys
     assert exact_keys.isdisjoint(generic_keys)
     assert exact_keys <= rdna4m_overlays.keys()
+    for overlay in _rdna35_dpp_integer_compare_uniform_rhs_overlays():
+        convergent = [
+            effect
+            for effect in overlay.effects
+            if effect.kind is EffectKind.CONVERGENT
+        ]
+        assert len(convergent) == 1
+        assert convergent[0].flags == ()
     for operation in ("min", "max"):
         for suffix in (
             "dpp16_sgpr",
