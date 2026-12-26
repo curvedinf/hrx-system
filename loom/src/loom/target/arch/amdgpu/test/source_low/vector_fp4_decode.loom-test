@@ -144,8 +144,8 @@ low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @decode_scaled_e
   %35 = v_cmp_eq_i32 %18, %34
   %36 = v_cndmask_b32 %32, %33, %35
   %37 = v_lshlrev_b32_src0_inline %36, 16
-  %38 = v_cvt_f16_f32 %37
-  %39 = v_pack_b32_f16 %38, %38
+  %38 = v_cvt_f16_f32_sdwa %37 {dst_sel = 4, dst_unused = 0, src0_sel = 6, src0_sext = 0}
+  %39 = v_cvt_f16_f32_output_high_sdwa %38, %37 {dst_sel = 5, dst_unused = 2, src0_sel = 6, src0_sext = 0}
   %40 = v_perm_b32 %payload, %12, %9
   %41 = v_pk_lshlrev_b16 %8, %40
   %42 = v_and_b32_lit %41, 117442304

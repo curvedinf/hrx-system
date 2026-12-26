@@ -6235,6 +6235,94 @@ def _v_cvt_f16_f32_output_high_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+_SDWA_FLOAT16_OUTPUT_FIXED_ENCODING_FIELDS = (
+    ("SRC0", 249),
+    ("CLAMP", 0),
+    ("OMOD", 0),
+    ("S0", 0),
+    ("S1", 0),
+    ("SRC0_ABS", 0),
+    ("SRC0_NEG", 0),
+    ("SRC1_ABS", 0),
+    ("SRC1_NEG", 0),
+    ("SRC1_SEL", 0),
+    ("SRC1_SEXT", 0),
+)
+
+
+def _v_cvt_f16_f32_sdwa_overlay(*, output_high: bool) -> AmdgpuDescriptorOverlay:
+    # CDNA VOP1 SDWA can place the 16-bit conversion result in either word of
+    # the destination register. The high-word form preserves the low word
+    # through a tied implicit read, matching the RDNA true16 output-high
+    # contract without requiring the True16 VOP1 encoding.
+    operands = []
+    if output_high:
+        operands.append(
+            AmdgpuOperandOverlay(
+                "VDST", _vgpr_result(register_part=_REG_PART_VGPR_HIGH16)
+            )
+        )
+        operands.append(_preserved_low_half("low"))
+    else:
+        operands.append(AmdgpuOperandOverlay("VDST", _f16_vgpr_result()))
+    operands.append(AmdgpuOperandOverlay("VSRC0", _vgpr_operand("input")))
+    return AmdgpuDescriptorOverlay(
+        descriptor_key=(
+            "amdgpu.v_cvt_f16_f32.output_high.sdwa"
+            if output_high
+            else "amdgpu.v_cvt_f16_f32.sdwa"
+        ),
+        instruction_name="V_CVT_F16_F32",
+        mnemonic=(
+            "v_cvt_f16_f32_output_high_sdwa"
+            if output_high
+            else "v_cvt_f16_f32_sdwa"
+        ),
+        encoding_name="VOP1_VOP_SDWA",
+        encoding_condition="has_sdwa",
+        semantic_tag=(
+            "convert.float.f32.f16.high"
+            if output_high
+            else "convert.float.f32.f16"
+        ),
+        schedule_class=_SCHEDULE_VALU,
+        operands=tuple(operands),
+        asm_forms=_asm(
+            mnemonic=(
+                "v_cvt_f16_f32_output_high_sdwa"
+                if output_high
+                else "v_cvt_f16_f32_sdwa"
+            ),
+            results=("dst",),
+            operands=("low", "input") if output_high else ("input",),
+            immediates=("dst_sel", "dst_unused", "src0_sel", "src0_sext"),
+            named_immediates=True,
+        ),
+        immediate_fields=("DST_SEL", "DST_UNUSED", "SRC0_SEL", "SRC0_SEXT"),
+        immediates=(
+            _sdwa_selector_immediate("dst_sel"),
+            _SDWA_DST_UNUSED_IMMEDIATE,
+            _sdwa_selector_immediate("src0_sel"),
+            _SDWA_SOURCE_SEXT_IMMEDIATE,
+        ),
+        fixed_encoding_fields=_SDWA_FLOAT16_OUTPUT_FIXED_ENCODING_FIELDS,
+        constraints=(
+            (Constraint(ConstraintKind.TIED, 0, 1),)
+            if output_high
+            else _REMATERIALIZABLE_RESULT_CONSTRAINTS
+        ),
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
+def _v_cvt_f16_f32_sdwa_low_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_cvt_f16_f32_sdwa_overlay(output_high=False)
+
+
+def _v_cvt_f16_f32_output_high_sdwa_overlay() -> AmdgpuDescriptorOverlay:
+    return _v_cvt_f16_f32_sdwa_overlay(output_high=True)
+
+
 def _v_pack_b32_f16_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_pack_b32_f16",
@@ -8517,6 +8605,8 @@ __all__ = (
     "_v_cndmask_b32_vcc_overlay",
     "_v_cvt_f16_f32_overlay",
     "_v_cvt_f16_f32_output_high_overlay",
+    "_v_cvt_f16_f32_sdwa_low_overlay",
+    "_v_cvt_f16_f32_output_high_sdwa_overlay",
     "_v_cvt_f32_f16_overlay",
     "_v_cvt_f32_f16_input_high_overlay",
     "_v_cvt_f32_f16_sdwa_overlay",

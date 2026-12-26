@@ -183,19 +183,17 @@ func.def @i8_table_lookup_masked_codes(%grid: vector<16xi8>, %packed: vector<4xi
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @i8_table_lookup_masked_codes(%grid: reg<amdgpu.vgpr x4>, %packed: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %mask = v_mov_b32 252645135
-  %codes = v_and_b32 %packed, %mask
-  %11 = slice %grid[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %12 = slice %grid[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %13 = slice %grid[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %14 = slice %grid[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %15 = v_and_b32_lit %codes, 117901063
-  %16 = v_perm_b32 %12, %11, %15
-  %17 = v_perm_b32 %14, %13, %15
-  %18 = v_and_b32_lit %codes, 134744072
-  %19 = v_lshrrev_b32_src0_inline %18, 1
-  %20 = v_or_b32_lit %19, 50462976
-  %decoded = v_perm_b32 %17, %16, %20
+  %9 = slice %grid[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %10 = slice %grid[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %11 = slice %grid[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %12 = slice %grid[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %13 = v_and_b32_lit %packed, 117901063
+  %14 = v_perm_b32 %10, %9, %13
+  %15 = v_perm_b32 %12, %11, %13
+  %16 = v_and_b32_lit %packed, 134744072
+  %17 = v_lshrrev_b32_src0_inline %16, 1
+  %18 = v_or_b32_lit %17, 50462976
+  %decoded = v_perm_b32 %15, %14, %18
   return %decoded
 }
 
@@ -286,18 +284,16 @@ func.def @i8_table_indexed_bytes(%table: vector<16xi8>, %raw: vector<4xi8>) -> (
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @i8_table_indexed_bytes(%table: reg<amdgpu.vgpr x4>, %raw: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %mask = v_mov_b32 252645135
-  %indices = v_and_b32 %raw, %mask
-  %31 = slice %table[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %32 = slice %table[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %33 = slice %table[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %34 = slice %table[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %35 = v_and_b32_lit %indices, 117901063
-  %36 = v_perm_b32 %32, %31, %35
-  %37 = v_perm_b32 %34, %33, %35
-  %38 = v_and_b32_lit %indices, 134744072
-  %39 = v_lshrrev_b32_src0_inline %38, 1
-  %40 = v_or_b32_lit %39, 50462976
-  %result = v_perm_b32 %37, %36, %40
+  %29 = slice %table[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %30 = slice %table[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %31 = slice %table[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %32 = slice %table[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %33 = v_and_b32_lit %raw, 117901063
+  %34 = v_perm_b32 %30, %29, %33
+  %35 = v_perm_b32 %32, %31, %33
+  %36 = v_and_b32_lit %raw, 134744072
+  %37 = v_lshrrev_b32_src0_inline %36, 1
+  %38 = v_or_b32_lit %37, 50462976
+  %result = v_perm_b32 %35, %34, %38
   return %result
 }

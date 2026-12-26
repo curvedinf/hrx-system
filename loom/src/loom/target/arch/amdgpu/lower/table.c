@@ -366,6 +366,70 @@ static bool loom_amdgpu_table_lookup_indices_fit_table(
                                                         table_lane_count);
 }
 
+static bool loom_amdgpu_table_lookup_constant_uniform_i64(
+    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
+    loom_value_id_t value, int64_t* out_value) {
+  if (value >= module->values.count) {
+    return false;
+  }
+  const loom_value_t* operand = loom_module_value(module, value);
+  if (operand != NULL && !loom_value_is_block_arg(operand)) {
+    const loom_op_t* def = loom_value_def_op(operand);
+    if (def != NULL && loom_vector_splati_isa(def)) {
+      *out_value = loom_vector_splati_value(def);
+      return true;
+    }
+  }
+  if (fact_table == NULL) {
+    return false;
+  }
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (!loom_value_facts_query_uniform_element(
+          &fact_table->context, loom_value_fact_table_lookup(fact_table, value),
+          &uniform)) {
+    return false;
+  }
+  return loom_value_facts_as_exact_i64(uniform.element, out_value);
+}
+
+// The packed byte permute tree masks each index byte to its low four bits
+// (three low selector bits plus one table-half selection bit). When the
+// indices were pre-masked with a constant whose low nibble is all ones, the
+// table masks already subsume that mask and the lookup can read the upstream
+// vector directly so the standalone mask becomes dead.
+static loom_value_id_t loom_amdgpu_table_lookup_bypass_low_nibble_mask(
+    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
+    loom_value_id_t indices) {
+  for (uint32_t depth = 0; depth < 4u; ++depth) {
+    const loom_value_t* value = loom_module_value(module, indices);
+    if (value == NULL || loom_value_is_block_arg(value)) {
+      break;
+    }
+    const loom_op_t* def = loom_value_def_op(value);
+    if (def == NULL || !loom_vector_andi_isa(def)) {
+      break;
+    }
+    const loom_value_id_t lhs = loom_vector_andi_lhs(def);
+    const loom_value_id_t rhs = loom_vector_andi_rhs(def);
+    int64_t mask = 0;
+    loom_value_id_t upstream = LOOM_VALUE_ID_INVALID;
+    if (loom_amdgpu_table_lookup_constant_uniform_i64(module, fact_table, lhs,
+                                                      &mask)) {
+      upstream = rhs;
+    } else if (loom_amdgpu_table_lookup_constant_uniform_i64(
+                   module, fact_table, rhs, &mask)) {
+      upstream = lhs;
+    } else {
+      break;
+    }
+    if ((mask & 0x0f) != 0x0f || upstream == LOOM_VALUE_ID_INVALID) {
+      break;
+    }
+    indices = upstream;
+  }
+  return indices;
+}
+
 static bool loom_amdgpu_table_lookup_plan_from_op(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_op_t* source_op,
@@ -432,6 +496,13 @@ static bool loom_amdgpu_table_lookup_plan_from_op(
     out_plan->result_lane_count = result_lane_count;
     out_plan->index_register_count = index_register_count;
     out_plan->result_register_count = result_register_count;
+    if (out_plan->strategy ==
+            LOOM_AMDGPU_TABLE_LOOKUP_STRATEGY_PACKED_BYTE_PERMUTE_TREE &&
+        out_plan->index_kind == LOOM_AMDGPU_TABLE_INDEX_KIND_PACKED_I8 &&
+        out_plan->table_register_count >= 3u) {
+      out_plan->indices = loom_amdgpu_table_lookup_bypass_low_nibble_mask(
+          module, fact_table, out_plan->indices);
+    }
     if (row->strategy == LOOM_AMDGPU_TABLE_LOOKUP_STRATEGY_F32_LADDER) {
       uint32_t dynamic_index_count = 0;
       for (uint32_t lane = 0; lane < result_lane_count; ++lane) {

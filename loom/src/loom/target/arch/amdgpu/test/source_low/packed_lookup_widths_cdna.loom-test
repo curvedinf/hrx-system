@@ -53,30 +53,27 @@ func.def @byte_table_16_lanes_5(%table: vector<16xi8>, %input: vector<5xi8>) -> 
 
 // ----
 low.func.def target<amdgpu.cdna3.core> abi(hal_kernel) @byte_table_16_lanes_5(%table: reg<amdgpu.vgpr x4>, %input: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
-  %9 = v_mov_b32 252645135
-  %12 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %14 = v_and_b32 %12, %9
-  %15 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %17 = v_and_b32 %15, %9
-  %19 = slice %table[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %20 = slice %table[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %21 = slice %table[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %22 = slice %table[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %25 = v_and_b32_lit %14, 117901063
-  %26 = v_perm_b32 %20, %19, %25
-  %27 = v_perm_b32 %22, %21, %25
-  %28 = v_and_b32_lit %14, 134744072
-  %29 = v_lshrrev_b32_src0_inline %28, 1
-  %30 = v_or_b32_lit %29, 50462976
-  %31 = v_perm_b32 %27, %26, %30
-  %32 = v_and_b32_lit %17, 117901063
-  %33 = v_perm_b32 %20, %19, %32
-  %34 = v_perm_b32 %22, %21, %32
-  %35 = v_and_b32_lit %17, 134744072
-  %36 = v_lshrrev_b32_src0_inline %35, 1
-  %37 = v_or_b32_lit %36, 50462976
-  %38 = v_perm_b32 %34, %33, %37
-  %values = concat(%31, %38) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %9 = slice %table[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %10 = slice %table[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %11 = slice %table[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %12 = slice %table[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %13 = slice %input[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %14 = slice %input[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %15 = v_and_b32_lit %13, 117901063
+  %16 = v_perm_b32 %10, %9, %15
+  %17 = v_perm_b32 %12, %11, %15
+  %18 = v_and_b32_lit %13, 134744072
+  %19 = v_lshrrev_b32_src0_inline %18, 1
+  %20 = v_or_b32_lit %19, 50462976
+  %21 = v_perm_b32 %17, %16, %20
+  %22 = v_and_b32_lit %14, 117901063
+  %23 = v_perm_b32 %10, %9, %22
+  %24 = v_perm_b32 %12, %11, %22
+  %25 = v_and_b32_lit %14, 134744072
+  %26 = v_lshrrev_b32_src0_inline %25, 1
+  %27 = v_or_b32_lit %26, 50462976
+  %28 = v_perm_b32 %24, %23, %27
+  %values = concat(%21, %28) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %values
 }
 

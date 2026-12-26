@@ -1,0 +1,157 @@
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx908> @target
+
+// The packed byte permute tree masks each index byte to its low four bits, so
+// a preceding low-nibble mask on the indices is redundant and can be bypassed.
+func.def target(@target) @masked_nibble_table_lookup(%grid: vector<16xi8>, %payload: vector<16xi8>) -> (vector<32xi8>) {
+  %mask = vector.splati 15 : vector<16xi8>
+  %four = vector.splati 4 : vector<16xi8>
+  %lower = vector.andi %payload, %mask : vector<16xi8>
+  %shifted = vector.shrui %payload, %four : vector<16xi8>
+  %upper = vector.andi %shifted, %mask : vector<16xi8>
+  %lo = vector.table.lookup %grid[%lower] : vector<16xi8>, vector<16xi8> -> vector<16xi8>
+  %hi = vector.table.lookup %grid[%upper] : vector<16xi8>, vector<16xi8> -> vector<16xi8>
+  %result = vector.concat<0> %lo, %hi : vector<16xi8>, vector<16xi8> -> vector<32xi8>
+  func.return %result : vector<32xi8>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @masked_nibble_table_lookup(%grid: reg<amdgpu.vgpr x4>, %payload: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x8>) asm {
+  %14 = slice %payload[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %15 = v_lshrrev_b32_src0_inline %14, 4
+  %16 = v_and_b32_lit %15, 252645135
+  %17 = slice %payload[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %18 = v_lshrrev_b32_src0_inline %17, 4
+  %19 = v_and_b32_lit %18, 252645135
+  %20 = slice %payload[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %21 = v_lshrrev_b32_src0_inline %20, 4
+  %22 = v_and_b32_lit %21, 252645135
+  %23 = slice %payload[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %24 = v_lshrrev_b32_src0_inline %23, 4
+  %25 = v_and_b32_lit %24, 252645135
+  %27 = slice %grid[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %28 = slice %grid[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %29 = slice %grid[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %30 = slice %grid[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %35 = v_and_b32_lit %14, 117901063
+  %36 = v_perm_b32 %28, %27, %35
+  %37 = v_perm_b32 %30, %29, %35
+  %38 = v_and_b32_lit %14, 134744072
+  %39 = v_lshrrev_b32_src0_inline %38, 1
+  %40 = v_or_b32_lit %39, 50462976
+  %41 = v_perm_b32 %37, %36, %40
+  %42 = v_and_b32_lit %17, 117901063
+  %43 = v_perm_b32 %28, %27, %42
+  %44 = v_perm_b32 %30, %29, %42
+  %45 = v_and_b32_lit %17, 134744072
+  %46 = v_lshrrev_b32_src0_inline %45, 1
+  %47 = v_or_b32_lit %46, 50462976
+  %48 = v_perm_b32 %44, %43, %47
+  %49 = v_and_b32_lit %20, 117901063
+  %50 = v_perm_b32 %28, %27, %49
+  %51 = v_perm_b32 %30, %29, %49
+  %52 = v_and_b32_lit %20, 134744072
+  %53 = v_lshrrev_b32_src0_inline %52, 1
+  %54 = v_or_b32_lit %53, 50462976
+  %55 = v_perm_b32 %51, %50, %54
+  %56 = v_and_b32_lit %23, 117901063
+  %57 = v_perm_b32 %28, %27, %56
+  %58 = v_perm_b32 %30, %29, %56
+  %59 = v_and_b32_lit %23, 134744072
+  %60 = v_lshrrev_b32_src0_inline %59, 1
+  %61 = v_or_b32_lit %60, 50462976
+  %62 = v_perm_b32 %58, %57, %61
+  %lo = concat(%41, %48, %55, %62) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %72 = v_and_b32_lit %16, 117901063
+  %73 = v_perm_b32 %28, %27, %72
+  %74 = v_perm_b32 %30, %29, %72
+  %75 = v_and_b32_lit %16, 134744072
+  %76 = v_lshrrev_b32_src0_inline %75, 1
+  %77 = v_or_b32_lit %76, 50462976
+  %78 = v_perm_b32 %74, %73, %77
+  %79 = v_and_b32_lit %19, 117901063
+  %80 = v_perm_b32 %28, %27, %79
+  %81 = v_perm_b32 %30, %29, %79
+  %82 = v_and_b32_lit %19, 134744072
+  %83 = v_lshrrev_b32_src0_inline %82, 1
+  %84 = v_or_b32_lit %83, 50462976
+  %85 = v_perm_b32 %81, %80, %84
+  %86 = v_and_b32_lit %22, 117901063
+  %87 = v_perm_b32 %28, %27, %86
+  %88 = v_perm_b32 %30, %29, %86
+  %89 = v_and_b32_lit %22, 134744072
+  %90 = v_lshrrev_b32_src0_inline %89, 1
+  %91 = v_or_b32_lit %90, 50462976
+  %92 = v_perm_b32 %88, %87, %91
+  %93 = v_and_b32_lit %25, 117901063
+  %94 = v_perm_b32 %28, %27, %93
+  %95 = v_perm_b32 %30, %29, %93
+  %96 = v_and_b32_lit %25, 134744072
+  %97 = v_lshrrev_b32_src0_inline %96, 1
+  %98 = v_or_b32_lit %97, 50462976
+  %99 = v_perm_b32 %95, %94, %98
+  %hi = concat(%78, %85, %92, %99) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %result = concat(%lo, %hi) : (reg<amdgpu.vgpr x4>, reg<amdgpu.vgpr x4>) -> reg<amdgpu.vgpr x8>
+  return %result
+}
+
+// ====
+
+// A mask that does not guarantee all four low index bits are present must
+// remain ahead of the table masks.
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @masked_three_bit_table_lookup(%grid: vector<16xi8>, %payload: vector<16xi8>) -> (vector<16xi8>) {
+  %mask = vector.splati 7 : vector<16xi8>
+  %narrow = vector.andi %payload, %mask : vector<16xi8>
+  %result = vector.table.lookup %grid[%narrow] : vector<16xi8>, vector<16xi8> -> vector<16xi8>
+  func.return %result : vector<16xi8>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @masked_three_bit_table_lookup(%grid: reg<amdgpu.vgpr x4>, %payload: reg<amdgpu.vgpr x4>) -> (reg<amdgpu.vgpr x4>) asm {
+  %9 = v_mov_b32 117901063
+  %14 = slice %payload[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %16 = v_and_b32 %14, %9
+  %17 = slice %payload[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %19 = v_and_b32 %17, %9
+  %20 = slice %payload[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %22 = v_and_b32 %20, %9
+  %23 = slice %payload[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %25 = v_and_b32 %23, %9
+  %27 = slice %grid[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %28 = slice %grid[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %29 = slice %grid[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %30 = slice %grid[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %35 = v_and_b32_lit %16, 117901063
+  %36 = v_perm_b32 %28, %27, %35
+  %37 = v_perm_b32 %30, %29, %35
+  %38 = v_and_b32_lit %16, 134744072
+  %39 = v_lshrrev_b32_src0_inline %38, 1
+  %40 = v_or_b32_lit %39, 50462976
+  %41 = v_perm_b32 %37, %36, %40
+  %42 = v_and_b32_lit %19, 117901063
+  %43 = v_perm_b32 %28, %27, %42
+  %44 = v_perm_b32 %30, %29, %42
+  %45 = v_and_b32_lit %19, 134744072
+  %46 = v_lshrrev_b32_src0_inline %45, 1
+  %47 = v_or_b32_lit %46, 50462976
+  %48 = v_perm_b32 %44, %43, %47
+  %49 = v_and_b32_lit %22, 117901063
+  %50 = v_perm_b32 %28, %27, %49
+  %51 = v_perm_b32 %30, %29, %49
+  %52 = v_and_b32_lit %22, 134744072
+  %53 = v_lshrrev_b32_src0_inline %52, 1
+  %54 = v_or_b32_lit %53, 50462976
+  %55 = v_perm_b32 %51, %50, %54
+  %56 = v_and_b32_lit %25, 117901063
+  %57 = v_perm_b32 %28, %27, %56
+  %58 = v_perm_b32 %30, %29, %56
+  %59 = v_and_b32_lit %25, 134744072
+  %60 = v_lshrrev_b32_src0_inline %59, 1
+  %61 = v_or_b32_lit %60, 50462976
+  %62 = v_perm_b32 %58, %57, %61
+  %result = concat(%41, %48, %55, %62) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  return %result
+}

@@ -377,6 +377,8 @@ def _cdna_core_overlays(
         _v_cvt_f32_f16_overlay(),
         _v_cvt_f32_f16_sdwa_overlay(),
         _v_cvt_f16_f32_overlay(),
+        _v_cvt_f16_f32_sdwa_low_overlay(),
+        _v_cvt_f16_f32_output_high_sdwa_overlay(),
         _v_cvt_pkrtz_f16_f32_overlay(),
         _v_pack_b32_f16_overlay(),
         *(

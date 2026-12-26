@@ -7557,6 +7557,80 @@ def test_gfx908_cdna1_descriptors_keep_fixed_agpr_and_legacy_cache_controls() ->
                 ), descriptor.descriptor_key
 
 
+def test_cdna_sdwa_f16_output_descriptors_pack_low_and_preserve_high() -> None:
+    keys = {
+        "amdgpu.v_cvt_f16_f32.sdwa",
+        "amdgpu.v_cvt_f16_f32.output_high.sdwa",
+    }
+    for target in ("cdna1", "cdna2", "cdna3", "cdna4", "gfx9_4_generic"):
+        overlays = {
+            overlay.descriptor_key: overlay
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        low = overlays["amdgpu.v_cvt_f16_f32.sdwa"]
+        assert low.instruction_name == "V_CVT_F16_F32", target
+        assert low.semantic_tag == "convert.float.f32.f16", target
+        assert low.encoding_name == "VOP1_VOP_SDWA", target
+        assert low.encoding_condition == "has_sdwa", target
+        assert tuple(op.xml_field_name for op in low.operands) == (
+            "VDST",
+            "VSRC0",
+        ), target
+        assert low.operands[0].descriptor_operand.reg_alts[
+            0
+        ].register_part == _REG_PART_VGPR_LOW16, target
+        assert low.immediate_fields == (
+            "DST_SEL",
+            "DST_UNUSED",
+            "SRC0_SEL",
+            "SRC0_SEXT",
+        ), target
+        assert dict(low.fixed_encoding_fields)["SRC0"] == 249, target
+        assert any(
+            constraint.kind is ConstraintKind.REMATERIALIZABLE
+            for constraint in low.constraints
+        ), target
+
+        high = overlays["amdgpu.v_cvt_f16_f32.output_high.sdwa"]
+        assert high.instruction_name == "V_CVT_F16_F32", target
+        assert high.semantic_tag == "convert.float.f32.f16.high", target
+        assert high.encoding_name == "VOP1_VOP_SDWA", target
+        assert high.encoding_condition == "has_sdwa", target
+        assert tuple(op.xml_field_name for op in high.operands) == (
+            "VDST",
+            "VDST",
+            "VSRC0",
+        ), target
+        assert high.operands[0].descriptor_operand.reg_alts[
+            0
+        ].register_part == _REG_PART_VGPR_HIGH16, target
+        preserved_low = high.operands[1].descriptor_operand
+        assert preserved_low.reg_alts[0].register_part == _REG_PART_VGPR_LOW16
+        assert OperandFlag.IMPLICIT in preserved_low.flags
+        assert OperandFlag.STORAGE_CONTINUATION in preserved_low.flags
+        assert high.constraints == (
+            Constraint(ConstraintKind.TIED, 0, 1),
+        ), target
+        assert dict(high.fixed_encoding_fields)["SRC0"] == 249, target
+
+    for target in (
+        "rdna3",
+        "gfx11_generic",
+        "gfx12_generic",
+        "rdna3_5",
+        "rdna4m",
+        "rdna4",
+        "rdna4_gfx125x",
+        "rdna4_gfx1250_a0",
+        "rdna4_gfx1251",
+    ):
+        descriptor_keys = {
+            overlay.descriptor_key
+            for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+        }
+        assert descriptor_keys.isdisjoint(keys), target
+
+
 def test_cdna_sdwa_conversion_descriptors_select_subword_sources() -> None:
     expected = {
         "amdgpu.v_cvt_f32_i32.sdwa": (

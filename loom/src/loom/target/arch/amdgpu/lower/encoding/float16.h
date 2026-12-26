@@ -27,6 +27,9 @@ extern "C" {
 typedef struct loom_amdgpu_float16_pack_descriptors_t {
   // Optional rounded high-half write preserving the converted low half.
   loom_low_lower_resolved_descriptor_t round_f16_high;
+  // Optional CDNA SDWA low/high-word pair converters.
+  loom_low_lower_resolved_descriptor_t round_f16_sdwa_low;
+  loom_low_lower_resolved_descriptor_t round_f16_sdwa_high;
   // Rounds one F32 lane to the low half of a VGPR.
   loom_low_lower_resolved_descriptor_t round_f16_lane;
   // Optional nearest-even conversion of two F32 lanes to packed F16.
