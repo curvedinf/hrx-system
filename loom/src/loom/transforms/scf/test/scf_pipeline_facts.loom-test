@@ -41,12 +41,15 @@ func.def @policies_forwarded_by_sibling(%input: view<16xf32>, %initial: f32, %co
     scf.yield %next : f32
   } else {
     %75 = index.assume %count [le(%count, 1)] : index
-    %84 = scf.for %82 = [%begin to %75 step %c1](%83 = %initial : f32) -> (f32) {
-      %value = view.load %input[%82] : view<16xf32> -> f32
-      %next = scalar.addf %83, %value : f32
+    %82 = index.cmp slt, %begin, %75 : index
+    %83 = scf.if %82 -> (f32) {
+      %value = view.load %input[%begin] : view<16xf32> -> f32
+      %next = scalar.addf %initial, %value : f32
       scf.yield %next : f32
+    } else {
+      scf.yield %initial : f32
     }
-    scf.yield %84 : f32
+    scf.yield %83 : f32
   }
   %57 = index.constant 5 : index
   %value = view.load %input[%c3] : view<16xf32> -> f32
@@ -101,12 +104,15 @@ func.def @range_forwarded_by_sibling(%input: view<16xf32>, %initial: f32, %count
     scf.yield %next : f32
   } else {
     %63 = index.assume %count [le(%count, 1)] : index
-    %72 = scf.for %70 = [%begin to %63 step %step](%71 = %initial : f32) -> (f32) {
-      %value = view.load %input[%70] : view<16xf32> -> f32
-      %next = scalar.addf %71, %value : f32
+    %70 = index.cmp slt, %begin, %63 : index
+    %71 = scf.if %70 -> (f32) {
+      %value = view.load %input[%begin] : view<16xf32> -> f32
+      %next = scalar.addf %initial, %value : f32
       scf.yield %next : f32
+    } else {
+      scf.yield %initial : f32
     }
-    scf.yield %72 : f32
+    scf.yield %71 : f32
   }
   %45 = index.add %bounded, %step : index
   %value = view.load %input[%bounded] : view<16xf32> -> f32

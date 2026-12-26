@@ -2399,3 +2399,63 @@ func.def @for_at_most_one_two_trip_range_is_preserved(%buffer: buffer, %offset: 
   }
   func.return
 }
+
+// ====
+
+// Carried results from an at-most-one loop select the body's yielded value or
+// the initial operand through one guard.
+func.def @for_at_most_one_carried_result(%tid: index, %init: i32, %value: i32) -> (i32) {
+  %lo = index.assume %tid [range(%tid, 0, 511)] : index
+  %hi = index.constant 128 : index
+  %step = index.constant 512 : index
+  %result = scf.for %iv = [%lo to %hi step %step](%acc = %init : i32) -> (i32) {
+    %iv32 = index.cast %iv : index to i32
+    %sum = scalar.addi %acc, %iv32 : i32
+    scf.yield %sum : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+func.def @for_at_most_one_carried_result(%tid: index, %init: i32, %value: i32) -> (i32) {
+  %lo = index.assume %tid [range(%tid, 0, 511)] : index
+  %hi = index.constant 128 : index
+  %12 = index.cmp slt, %lo, %hi : index
+  %result = scf.if %12 -> (i32) {
+    %14 = index.assume %lo [lt(%lo, 128)] : index
+    %iv32 = index.cast %14 : index to i32
+    %15 = scalar.assume %iv32 [lt(%iv32, 128)] : i32
+    %sum = scalar.addi %init, %15 : i32
+    scf.yield %sum : i32
+  } else {
+    scf.yield %init : i32
+  }
+  func.return %result : i32
+}
+
+// ====
+
+// A carried at-most-one loop whose range allows a second iteration must stay
+// a loop with its backedge and iter_arg.
+func.def @for_at_most_one_carried_two_trips_is_preserved(%tid: index, %init: i32) -> (i32) {
+  %lo = index.assume %tid [range(%tid, 0, 10)] : index
+  %hi = index.constant 256 : index
+  %step = index.constant 255 : index
+  %result = scf.for %iv = [%lo to %hi step %step](%acc = %init : i32) -> (i32) {
+    %next = scalar.addi %acc, %acc : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+func.def @for_at_most_one_carried_two_trips_is_preserved(%tid: index, %init: i32) -> (i32) {
+  %lo = index.assume %tid [range(%tid, 0, 10)] : index
+  %hi = index.constant 256 : index
+  %step = index.constant 255 : index
+  %result = scf.for %iv = [%lo to %hi step %step](%acc = %init : i32) -> (i32) {
+    %next = scalar.addi %acc, %acc : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}

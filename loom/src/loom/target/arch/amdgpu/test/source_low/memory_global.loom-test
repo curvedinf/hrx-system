@@ -385,65 +385,65 @@ low.kernel.def target<amdgpu.gfx11.generic.core> abi_layout({constant_count = 0,
   %step = s_mov_b32 1
   %initial_sum = v_mov_b32 0
   %limit = s_load_dword %control_view, %start
-  %128 = s_cmp_lt_i32 %step, %limit
-  low.cond_br %128, ^_bb1, ^_bb8 : reg<amdgpu.scc>
+  %122 = s_cmp_lt_i32 %step, %limit
+  low.cond_br %122, ^_bb1, ^_bb8 : reg<amdgpu.scc>
 ^_bb1:
-  %loaded$130 = s_load_dword %input_view, %start
-  %131 = s_mov_b32 4
-  %132 = s_sub_u32 %limit, %step
-  %133 = s_mov_b32 2
-  %134 = s_lshr_b32 %132, %133
-  %135 = s_mul_i32 %134, %131
-  %136 = s_add_u32 %135, %step
-  %137 = v_mov_b32_copy %loaded$130
-  low.br ^_bb2(%step: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>, %137: reg<amdgpu.vgpr>)
-^_bb2(%111: reg<amdgpu.sgpr>, %112: reg<amdgpu.vgpr>, %113: reg<amdgpu.vgpr>):
-  %138 = s_cmp_lt_i32 %111, %136
-  low.cond_br %138, ^_bb3, ^_bb4 : reg<amdgpu.scc>
+  %loaded$124 = s_load_dword %input_view, %start
+  %125 = s_mov_b32 4
+  %126 = s_sub_u32 %limit, %step
+  %127 = s_mov_b32 2
+  %128 = s_lshr_b32 %126, %127
+  %129 = s_mul_i32 %128, %125
+  %130 = s_add_u32 %129, %step
+  %131 = v_mov_b32_copy %loaded$124
+  low.br ^_bb2(%step: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>, %131: reg<amdgpu.vgpr>)
+^_bb2(%106: reg<amdgpu.sgpr>, %107: reg<amdgpu.vgpr>, %108: reg<amdgpu.vgpr>):
+  %132 = s_cmp_lt_i32 %106, %130
+  low.cond_br %132, ^_bb3, ^_bb4 : reg<amdgpu.scc>
 ^_bb3:
-  %139 = s_lshl_b32_rhs_inline %111, 2
-  %140 = s_load_dwordx2 %input_view, %139
-  %loaded$141 = slice %140[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %loaded_1 = slice %140[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %133 = s_lshl_b32_rhs_inline %106, 2
+  %134 = s_load_dwordx2 %input_view, %133
+  %loaded$135 = slice %134[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %loaded_1 = slice %134[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
   low.schedule.fence
-  %next_sum$143 = v_add_f32 %112, %113
-  %loaded_2 = s_load_dword %input_view, %139 {offset = 8}
+  %next_sum$137 = v_add_f32 %107, %108
+  %loaded_2 = s_load_dword %input_view, %133 {offset = 8}
   low.schedule.fence
-  %next_sum_1 = v_add_f32 %loaded$141, %next_sum$143
-  %loaded_3 = s_load_dword %input_view, %139 {offset = 12}
+  %next_sum_1 = v_add_f32 %loaded$135, %next_sum$137
+  %loaded_3 = s_load_dword %input_view, %133 {offset = 12}
   low.schedule.fence
   %next_sum_2 = v_add_f32 %loaded_1, %next_sum_1
   low.schedule.fence
   %next_sum_3 = v_add_f32 %loaded_2, %next_sum_2
-  %151 = s_add_u32 %111, %131
-  %152 = v_mov_b32_copy %loaded_3
-  low.br ^_bb2(%151: reg<amdgpu.sgpr>, %next_sum_3: reg<amdgpu.vgpr>, %152: reg<amdgpu.vgpr>)
+  %145 = s_add_u32 %106, %125
+  %146 = v_mov_b32_copy %loaded_3
+  low.br ^_bb2(%145: reg<amdgpu.sgpr>, %next_sum_3: reg<amdgpu.vgpr>, %146: reg<amdgpu.vgpr>)
 ^_bb4:
-  low.br ^_bb5(%136: reg<amdgpu.sgpr>, %112: reg<amdgpu.vgpr>, %113: reg<amdgpu.vgpr>)
-^_bb5(%114: reg<amdgpu.sgpr>, %115: reg<amdgpu.vgpr>, %116: reg<amdgpu.vgpr>):
-  %153 = s_cmp_lt_i32 %114, %limit
-  low.cond_br %153, ^_bb6, ^_bb7 : reg<amdgpu.scc>
+  low.br ^_bb5(%130: reg<amdgpu.sgpr>, %107: reg<amdgpu.vgpr>, %108: reg<amdgpu.vgpr>)
+^_bb5(%109: reg<amdgpu.sgpr>, %110: reg<amdgpu.vgpr>, %111: reg<amdgpu.vgpr>):
+  %147 = s_cmp_lt_i32 %109, %limit
+  low.cond_br %147, ^_bb6, ^_bb7 : reg<amdgpu.scc>
 ^_bb6:
-  %154 = s_lshl_b32_rhs_inline %114, 2
-  %loaded$155 = s_load_dword %input_view, %154
-  %next_sum$156 = v_add_f32 %115, %116
-  %157 = s_add_u32 %114, %step
-  %158 = v_mov_b32_copy %loaded$155
-  low.br ^_bb5(%157: reg<amdgpu.sgpr>, %next_sum$156: reg<amdgpu.vgpr>, %158: reg<amdgpu.vgpr>)
+  %148 = s_lshl_b32_rhs_inline %109, 2
+  %loaded$149 = s_load_dword %input_view, %148
+  %next_sum$150 = v_add_f32 %110, %111
+  %151 = s_add_u32 %109, %step
+  %152 = v_mov_b32_copy %loaded$149
+  low.br ^_bb5(%151: reg<amdgpu.sgpr>, %next_sum$150: reg<amdgpu.vgpr>, %152: reg<amdgpu.vgpr>)
 ^_bb7:
-  %next_sum$159 = v_add_f32 %115, %116
-  low.br ^_bb12(%next_sum$159: reg<amdgpu.vgpr>)
+  %next_sum$153 = v_add_f32 %110, %111
+  low.br ^_bb12(%next_sum$153: reg<amdgpu.vgpr>)
 ^_bb8:
-  low.br ^_bb9(%start: reg<amdgpu.sgpr>, %initial_sum: reg<amdgpu.vgpr>)
-^_bb9(%117: reg<amdgpu.sgpr>, %118: reg<amdgpu.vgpr>):
-  %160 = s_cmp_lt_i32 %117, %limit
-  low.cond_br %160, ^_bb10, ^_bb11 : reg<amdgpu.scc>
+  %154 = s_cmp_lt_i32 %start, %limit
+  low.cond_br %154, ^_bb9, ^_bb10 : reg<amdgpu.scc>
+^_bb9:
+  %loaded$156 = s_load_dword %input_view, %start
+  %157 = v_mov_b32_copy %loaded$156
+  low.br ^_bb11(%157: reg<amdgpu.vgpr>)
 ^_bb10:
-  %loaded$162 = s_load_dword %input_view, %start
-  %next_sum$163 = v_add_f32 %loaded$162, %118
-  low.br ^_bb9(%step: reg<amdgpu.sgpr>, %next_sum$163: reg<amdgpu.vgpr>)
-^_bb11:
-  low.br ^_bb12(%118: reg<amdgpu.vgpr>)
+  low.br ^_bb11(%initial_sum: reg<amdgpu.vgpr>)
+^_bb11(%112: reg<amdgpu.vgpr>):
+  low.br ^_bb12(%112: reg<amdgpu.vgpr>)
 ^_bb12(%sum: reg<amdgpu.vgpr>):
   global_store_b32_saddr %initial_sum, %sum, %output_view
   return

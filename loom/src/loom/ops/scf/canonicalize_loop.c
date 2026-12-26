@@ -128,7 +128,9 @@ static bool loom_scf_for_yields_loop_carried_args(loom_op_t* op) {
 
 static bool loom_scf_for_has_at_most_one_trip_count(
     loom_op_t* op, loom_rewriter_t* rewriter) {
-  if (op->result_count != 0 || op->tied_result_count != 0) {
+  if (op->tied_result_count != 0 ||
+      (op->result_count != 0 &&
+       loom_scf_for_iter_args(op).count != op->result_count)) {
     return false;
   }
   if (loom_scf_for_pipeline_depth_is_present(op) ||
@@ -136,6 +138,13 @@ static bool loom_scf_for_has_at_most_one_trip_count(
       loom_scf_for_has_unroll_policy(op) ||
       loom_scf_for_has_unroll_schedule(op)) {
     return false;
+  }
+  const loom_value_id_t* results = loom_op_const_results(op);
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    if (loom_type_may_reference_values(
+            loom_module_value_type(rewriter->module, results[i]))) {
+      return false;
+    }
   }
   loom_value_facts_t lower_bound =
       loom_rewriter_value_facts(rewriter, loom_scf_for_lower_bound(op));
@@ -159,10 +168,11 @@ static bool loom_scf_for_has_at_most_one_trip_count(
   return next_iv_lower_bound >= upper_bound.range_hi;
 }
 
-// A resultless loop whose trip count is at most one for every bound in its
-// fact ranges executes its body once under `lower < upper`, otherwise zero
-// times. Guarding the body directly removes the backedge, loop-carried IV, and
-// per-iteration compare/exec-mask maintenance.
+// A loop whose trip count is at most one for every bound in its fact ranges
+// executes its body once under `lower < upper`, otherwise zero times. Guarding
+// the body directly removes the backedge, loop-carried IV, and per-iteration
+// compare/exec-mask maintenance; carried results select the yielded body
+// values or the initial values through the same condition.
 static iree_status_t loom_scf_for_conditionalize_at_most_one_trip(
     loom_op_t* op, loom_rewriter_t* rewriter) {
   if (!loom_scf_for_has_at_most_one_trip_count(op, rewriter)) {
@@ -174,9 +184,30 @@ static iree_status_t loom_scf_for_conditionalize_at_most_one_trip(
   }
   loom_op_t* old_yield = loom_scf_region_terminator(body);
   loom_block_t* body_block = loom_region_entry_block(body);
-  if (!old_yield || !body_block || body_block->arg_count != 1 ||
+  const uint16_t result_count = op->result_count;
+  const uint8_t expected_arg_count =
+      (uint8_t)(1u + (result_count != 0 ? result_count : 0u));
+  if (!old_yield || !body_block ||
+      body_block->arg_count != expected_arg_count ||
       body_block->first_op == old_yield) {
     return iree_ok_status();
+  }
+  const loom_value_slice_t iter_args = loom_scf_for_iter_args(op);
+  const loom_value_slice_t yielded = loom_scf_yield_values(old_yield);
+  if (yielded.count != result_count ||
+      (result_count != 0 && iter_args.count != result_count)) {
+    return iree_ok_status();
+  }
+
+  loom_type_t* result_types = NULL;
+  if (result_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, result_count, sizeof(*result_types),
+        (void**)&result_types));
+    const loom_value_id_t* results = loom_op_const_results(op);
+    for (uint16_t i = 0; i < result_count; ++i) {
+      result_types[i] = loom_module_value_type(rewriter->module, results[i]);
+    }
   }
 
   const loom_value_id_t lower = loom_scf_for_lower_bound(op);
@@ -188,17 +219,28 @@ static iree_status_t loom_scf_for_conditionalize_at_most_one_trip(
           ? LOOM_INDEX_CMP_PREDICATE_ULT
           : LOOM_INDEX_CMP_PREDICATE_SLT;
 
+  const loom_builder_ip_t outer_ip = loom_builder_save(&rewriter->builder);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
   loom_builder_set_before(&rewriter->builder, op);
   loom_op_t* compare = NULL;
   IREE_RETURN_IF_ERROR(loom_index_cmp_build(
       &rewriter->builder, predicate, lower, upper, op->location, &compare));
   loom_op_t* if_op = NULL;
   IREE_RETURN_IF_ERROR(loom_scf_if_build(
-      &rewriter->builder, /*build_flags=*/0, loom_index_cmp_result(compare),
-      NULL, 0, NULL, 0, op->location, &if_op));
+      &rewriter->builder,
+      result_count != 0 ? LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION : 0,
+      loom_index_cmp_result(compare), result_types, result_count, NULL, 0,
+      op->location, &if_op));
+  const loom_value_slice_t if_results = loom_scf_if_results(if_op);
 
   IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
       rewriter, loom_block_arg_id(body_block, 0), lower));
+  for (uint16_t i = 0; i < result_count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_with(
+        rewriter, loom_block_arg_id(body_block, (uint16_t)(1 + i)),
+        iter_args.values[i]));
+  }
 
   loom_block_t* then_block =
       loom_region_entry_block(loom_scf_if_then_region(if_op));
@@ -210,14 +252,28 @@ static iree_status_t loom_scf_for_conditionalize_at_most_one_trip(
     child = next;
   }
 
-  const loom_builder_ip_t saved_ip = loom_builder_save(&rewriter->builder);
   loom_builder_enter_region(&rewriter->builder, if_op,
                             loom_scf_if_then_region(if_op));
   loom_op_t* then_yield = NULL;
   IREE_RETURN_IF_ERROR(loom_scf_yield_build(
-      &rewriter->builder, NULL, 0, op->location, &then_yield));
-  loom_builder_restore(&rewriter->builder, saved_ip);
-  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, NULL, 0);
+      &rewriter->builder, yielded.values, yielded.count, op->location,
+      &then_yield));
+  if (result_count != 0) {
+    loom_builder_enter_region(&rewriter->builder, if_op,
+                              loom_scf_if_else_region(if_op));
+    loom_op_t* else_yield = NULL;
+    IREE_RETURN_IF_ERROR(loom_scf_yield_build(
+        &rewriter->builder, iter_args.values, iter_args.count,
+        op->location, &else_yield));
+  }
+  loom_builder_restore(&rewriter->builder, outer_ip);
+
+  if (result_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, if_results.values, result_count, value_checkpoint));
+  }
+  return loom_rewriter_replace_all_uses_and_erase(
+      rewriter, op, if_results.values, result_count);
 }
 
 static iree_status_t loom_scf_for_inline_single_trip(
