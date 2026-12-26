@@ -36,13 +36,14 @@ typedef struct loom_amdgpu_collective_combine_row_t {
   loom_amdgpu_descriptor_ref_t dpp16_descriptor_ref;
 } loom_amdgpu_collective_combine_row_t;
 
-#define LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(descriptor, identity) \
-  {                                                                      \
-      .flags = LOOM_AMDGPU_COLLECTIVE_COMBINE_ROW_INTEGER,               \
-      .descriptor_ref = descriptor,                                      \
-      .empty_prefix_bits = identity,                                     \
-      .legacy_descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,          \
-      .dpp16_descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,           \
+#define LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(                        \
+    descriptor, identity, legacy_dpp, dpp16)                               \
+  {                                                                        \
+      .flags = LOOM_AMDGPU_COLLECTIVE_COMBINE_ROW_INTEGER,                 \
+      .descriptor_ref = descriptor,                                        \
+      .empty_prefix_bits = identity,                                       \
+      .legacy_descriptor_ref = legacy_dpp,                                 \
+      .dpp16_descriptor_ref = dpp16,                                       \
   }
 
 #define LOOM_AMDGPU_COLLECTIVE_COMBINE_FLOAT_ROW(                          \
@@ -61,35 +62,53 @@ typedef struct loom_amdgpu_collective_combine_row_t {
 static const loom_amdgpu_collective_combine_row_t
     kLoomAmdgpuCollectiveCombineRows[LOOM_COMBINING_KIND_COUNT_] = {
         [LOOM_COMBINING_KIND_ADDI] = LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-            LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_U32, 0u),
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_U32, 0u,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_U32_DPP,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_U32_DPP16),
         [LOOM_COMBINING_KIND_ADDF] = LOOM_AMDGPU_COLLECTIVE_COMBINE_FLOAT_ROW(
             LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_F32, 0x80000000u, true,
             LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_F32_DPP,
             LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_F32_DPP16),
         [LOOM_COMBINING_KIND_MULI] = LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-            LOOM_AMDGPU_DESCRIPTOR_REF_V_MUL_LO_U32, 1u),
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_MUL_LO_U32, 1u,
+            LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
+            LOOM_AMDGPU_DESCRIPTOR_REF_NONE),
         [LOOM_COMBINING_KIND_MULF] = LOOM_AMDGPU_COLLECTIVE_COMBINE_FLOAT_ROW(
             LOOM_AMDGPU_DESCRIPTOR_REF_V_MUL_F32, 0x3f800000u, true,
             LOOM_AMDGPU_DESCRIPTOR_REF_V_MUL_F32_DPP,
             LOOM_AMDGPU_DESCRIPTOR_REF_V_MUL_F32_DPP16),
         [LOOM_COMBINING_KIND_MINSI] =
             LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_I32, (uint32_t)INT32_MAX),
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_I32, (uint32_t)INT32_MAX,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_I32_DPP,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_I32_DPP16),
         [LOOM_COMBINING_KIND_MAXSI] =
             LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_I32, (uint32_t)INT32_MIN),
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_I32, (uint32_t)INT32_MIN,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_I32_DPP,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_I32_DPP16),
         [LOOM_COMBINING_KIND_MINUI] =
             LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_U32, UINT32_MAX),
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_U32, UINT32_MAX,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_U32_DPP,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_U32_DPP16),
         [LOOM_COMBINING_KIND_MAXUI] =
             LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_U32, 0u),
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_U32, 0u,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_U32_DPP,
+                LOOM_AMDGPU_DESCRIPTOR_REF_V_MAX_U32_DPP16),
         [LOOM_COMBINING_KIND_ANDI] = LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-            LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32, UINT32_MAX),
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32, UINT32_MAX,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_DPP,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_AND_B32_DPP16),
         [LOOM_COMBINING_KIND_ORI] = LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-            LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, 0u),
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32, 0u,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32_DPP,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_OR_B32_DPP16),
         [LOOM_COMBINING_KIND_XORI] = LOOM_AMDGPU_COLLECTIVE_COMBINE_INTEGER_ROW(
-            LOOM_AMDGPU_DESCRIPTOR_REF_V_XOR_B32, 0u),
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_XOR_B32, 0u,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_XOR_B32_DPP,
+            LOOM_AMDGPU_DESCRIPTOR_REF_V_XOR_B32_DPP16),
         [LOOM_COMBINING_KIND_MINNUMF] =
             LOOM_AMDGPU_COLLECTIVE_COMBINE_FLOAT_ROW(
                 LOOM_AMDGPU_DESCRIPTOR_REF_V_MIN_F32, 0x7f800000u, false,

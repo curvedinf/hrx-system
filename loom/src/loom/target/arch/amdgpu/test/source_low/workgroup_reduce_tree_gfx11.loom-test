@@ -45,8 +45,8 @@ kernel.def @workgroup_tree_integer_leader() {
 }
 
 // ----
-CHECK: * = v_mov_b32_dpp16 * {dpp_ctrl = 321}
-CHECK: %reduced = v_min_u32 *
+CHECK: * = v_min_u32_dpp16 * {dpp_ctrl = 321}
+CHECK: %reduced = v_min_u32_dpp16 *
 CHECK-NOT: * = ds_bpermute_b32 *
 
 // ====

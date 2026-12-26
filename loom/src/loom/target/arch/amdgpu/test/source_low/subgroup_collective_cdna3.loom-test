@@ -358,32 +358,24 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %sum = concat(%58, %60, %62, %64) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
   %66 = slice %integer_values[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
   %67 = slice %integer_values[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %68 = v_mov_b32_dpp %66 {dpp_ctrl = 177}
-  %69 = v_min_i32 %66, %68
-  %70 = v_mov_b32_dpp %67 {dpp_ctrl = 177}
-  %71 = v_min_i32 %67, %70
-  %72 = v_mov_b32_dpp %69 {dpp_ctrl = 78}
-  %73 = v_min_i32 %69, %72
-  %74 = v_mov_b32_dpp %71 {dpp_ctrl = 78}
-  %75 = v_min_i32 %71, %74
-  %76 = v_mov_b32_dpp %73 {dpp_ctrl = 321}
-  %77 = v_min_i32 %73, %76
-  %78 = v_mov_b32_dpp %75 {dpp_ctrl = 321}
-  %79 = v_min_i32 %75, %78
-  %80 = v_mov_b32_dpp %77 {dpp_ctrl = 320}
-  %81 = v_min_i32 %77, %80
-  %82 = v_mov_b32_dpp %79 {dpp_ctrl = 320}
-  %83 = v_min_i32 %79, %82
-  %84 = v_xor_b32_src0_inline %lane, 16
-  %85 = v_lshlrev_b32_src0_inline %84, 2
-  %86 = ds_bpermute_b32 %85, %81
-  %87 = v_min_i32 %81, %86
-  %88 = ds_bpermute_b32 %85, %83
-  %89 = v_min_i32 %83, %88
-  %minimum = concat(%87, %89) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %91 = v_lshlrev_b32_src0_inline %lane, 4
-  global_store_dwordx4_saddr %91, %sum, %float_destination
-  %92 = v_lshlrev_b32_src0_inline %lane, 3
-  global_store_dwordx2_saddr %92, %minimum, %integer_destination
+  %68 = v_min_i32_dpp %66, %66 {dpp_ctrl = 177}
+  %69 = v_min_i32_dpp %67, %67 {dpp_ctrl = 177}
+  %70 = v_min_i32_dpp %68, %68 {dpp_ctrl = 78}
+  %71 = v_min_i32_dpp %69, %69 {dpp_ctrl = 78}
+  %72 = v_min_i32_dpp %70, %70 {dpp_ctrl = 321}
+  %73 = v_min_i32_dpp %71, %71 {dpp_ctrl = 321}
+  %74 = v_min_i32_dpp %72, %72 {dpp_ctrl = 320}
+  %75 = v_min_i32_dpp %73, %73 {dpp_ctrl = 320}
+  %76 = v_xor_b32_src0_inline %lane, 16
+  %77 = v_lshlrev_b32_src0_inline %76, 2
+  %78 = ds_bpermute_b32 %77, %74
+  %79 = v_min_i32 %74, %78
+  %80 = ds_bpermute_b32 %77, %75
+  %81 = v_min_i32 %75, %80
+  %minimum = concat(%79, %81) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %83 = v_lshlrev_b32_src0_inline %lane, 4
+  global_store_dwordx4_saddr %83, %sum, %float_destination
+  %84 = v_lshlrev_b32_src0_inline %lane, 3
+  global_store_dwordx2_saddr %84, %minimum, %integer_destination
   return
 }

@@ -341,6 +341,7 @@ def _cdna_core_overlays(
         *_v_binary_f16_overlays(),
         _v_med3_num_f32_overlay(),
         *_v_binary_f32_dpp_legacy_overlays(),
+        *_v_binary_integer_dpp_legacy_overlays(),
         *_v_fma_overlays(32),
         *(
             (
@@ -1176,6 +1177,7 @@ def _gfx11_core_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         *_v_binary_f16_overlays(),
         _v_med3_num_f32_overlay(),
         *_v_binary_f32_dpp16_overlays(),
+        *_v_binary_integer_dpp16_overlays(),
         *_v_subrev_f32_overlays(),
         *_v_fma_overlays(32),
         _v_fmaak_f32_overlay(),
@@ -2040,6 +2042,7 @@ def _rdna4_core_overlays(
             mnemonic="v_med3_num_f32",
         ),
         *_v_binary_f32_dpp16_overlays(),
+        *_v_binary_integer_dpp16_overlays(),
         *_v_subrev_f32_overlays(),
         *_s_float_arithmetic_overlays(),
         *_s_float_compare_overlays(),

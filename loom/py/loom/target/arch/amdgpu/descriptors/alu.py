@@ -3342,7 +3342,7 @@ def _v_commutative_binary_f16_overlay(
     )
 
 
-def _v_binary_f32_dpp_overlay(
+def _v_binary_dpp_overlay(
     *,
     descriptor_key: str,
     instruction_name: str,
@@ -3395,6 +3395,25 @@ def _v_binary_f32_dpp_overlay(
     )
 
 
+def _v_binary_f32_dpp_overlay(
+    *,
+    descriptor_key: str,
+    instruction_name: str,
+    mnemonic: str,
+    semantic_tag: str,
+    encoding_name: str,
+    encoding_condition: str,
+) -> AmdgpuDescriptorOverlay:
+    return _v_binary_dpp_overlay(
+        descriptor_key=descriptor_key,
+        instruction_name=instruction_name,
+        mnemonic=mnemonic,
+        semantic_tag=semantic_tag,
+        encoding_name=encoding_name,
+        encoding_condition=encoding_condition,
+    )
+
+
 def _v_binary_f32_dpp_variant_overlays(
     *,
     descriptor_suffix: str,
@@ -3432,6 +3451,56 @@ def _v_binary_f32_dpp16_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
         descriptor_suffix="dpp16",
         encoding_name="VOP2_VOP_DPP16",
         encoding_condition="has_dpp16",
+    )
+
+
+def _v_binary_integer_dpp_variant_overlays(
+    *,
+    descriptor_suffix: str,
+    encoding_name: str,
+    encoding_condition: str,
+    add_instruction_name: str = "V_ADD_U32",
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    # Integer VOP2 instructions share the legacy DPP and RDNA3+ DPP16
+    # encodings with the floating-point forms. MUL_LO_U32 has no DPP variant.
+    return tuple(
+        _v_binary_dpp_overlay(
+            descriptor_key=f"amdgpu.v_{operation}.{descriptor_suffix}",
+            instruction_name=instruction_name,
+            mnemonic=f"v_{operation}",
+            semantic_tag=semantic_tag,
+            encoding_name=encoding_name,
+            encoding_condition=encoding_condition,
+        )
+        for operation, instruction_name, semantic_tag in (
+            ("add_u32", add_instruction_name, "integer.add.u32"),
+            ("min_i32", "V_MIN_I32", "integer.min.i32"),
+            ("max_i32", "V_MAX_I32", "integer.max.i32"),
+            ("min_u32", "V_MIN_U32", "integer.min.u32"),
+            ("max_u32", "V_MAX_U32", "integer.max.u32"),
+            ("and_b32", "V_AND_B32", "integer.and.u32"),
+            ("or_b32", "V_OR_B32", "integer.or.u32"),
+            ("xor_b32", "V_XOR_B32", "integer.xor.u32"),
+        )
+    )
+
+
+def _v_binary_integer_dpp_legacy_overlays() -> (
+    tuple[AmdgpuDescriptorOverlay, ...]
+):
+    return _v_binary_integer_dpp_variant_overlays(
+        descriptor_suffix="dpp",
+        encoding_name="VOP2_VOP_DPP",
+        encoding_condition="has_dpp",
+    )
+
+
+def _v_binary_integer_dpp16_overlays() -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return _v_binary_integer_dpp_variant_overlays(
+        descriptor_suffix="dpp16",
+        encoding_name="VOP2_VOP_DPP16",
+        encoding_condition="has_dpp16",
+        add_instruction_name="V_ADD_NC_U32",
     )
 
 
@@ -8717,6 +8786,10 @@ __all__ = (
     "_v_binary_f32_dpp_legacy_overlays",
     "_v_binary_f32_dpp_overlay",
     "_v_binary_f32_dpp_variant_overlays",
+    "_v_binary_dpp_overlay",
+    "_v_binary_integer_dpp16_overlays",
+    "_v_binary_integer_dpp_legacy_overlays",
+    "_v_binary_integer_dpp_variant_overlays",
     "_v_binary_f32_overlay",
     "_v_binary_f32_operand_forms",
     "_v_binary_f32_overlays",

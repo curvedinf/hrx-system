@@ -44,26 +44,22 @@ low.kernel.def target<amdgpu.cdna3.core>(@target) abi_layout({constant_count = 0
   %34 = v_sub_u32 %15, %33
   %35 = v_cmp_ge_u32 %15, %33
   %36 = v_lshlrev_b32_src0_inline %34, 2
-  %37 = v_mov_b32_dpp %value {dpp_ctrl = 273}
-  %38 = v_add_u32 %value, %37
-  %39 = v_cndmask_b32 %value, %38, %19
-  %40 = v_mov_b32_dpp %39 {dpp_ctrl = 274}
-  %41 = v_add_u32 %39, %40
-  %42 = v_cndmask_b32 %39, %41, %22
-  %43 = v_mov_b32_dpp %42 {dpp_ctrl = 276}
-  %44 = v_add_u32 %42, %43
-  %45 = v_cndmask_b32 %42, %44, %25
-  %46 = v_mov_b32_dpp %45 {dpp_ctrl = 280}
-  %47 = v_add_u32 %45, %46
-  %48 = v_cndmask_b32 %45, %47, %28
-  %49 = ds_bpermute_b32 %32, %48 {offset = 60}
-  %50 = v_add_u32 %48, %49
-  %51 = v_cndmask_b32 %48, %50, %31
-  %52 = ds_bpermute_b32 %36, %51 {offset = 60}
-  %53 = v_add_u32 %51, %52
-  %result = v_cndmask_b32 %51, %53, %35
-  %55 = v_lshlrev_b32_src0_inline %item, 2
-  global_store_dword_saddr %55, %result, %destination
+  %37 = v_add_u32_dpp %value, %value {dpp_ctrl = 273}
+  %38 = v_cndmask_b32 %value, %37, %19
+  %39 = v_add_u32_dpp %38, %38 {dpp_ctrl = 274}
+  %40 = v_cndmask_b32 %38, %39, %22
+  %41 = v_add_u32_dpp %40, %40 {dpp_ctrl = 276}
+  %42 = v_cndmask_b32 %40, %41, %25
+  %43 = v_add_u32_dpp %42, %42 {dpp_ctrl = 280}
+  %44 = v_cndmask_b32 %42, %43, %28
+  %45 = ds_bpermute_b32 %32, %44 {offset = 60}
+  %46 = v_add_u32 %44, %45
+  %47 = v_cndmask_b32 %44, %46, %31
+  %48 = ds_bpermute_b32 %36, %47 {offset = 60}
+  %49 = v_add_u32 %47, %48
+  %result = v_cndmask_b32 %47, %49, %35
+  %51 = v_lshlrev_b32_src0_inline %item, 2
+  global_store_dword_saddr %51, %result, %destination
   return
 }
 

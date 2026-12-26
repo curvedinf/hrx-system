@@ -87,6 +87,65 @@ def test_commutative_immediate_family_declares_asymmetric_receiving_classes(
 
 
 @pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+def test_integer_dpp_forms_use_native_vop2_lane_crossing_encodings(
+    target: str,
+) -> None:
+    overlays = {
+        overlay.descriptor_key: overlay
+        for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+    }
+    expected = (
+        ("add_u32", "V_ADD_U32", "integer.add.u32"),
+        ("min_i32", "V_MIN_I32", "integer.min.i32"),
+        ("max_i32", "V_MAX_I32", "integer.max.i32"),
+        ("min_u32", "V_MIN_U32", "integer.min.u32"),
+        ("max_u32", "V_MAX_U32", "integer.max.u32"),
+        ("and_b32", "V_AND_B32", "integer.and.u32"),
+        ("or_b32", "V_OR_B32", "integer.or.u32"),
+        ("xor_b32", "V_XOR_B32", "integer.xor.u32"),
+    )
+    for operation, instruction_name, semantic_tag in expected:
+        matched = 0
+        for suffix, encoding_name in (
+            ("dpp", "VOP2_VOP_DPP"),
+            ("dpp16", "VOP2_VOP_DPP16"),
+        ):
+            overlay = overlays.get(f"amdgpu.v_{operation}.{suffix}")
+            if overlay is None:
+                continue
+            matched += 1
+            expected_instruction_name = (
+                "V_ADD_NC_U32"
+                if operation == "add_u32" and suffix == "dpp16"
+                else instruction_name
+            )
+            assert overlay.instruction_name == expected_instruction_name
+            assert overlay.semantic_tag == semantic_tag
+            assert overlay.encoding_name == encoding_name
+            assert tuple(
+                row.descriptor_operand.field_name for row in overlay.operands
+            ) == ("dst", "lhs", "rhs")
+            assert tuple(row.field_name for row in overlay.immediates) == (
+                "dpp_ctrl",
+            )
+            assert tuple(
+                field_name for field_name, _ in overlay.fixed_encoding_fields
+            ) == (
+                "SRC0",
+                "ROW_MASK",
+                "BANK_MASK",
+                "BOUND_CTRL",
+            )
+            # DPP combines must stay unordered among pure lane-crossing work.
+            assert len(overlay.effects) == 1
+            assert overlay.effects[0].kind is EffectKind.CONVERGENT
+            assert overlay.effects[0].flags == ()
+        assert matched == 1
+    assert "amdgpu.v_mul_lo_u32.dpp" not in overlays
+    assert "amdgpu.v_mul_lo_u32.dpp16" not in overlays
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
 def test_half_wave_exchange_has_a_convergent_vgpr_contract(target: str) -> None:
     overlays = {
         overlay.descriptor_key: overlay
