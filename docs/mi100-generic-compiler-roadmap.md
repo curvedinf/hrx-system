@@ -1729,3 +1729,109 @@ W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
 - Warmed prompt median `400.14 -> 399.42 ms` (`-0.18%`; the new run has
   wider spread `394.67-409.99 ms`), warmed decode median
   `50.351 -> 50.523 ms/step` (`+0.34%`).
+
+## Round 14 — CDNA ternary bitwise descriptors and packed-table merge fusion
+
+Date: 2026-12-26
+
+### Fuse shifted table-tree merge selectors with `V_AND_OR_B32`
+
+- `loom/py/loom/target/arch/amdgpu/descriptors/alu.py`: added CDNA VOP3
+  descriptors `amdgpu.v_lshl_or_b32`, `amdgpu.v_add_lshl_u32`,
+  `amdgpu.v_and_or_b32`, and `amdgpu.v_or3_b32`. Each exposes
+  SGPR/VGPR-capable `SRC0`/`SRC1`/`SRC2`, a VGPR result, a rematerializable
+  pure-integer constraint, and `DEAD_REMOVABLE`; the three-source VOP3 literal
+  forms are intentionally not added because CDNA does not have VOP3 literal
+  packets. `sets.py` includes these descriptors only in the shared CDNA core
+  overlay builder, covering CDNA1/2/3/4 and `gfx9_4_generic`, while RDNA3/4/5
+  sets stay unchanged. `contracts.py` registers the four overlays for future
+  source-to-low contract use.
+- `loom/src/loom/target/arch/amdgpu/lower/table.c`: for a packed-byte permute
+  tree with more than one merge, hoist the two merge constants once per low
+  block (`0x04040404` in a VGPR, `0x03020100` in an SGPR) and emit
+  `v_lshrrev_b32(index, selection_bit - 2)` followed by
+  `v_and_or_b32(shifted, mask, base)`. The previous sequence emitted
+  `v_and_b32_lit(index, 0x01010101 << selection_bit)`, a shift, and
+  `v_or_b32_lit(..., 0x03020100)`. Single-merge trees and targets without
+  `v_and_or_b32` retain the old sequence, so isolated single-lookup kernels
+  do not pay two constant materializations for one saved VALU.
+- This matches the packed byte-selector tables in
+  `../int8-vllm/csrc/attention/octave_format.cuh` (whose `codes & 0x07070707`
+  feeds `v_perm_b32` LUT trees) and the CDNA ternary-combine pattern in
+  `../int8-aiter/csrc/kernels/rope/rope_common.h` (`v_and_or_b32` merging a
+  masked vector into an existing result). No model package, kernel, or
+  quantization format is changed.
+- Tests: added
+  `descriptors_test.py::test_cdna_ternary_bitwise_descriptors_cover_vop3_sources`,
+  checking all four descriptors on CDNA1/2/3/4 and `gfx9_4_generic`, their
+  operand classes, rematerializable constraint, and absence on RDNA sets.
+  Updated `table_lookup_low_nibble_mask.loom-test` and
+  `packed_lookup_widths_cdna.loom-test` goldens; single-merge
+  `table_targets.loom-test` remains unchanged.
+
+Targeted verification:
+- `//loom/py/loom/target/arch/amdgpu:descriptor_integration_test` PASS.
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (471 passed,
+  3 skipped).
+- `//loom/src/loom/transforms/... //loom/src/loom/ops/... //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/... //loom/src/loom/target:pipeline_test`
+  PASS (1150 passed, 4 skipped).
+- Hardware bitwise differential `/tmp/r12_table_check.loom` with
+  `--scenario-correctness=true` PASS; grouped fixture
+  `/tmp/group_linked3.loom` with `--scenario-correctness=true` PASS
+  (`sample_count=1`, `failed_sample_count=0`).
+- Served package compile smoke: four-rank `ep4multi10` booted
+  05:04:49-05:04:56 UTC with `models=4 kernels=712 compile_errors=0
+  compile_warnings=0`.
+
+Isolated code-generation evidence:
+- Grouped MXFP4 fixture (`/tmp/group_linked3.loom`,
+  `/tmp/grp_r12_final` -> `/tmp/grp_r14_new`): 2508 -> 2464 instruction lines
+  (-44, -1.75%), VALU excluding `v_mov` 1848 -> 1792 (-56, -3.03%);
+  `v_and_or_b32` 0 -> 56, `v_or_b32` 58 -> 2, `v_and_b32` 150 -> 94,
+  `v_lshrrev_b32` 92 unchanged, `v_perm_b32` 168 unchanged; `v_mov_b32`
+  171 -> 179 (+8 materializations/copies), `s_mov_b32` 16 -> 20 (+4);
+  allocation assignments 2599 -> 2551. VGPR 97 -> 98, SGPR 42 -> 42, spills
+  0, scheduled peak live 97 -> 98, occupancy 20% unchanged. The direct
+  structural effect is one fewer VALU per table-tree merge after amortizing
+  two constants per block (56 old mask/or pairs replaced by 56 `v_and_or_b32`
+  plus 8 VGPR and 4 SGPR constants).
+- Macro64 fixture (`/tmp/macro64_r13` -> `/tmp/macro64_r14`): generated
+  assembly and compile report are byte-identical (634 listed instructions,
+  312 `v_*` instructions, 40 VGPR with 1 overhead unit, scheduled peak live
+  39, 60% occupancy, spills 0).
+
+Isolated timing (clean Round 13 binary `/tmp/lb_r13_new` vs Round 14 binary
+`/tmp/lb_r14_new`, interleaved three times on the shared 105 W-capped host):
+- Grouped fixture (`dispatch_complete`, batch 1, warmup 1, one measured
+  iteration): old p50 ns `[110058, 111248, 110128]` median 110128; new p50
+  ns `[108598, 112048, 106518]` median 108598 (-1.39%). Old mean ns
+  `[110834.9, 114438.8, 114261.7]` median 114261.7; new mean ns
+  `[109350.3, 115994.9, 109331.5]` median 109350.3 (-4.30%). The per-run
+  spread is large; the instruction-count and selector-op reductions are the
+  primary structural evidence.
+- Macro64 fixture, unchanged codegen (`dispatch_complete`, batch 8, warmup 2,
+  four measured iterations): old p50 ns `[354231, 354086, 352993]` median
+  354086; new p50 ns `[353846, 352868, 353796]` median 353796 (-0.08%). Old
+  mean ns `[353176.8, 352986.4, 352258.6]` median 352986.4; new mean ns
+  `[352886.3, 351971.2, 352835.8]` median 352835.8 (-0.04%), consistent with
+  identical generated code and run noise.
+
+##### Generated server diagnostic (Round 14 vs Round 13)
+
+Source committed at `802b65375f` before the probe. Four-rank `ep4multi10`
+booted at 05:04:49-05:04:56 UTC; probe ran 05:06:38-05:08:49 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and all
+eight content hashes are identical to `r13probe` (04:43:25-04:45:37 UTC).
+This is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
+1235 MHz in `r14probe` and 1502 MHz in `r13probe`, with 300-1235 MHz seen in
+`r14probe`).
+- W5 cold prompt median `5707.55 -> 5689.50 ms` (`-0.32%`; per-prompt
+  medians `5676.73/5707.55/5775.46 -> 5651.10/5689.50/5739.54 ms`), decode
+  median `46.984 -> 46.953 ms/step` (`-0.07%`; trial medians
+  `46.588/46.984/47.413 -> 46.591/46.953/47.302`).
+- 17.5k warm-prefix prompt median `35533.23 -> 35371.61 ms` (`-0.45%`),
+  warmed decode median `49.966 -> 50.021 ms/step` (`+0.11%`).
+- Warmed prompt median `399.42 -> 397.60 ms` (`-0.46%`; new run spread
+  `392.73-400.86 ms` vs old `394.67-409.99 ms`), warmed decode median
+  `50.523 -> 50.441 ms/step` (`-0.16%`).
