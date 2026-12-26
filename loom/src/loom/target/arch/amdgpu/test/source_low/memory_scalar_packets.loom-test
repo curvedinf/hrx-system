@@ -421,15 +421,14 @@ low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 0, direct_
   %24 = s_load_dwordx8 %view, %17 {offset = 64}
   %27 = v_mov_b32 0
   %28 = global_load_dwordx3_saddr %27, %view {offset = 96} : reg<amdgpu.vgpr x3>
-  %97 = slice %18[15] : reg<amdgpu.sgpr x16> -> reg<amdgpu.sgpr>
-  %63 = v_mov_b32_copy %97
-  %96 = slice %24[7] : reg<amdgpu.sgpr x8> -> reg<amdgpu.sgpr>
-  %81 = v_mov_b32_copy %96
+  %96 = slice %18[15] : reg<amdgpu.sgpr x16> -> reg<amdgpu.sgpr>
+  %63 = v_mov_b32_copy %96
+  %95 = slice %24[7] : reg<amdgpu.sgpr x8> -> reg<amdgpu.sgpr>
+  %81 = v_mov_b32_copy %95
   %c = slice %28[1] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
   %d = slice %28[2] : reg<amdgpu.vgpr x3> -> reg<amdgpu.vgpr>
-  %sum = v_add_u32 %63, %81
   %tail = v_add_u32 %c, %d
-  %total = v_add_u32 %sum, %tail
+  %total = v_add3_u32 %63, %81, %tail
   global_store_dword_saddr %27, %total, %result
   return
 }

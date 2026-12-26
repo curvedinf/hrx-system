@@ -127,8 +127,7 @@ low.kernel.def target<amdgpu.rdna4.core> abi_layout({constant_count = 0, direct_
   %18 = v_lshlrev_b32_src0_inline %lane, 2
   %value = global_load_b32_saddr %18, %values {scope = 2, th = 1}
   %conflict = global_load_b32_saddr %16, %values {offset = 4, scope = 2}
-  %partial = v_add_u32 %ready, %value
-  %sum = v_add_u32 %partial, %conflict
+  %sum = v_add3_u32 %ready, %value, %conflict
   global_store_b32_saddr %18, %sum, %result {scope = 2, th = 1}
   return
 }

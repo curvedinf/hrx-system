@@ -104,10 +104,9 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direc
   %left_value = global_load_b32_saddr<volatile> %34, %left_source
   %right_value = global_load_b32_saddr<volatile> %34, %right_source
   %50 = v_add_u32 %34, %40
-  %pair = v_add_u32 %left_value, %right_value
-  %next = v_add_u32 %total, %pair
-  %53 = s_add_u32 %row, %step
-  low.br ^_bb1(%53: reg<amdgpu.sgpr>, %next: reg<amdgpu.vgpr>, %50: reg<amdgpu.vgpr>)
+  %next = v_add3_u32 %left_value, %right_value, %total
+  %52 = s_add_u32 %row, %step
+  low.br ^_bb1(%52: reg<amdgpu.sgpr>, %next: reg<amdgpu.vgpr>, %50: reg<amdgpu.vgpr>)
 ^_bb3:
   global_store_b32_saddr %41, %total, %destination
   return

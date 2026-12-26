@@ -1,0 +1,92 @@
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+func.def @cdna_add3_vgpr(%a: i32, %b: i32, %c: i32) -> (i32) {
+  %partial = scalar.addi %a, %b : i32
+  %total = scalar.addi %partial, %c : i32
+  func.return %total : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_vgpr(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %total = v_add3_u32 %a, %b, %c
+  return %total
+}
+
+// ====
+
+func.def @cdna_add3_reordered(%a: i32, %b: i32, %c: i32) -> (i32) {
+  %partial = scalar.addi %a, %b : i32
+  %total = scalar.addi %c, %partial : i32
+  func.return %total : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_reordered(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %total = v_add3_u32 %a, %b, %c
+  return %total
+}
+
+// ====
+
+func.def @cdna_add3_constant(%a: i32, %b: i32) -> (i32) {
+  %partial = scalar.addi %a, %b : i32
+  %bias = scalar.constant 32767 : i32
+  %total = scalar.addi %partial, %bias : i32
+  func.return %total : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_constant(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %bias = s_mov_b32 32767
+  %total = v_add3_u32 %a, %b, %bias
+  return %total
+}
+
+// ====
+
+// Overflow contracts on the inner addition prevent replacing the pair with a
+// wrapping three-input add.
+func.def @cdna_add3_inner_nuw(%a: i32, %b: i32, %c: i32) -> (i32) {
+  %nuw_partial = scalar.addi<nuw> %a, %b : i32
+  %flagged = scalar.addi %nuw_partial, %c : i32
+  func.return %flagged : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_inner_nuw(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %nuw_partial = v_add_u32 %a, %b
+  %flagged = v_add_u32 %nuw_partial, %c
+  return %flagged
+}
+
+// ====
+
+// Overflow contracts on the outer addition block fusion as well.
+func.def @cdna_add3_outer_nsw(%a: i32, %b: i32, %c: i32) -> (i32) {
+  %partial = scalar.addi %a, %b : i32
+  %outer_nsw = scalar.addi<nsw> %partial, %c : i32
+  func.return %outer_nsw : i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_outer_nsw(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %partial = v_add_u32 %a, %b
+  %outer_nsw = v_add_u32 %partial, %c
+  return %outer_nsw
+}
+
+// ====
+
+// A partial sum with another observable user stays materialized.
+func.def @cdna_add3_shared_partial(%a: i32, %b: i32, %c: i32) -> (i32, i32) {
+  %partial = scalar.addi %a, %b : i32
+  %total = scalar.addi %partial, %c : i32
+  func.return %partial, %total : i32, i32
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna_add3_shared_partial(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>, %c: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %partial = v_add_u32 %a, %b
+  %total = v_add_u32 %partial, %c
+  return %partial, %total
+}

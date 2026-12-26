@@ -10,25 +10,23 @@ low.func.def target<amdgpu.gfx11.generic.core> abi(hal_kernel) @scalar_extf_f8e4
   %34 = v_bfe_i32_offset_width_inline %input {offset = 0, width = 8}
   %35 = s_mov_b32 127
   %36 = v_and_b32_lit %34, 127
-  %37 = v_add_u32 %36, %36
-  %38 = s_mov_b32 4294967288
-  %39 = v_add_u32 %38, %37
-  %40 = v_min_i32 %36, %39
-  %41 = v_add_u32 %40, %40
-  %42 = v_min_i32 %40, %41
-  %43 = v_add_u32 %42, %42
-  %44 = s_mov_b32 8
-  %45 = v_add_u32 %44, %43
-  %46 = v_min_i32 %42, %45
-  %47 = s_mov_b32 1006632960
-  %48 = v_lshlrev_b32_src0_inline %46, 20
-  %49 = v_add_u32 %47, %48
-  %51 = v_cmp_eq_i32_src1_inline %36 {rhs = 0}
-  %52 = v_cndmask_b32_src1_inline %49, %51 {true_value = 0}
-  %53 = v_and_b32_lit %34, 2147483648
-  %54 = v_or_b32 %52, %53
-  %56 = v_cmp_eq_i32 %36, %35
-  %converted = v_cndmask_b32_src1_lit %54, %56, 2143289344
+  %37 = s_mov_b32 4294967288
+  %38 = v_add3_u32 %36, %36, %37
+  %39 = v_min_i32 %36, %38
+  %40 = v_add_u32 %39, %39
+  %41 = v_min_i32 %39, %40
+  %42 = s_mov_b32 8
+  %43 = v_add3_u32 %41, %41, %42
+  %44 = v_min_i32 %41, %43
+  %45 = s_mov_b32 1006632960
+  %46 = v_lshlrev_b32_src0_inline %44, 20
+  %47 = v_add_u32 %45, %46
+  %49 = v_cmp_eq_i32_src1_inline %36 {rhs = 0}
+  %50 = v_cndmask_b32_src1_inline %47, %49 {true_value = 0}
+  %51 = v_and_b32_lit %34, 2147483648
+  %52 = v_or_b32 %50, %51
+  %54 = v_cmp_eq_i32 %36, %35
+  %converted = v_cndmask_b32_src1_lit %52, %54, 2143289344
   return %converted
 }
 

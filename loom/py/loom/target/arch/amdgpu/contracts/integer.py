@@ -46,6 +46,7 @@ from loom.target.contracts import (
     Buffer,
     ContractFragment,
     DescriptorEmitForm,
+    DescriptorOperandMaterialization,
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
@@ -54,6 +55,7 @@ from loom.target.contracts import (
     GuardDiagnostic,
     RecipeRule,
     Scalar,
+    SourceNode,
     TypePattern,
     ValueMaterializer,
     ValueProject,
@@ -128,6 +130,7 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_cmp_uge_u32",
     "amdgpu.v_cndmask_b32",
     "amdgpu.v_add_u32",
+    "amdgpu.v_add3_u32",
     "amdgpu.v_add_co_u32",
     "amdgpu.v_sub_u32",
     "amdgpu.v_sub_co_u32",
@@ -1846,6 +1849,54 @@ def _scalar_ctpopi_i32_rules() -> tuple[DescriptorRule, ...]:
     )
 
 
+
+def _scalar_add3_rules() -> tuple[DescriptorRule, ...]:
+    descriptor = _descriptor("amdgpu.v_add3_u32")
+    rules: list[DescriptorRule] = []
+    for parent_field, other_field in (("lhs", "rhs"), ("rhs", "lhs")):
+        producer = SourceNode.exclusive_definition(
+            "producer",
+            source_op=scalar_arithmetic.scalar_addi,
+            parent_operand=ValueRef.operand(parent_field),
+            node_result=ValueRef.result("result"),
+            guards=(
+                Guard.value_type("lhs", _I32),
+                Guard.value_type("rhs", _I32),
+                Guard.value_type("result", _I32),
+                Guard.instance_flags_has_none("overflow", "nsw"),
+                Guard.instance_flags_has_none("overflow", "nuw"),
+            ),
+        )
+        rules.append(
+            DescriptorRule(
+                source_op=scalar_arithmetic.scalar_addi,
+                descriptor=descriptor,
+                source_nodes=(producer,),
+                guards=(
+                    *_typed_binary_guards(_I32),
+                    Guard.low_value_register_class("result", "amdgpu.vgpr"),
+                    Guard.instance_flags_has_none("overflow", "nsw"),
+                    Guard.instance_flags_has_none("overflow", "nuw"),
+                    Guard.descriptor_available(descriptor),
+                ),
+                emit=(
+                    EmitDescriptorOp(
+                        descriptor=descriptor,
+                        operands={
+                            "a": ValueRef.operand("lhs", source_node="producer"),
+                            "b": ValueRef.operand("rhs", source_node="producer"),
+                            "c": ValueRef.operand(other_field),
+                        },
+                        results={"dst": ValueRef.result("result")},
+                        operand_materialization=(
+                            DescriptorOperandMaterialization.TARGET
+                        ),
+                    ),
+                ),
+            )
+        )
+    return tuple(rules)
+
 def _rules() -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = list(integer64_rules(_DESCRIPTOR_SET))
     for source_op, suffix in (
@@ -1901,6 +1952,7 @@ def _rules() -> tuple[DescriptorRule, ...]:
             sgpr_operand_orders=(("lhs", "rhs"), ("rhs", "lhs")),
         )
     )
+    rules.extend(_scalar_add3_rules())
     rules.extend(_scalar_fmai_rules())
     rules.extend(
         _i1_scalar_bool_bitwise_rules(
