@@ -1,0 +1,114 @@
+// RUN: pass combine
+
+// Contiguous static lane extracts fold back into a slice of their source.
+func.def @slice_low_half(%values: vector<16xi16>) -> (vector<8xi16>) {
+  %e0 = vector.extract %values[0] : vector<16xi16> -> i16
+  %e1 = vector.extract %values[1] : vector<16xi16> -> i16
+  %e2 = vector.extract %values[2] : vector<16xi16> -> i16
+  %e3 = vector.extract %values[3] : vector<16xi16> -> i16
+  %e4 = vector.extract %values[4] : vector<16xi16> -> i16
+  %e5 = vector.extract %values[5] : vector<16xi16> -> i16
+  %e6 = vector.extract %values[6] : vector<16xi16> -> i16
+  %e7 = vector.extract %values[7] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3, %e4, %e5, %e6, %e7 : vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ----
+func.def @slice_low_half(%values: vector<16xi16>) -> (vector<8xi16>) {
+  %result = vector.slice %values[0] : vector<16xi16> -> vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ====
+
+// Constant dynamic indices use the same contiguous slice folding.
+func.def @slice_high_half_with_constant_indices(%values: vector<16xi16>) -> (vector<8xi16>) {
+  %i0 = index.constant 8 : index
+  %i1 = index.constant 9 : index
+  %i2 = index.constant 10 : index
+  %i3 = index.constant 11 : index
+  %i4 = index.constant 12 : index
+  %i5 = index.constant 13 : index
+  %i6 = index.constant 14 : index
+  %i7 = index.constant 15 : index
+  %e0 = vector.extract %values[%i0] : vector<16xi16> -> i16
+  %e1 = vector.extract %values[%i1] : vector<16xi16> -> i16
+  %e2 = vector.extract %values[%i2] : vector<16xi16> -> i16
+  %e3 = vector.extract %values[%i3] : vector<16xi16> -> i16
+  %e4 = vector.extract %values[%i4] : vector<16xi16> -> i16
+  %e5 = vector.extract %values[%i5] : vector<16xi16> -> i16
+  %e6 = vector.extract %values[%i6] : vector<16xi16> -> i16
+  %e7 = vector.extract %values[%i7] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3, %e4, %e5, %e6, %e7 : vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ----
+func.def @slice_high_half_with_constant_indices(%values: vector<16xi16>) -> (vector<8xi16>) {
+  %result = vector.slice %values[8] : vector<16xi16> -> vector<8xi16>
+  func.return %result : vector<8xi16>
+}
+
+// ====
+
+// Non-contiguous lanes remain a vector construction.
+func.def @non_contiguous_lanes_stay_elements(%values: vector<16xi16>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<16xi16> -> i16
+  %e1 = vector.extract %values[1] : vector<16xi16> -> i16
+  %e2 = vector.extract %values[3] : vector<16xi16> -> i16
+  %e3 = vector.extract %values[4] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @non_contiguous_lanes_stay_elements(%values: vector<16xi16>) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[0] : vector<16xi16> -> i16
+  %e1 = vector.extract %values[1] : vector<16xi16> -> i16
+  %e2 = vector.extract %values[3] : vector<16xi16> -> i16
+  %e3 = vector.extract %values[4] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ====
+
+// Dynamic lane indices are not constant-position extracts.
+func.def @dynamic_lane_extracts_stay_elements(%values: vector<16xi16>, %i0: index, %i1: index, %i2: index, %i3: index) -> (vector<4xi16>) {
+  %e0 = vector.extract %values[%i0] : vector<16xi16> -> i16
+  %e1 = vector.extract %values[%i1] : vector<16xi16> -> i16
+  %e2 = vector.extract %values[%i2] : vector<16xi16> -> i16
+  %e3 = vector.extract %values[%i3] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @dynamic_lane_extracts_stay_elements(%values: vector<16xi16>, %i0: index, %i1: index, %i2: index, %i3: index) -> (vector<4xi16>) {
+  %11 = vector.from_elements %i0, %i1, %i2, %i3 : vector<4xindex>
+  %result = vector.table.lookup %values[%11] : vector<16xi16>, vector<4xindex> -> vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ====
+
+// Lanes extracted from different sources remain a vector construction.
+func.def @mixed_sources_stay_elements(%left: vector<16xi16>, %right: vector<16xi16>) -> (vector<4xi16>) {
+  %e0 = vector.extract %left[0] : vector<16xi16> -> i16
+  %e1 = vector.extract %right[1] : vector<16xi16> -> i16
+  %e2 = vector.extract %left[2] : vector<16xi16> -> i16
+  %e3 = vector.extract %right[3] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @mixed_sources_stay_elements(%left: vector<16xi16>, %right: vector<16xi16>) -> (vector<4xi16>) {
+  %e0 = vector.extract %left[0] : vector<16xi16> -> i16
+  %e1 = vector.extract %right[1] : vector<16xi16> -> i16
+  %e2 = vector.extract %left[2] : vector<16xi16> -> i16
+  %e3 = vector.extract %right[3] : vector<16xi16> -> i16
+  %result = vector.from_elements %e0, %e1, %e2, %e3 : vector<4xi16>
+  func.return %result : vector<4xi16>
+}

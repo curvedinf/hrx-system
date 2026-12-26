@@ -339,7 +339,7 @@ TEST(CleanupPatternsTest, ConfiguredProvidersCoverOwnedRoots) {
   EXPECT_EQ(loom_rewrite_pattern_registry_lookup_kind(
                 source_combine, LOOM_OP_VECTOR_FROM_ELEMENTS)
                 .count,
-            2u);
+            3u);
   EXPECT_EQ(loom_rewrite_pattern_registry_lookup_kind(
                 source_combine, LOOM_OP_VECTOR_TABLE_LOOKUP)
                 .count,

@@ -69,6 +69,7 @@ typedef struct loom_workgroup_rhs_layout_candidate_t {
   int64_t element_bytes;
   int64_t new_bytes;
   int64_t stride;
+  bool resize_allocation;
 } loom_workgroup_rhs_layout_candidate_t;
 
 typedef struct loom_workgroup_rhs_layout_collector_t {
@@ -138,7 +139,10 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
   int64_t rows = 0;
   int64_t columns = 0;
   int64_t element_bytes = 0;
+  bool all_byte_offsets_zero = true;
   bool has_rhs_fragment_load = false;
+  bool has_lhs_fragment_load = false;
+  bool has_fragment_store = false;
   const loom_use_t* use = NULL;
   loom_value_for_each_use(buffer_value, use) {
     loom_op_t* user_op = loom_use_user_op(*use);
@@ -148,7 +152,7 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
     }
     const loom_value_id_t byte_offset = loom_buffer_view_byte_offset(user_op);
     if (!loom_workgroup_rhs_layout_index_constant_zero(module, byte_offset)) {
-      return false;
+      all_byte_offsets_zero = false;
     }
     const loom_value_id_t view = loom_buffer_view_result(user_op);
     loom_value_t* view_value = loom_module_value(module, view);
@@ -189,10 +193,16 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
         return false;
       }
       has_allowed_use = true;
-      if (loom_vector_fragment_load_isa(view_user) &&
-          loom_vector_fragment_load_role(view_user) ==
-              LOOM_VECTOR_ROLE_RHS) {
-        has_rhs_fragment_load = true;
+      if (loom_vector_fragment_load_isa(view_user)) {
+        if (loom_vector_fragment_load_role(view_user) ==
+            LOOM_VECTOR_ROLE_RHS) {
+          has_rhs_fragment_load = true;
+        } else if (loom_vector_fragment_load_role(view_user) ==
+                   LOOM_VECTOR_ROLE_LHS) {
+          has_lhs_fragment_load = true;
+        }
+      } else if (loom_vector_fragment_store_isa(view_user)) {
+        has_fragment_store = true;
       }
     }
     if (!has_allowed_use) {
@@ -203,17 +213,37 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
   if (!has_rhs_fragment_load || view_count == 0) {
     return false;
   }
-  if (rows < 16 || columns < 16 ||
-      (columns * element_bytes) % LOOM_WORKGROUP_RHS_LAYOUT_BANK_PERIOD_BYTES !=
-          0 ||
-      LOOM_WORKGROUP_RHS_LAYOUT_PAD_BYTES % element_bytes != 0) {
+  if (rows < 16 || columns < 16) {
     return false;
   }
-  const int64_t pad_elements =
-      LOOM_WORKGROUP_RHS_LAYOUT_PAD_BYTES / element_bytes;
+  const bool bank_period_stride =
+      (columns * element_bytes) % LOOM_WORKGROUP_RHS_LAYOUT_BANK_PERIOD_BYTES ==
+      0;
+  // Bank-period strides need padding and storage growth, which is only safe
+  // when every view starts at offset zero. Smaller or non-bank-period strides
+  // can transpose in place whenever the transposed span fits inside the
+  // original row-major span; fragment loads then become contiguous without
+  // changing any view base offsets. Restrict the in-place transpose to
+  // buffers whose only fragment access is the RHS load so LHS fragments and
+  // stored fragments keep their existing layout.
+  const bool in_place_transpose =
+      !bank_period_stride && columns <= rows && !has_lhs_fragment_load &&
+      !has_fragment_store;
+  if (!bank_period_stride && !in_place_transpose) {
+    return false;
+  }
+  if (bank_period_stride &&
+      (!all_byte_offsets_zero ||
+       LOOM_WORKGROUP_RHS_LAYOUT_PAD_BYTES % element_bytes != 0)) {
+    return false;
+  }
+  const int64_t pad_elements = bank_period_stride
+                                   ? LOOM_WORKGROUP_RHS_LAYOUT_PAD_BYTES /
+                                         element_bytes
+                                   : 0;
   int64_t stride = 0;
   if (!iree_checked_add_i64(columns, pad_elements, &stride) ||
-      rows > stride) {
+      (bank_period_stride && rows > stride)) {
     return false;
   }
   int64_t row_span = 0;
@@ -232,18 +262,31 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
   if (!iree_checked_mul_i64(element_count, element_bytes, &required_bytes)) {
     return false;
   }
-  int64_t alignment = loom_buffer_alloca_base_alignment(alloca_op);
-  if (alignment <= 0) {
-    alignment = 1;
+  int64_t aligned_bytes = required_bytes;
+  if (bank_period_stride) {
+    int64_t alignment = loom_buffer_alloca_base_alignment(alloca_op);
+    if (alignment <= 0) {
+      alignment = 1;
+    }
+    if (alignment & (alignment - 1)) {
+      return false;
+    }
+    if (!iree_checked_add_i64(required_bytes, alignment - 1, &aligned_bytes)) {
+      return false;
+    }
+    aligned_bytes = (aligned_bytes / alignment) * alignment;
+  } else {
+    // The in-place transpose must not overlap neighboring views, so the
+    // transposed footprint must fit inside the original row-major footprint.
+    int64_t original_elements = 0;
+    int64_t original_bytes = 0;
+    if (!iree_checked_mul_i64(rows, columns, &original_elements) ||
+        !iree_checked_mul_i64(original_elements, element_bytes,
+                              &original_bytes) ||
+        required_bytes > original_bytes) {
+      return false;
+    }
   }
-  if (alignment & (alignment - 1)) {
-    return false;
-  }
-  int64_t aligned_bytes = 0;
-  if (!iree_checked_add_i64(required_bytes, alignment - 1, &aligned_bytes)) {
-    return false;
-  }
-  aligned_bytes = (aligned_bytes / alignment) * alignment;
 
   uint16_t byte_length_operand_index = 0;
   const loom_value_id_t* operands = loom_op_const_operands(alloca_op);
@@ -255,7 +298,7 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
       break;
     }
   }
-  if (!found_byte_length) {
+  if (bank_period_stride && !found_byte_length) {
     return false;
   }
 
@@ -283,6 +326,7 @@ static bool loom_workgroup_rhs_layout_candidate_collect(
           .element_bytes = element_bytes,
           .new_bytes = aligned_bytes,
           .stride = stride,
+          .resize_allocation = bank_period_stride,
       };
   return true;
 }
@@ -352,20 +396,23 @@ iree_status_t loom_workgroup_rhs_layout_run(loom_pass_t* pass,
       }
       const loom_value_id_t layout_value =
           loom_encoding_layout_strided_result(layout_op);
-      loom_op_t* size_op = NULL;
-      const loom_type_t byte_length_type = loom_module_value_type(
-          module, candidate->byte_length_value);
-      status = loom_index_constant_build(
-          &rewriter.builder, loom_attr_i64(candidate->new_bytes),
-          byte_length_type, candidate->alloca_op->location, &size_op);
-      if (!iree_status_is_ok(status)) {
-        break;
-      }
-      status = loom_rewriter_set_operand(
-          &rewriter, candidate->alloca_op, candidate->byte_length_operand_index,
-          loom_index_constant_result(size_op));
-      if (!iree_status_is_ok(status)) {
-        break;
+      if (candidate->resize_allocation) {
+        loom_op_t* size_op = NULL;
+        const loom_type_t byte_length_type = loom_module_value_type(
+            module, candidate->byte_length_value);
+        status = loom_index_constant_build(
+            &rewriter.builder, loom_attr_i64(candidate->new_bytes),
+            byte_length_type, candidate->alloca_op->location, &size_op);
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
+        status = loom_rewriter_set_operand(
+            &rewriter, candidate->alloca_op,
+            candidate->byte_length_operand_index,
+            loom_index_constant_result(size_op));
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
       }
       for (uint32_t j = 0; j < candidate->view_count; ++j) {
         loom_op_t* view_op = candidate->view_ops[j];

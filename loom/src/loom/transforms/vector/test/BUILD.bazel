@@ -33,6 +33,7 @@ loom_check_test_suite(
         "constant_literal_legalization.loom-test",
         "dynamic_extract.loom-test",
         "float8_legalization.loom-test",
+        "from_elements_slice.loom-test",
         "integer_cast.loom-test",
         "mask_range_relations.loom-test",
         "memory_footprint.loom-test",

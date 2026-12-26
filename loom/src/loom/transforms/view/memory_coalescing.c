@@ -8,6 +8,8 @@
 
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
+#include "loom/ops/buffer/ops.h"
+#include "loom/ops/index/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
@@ -225,6 +227,202 @@ static iree_status_t loom_view_memory_coalescing_axis_index_difference(
   }
   *out_difference = difference.constant;
   *out_exact = true;
+  return iree_ok_status();
+}
+
+static bool loom_view_memory_coalescing_offset_constant_mod_2_64(
+    const loom_module_t* module, loom_value_id_t value_id,
+    uint64_t* out_value) {
+  const loom_value_t* value = loom_module_value(module, value_id);
+  if (value == NULL || loom_value_is_block_arg(value)) {
+    return false;
+  }
+  const loom_op_t* op = loom_value_def_op(value);
+  if (op == NULL || !loom_index_constant_isa(op)) {
+    return false;
+  }
+  const loom_attribute_t attr = loom_index_constant_value(op);
+  if (attr.kind != LOOM_ATTR_I64) {
+    return false;
+  }
+  *out_value = (uint64_t)loom_attr_as_i64(attr);
+  return true;
+}
+
+// Computes |right_offset - left_offset| modulo 2^64 across offset-arithmetic
+// additions. Offset addition wraps in its unsigned carrier, so the modular
+// difference is sufficient to prove two small view spans disjoint.
+static bool loom_view_memory_coalescing_offset_difference_mod_2_64(
+    const loom_module_t* module, loom_value_id_t right_value,
+    loom_value_id_t left_value, uint32_t depth, uint64_t* out_difference) {
+  *out_difference = 0;
+  if (right_value == left_value) {
+    return true;
+  }
+  uint64_t right_constant = 0;
+  uint64_t left_constant = 0;
+  const bool right_is_constant =
+      loom_view_memory_coalescing_offset_constant_mod_2_64(
+          module, right_value, &right_constant);
+  const bool left_is_constant =
+      loom_view_memory_coalescing_offset_constant_mod_2_64(
+          module, left_value, &left_constant);
+  if (right_is_constant && left_is_constant) {
+    *out_difference = right_constant - left_constant;
+    return true;
+  }
+  if (depth >= 8) {
+    return false;
+  }
+  const loom_value_t* right = loom_module_value(module, right_value);
+  const loom_value_t* left = loom_module_value(module, left_value);
+  if (right != NULL && !loom_value_is_block_arg(right)) {
+    const loom_op_t* right_def = loom_value_def_op(right);
+    if (right_def != NULL && loom_index_add_isa(right_def)) {
+      const loom_value_id_t lhs = loom_index_add_lhs(right_def);
+      const loom_value_id_t rhs = loom_index_add_rhs(right_def);
+      uint64_t constant = 0;
+      if (loom_view_memory_coalescing_offset_constant_mod_2_64(module, lhs,
+                                                              &constant)) {
+        uint64_t inner = 0;
+        if (loom_view_memory_coalescing_offset_difference_mod_2_64(
+                module, rhs, left_value, depth + 1, &inner)) {
+          *out_difference = inner + constant;
+          return true;
+        }
+      }
+      if (loom_view_memory_coalescing_offset_constant_mod_2_64(module, rhs,
+                                                              &constant)) {
+        uint64_t inner = 0;
+        if (loom_view_memory_coalescing_offset_difference_mod_2_64(
+                module, lhs, left_value, depth + 1, &inner)) {
+          *out_difference = inner + constant;
+          return true;
+        }
+      }
+    }
+  }
+  if (left != NULL && !loom_value_is_block_arg(left)) {
+    const loom_op_t* left_def = loom_value_def_op(left);
+    if (left_def != NULL && loom_index_add_isa(left_def)) {
+      const loom_value_id_t lhs = loom_index_add_lhs(left_def);
+      const loom_value_id_t rhs = loom_index_add_rhs(left_def);
+      uint64_t constant = 0;
+      if (loom_view_memory_coalescing_offset_constant_mod_2_64(module, lhs,
+                                                              &constant)) {
+        uint64_t inner = 0;
+        if (loom_view_memory_coalescing_offset_difference_mod_2_64(
+                module, right_value, rhs, depth + 1, &inner)) {
+          *out_difference = inner - constant;
+          return true;
+        }
+      }
+      if (loom_view_memory_coalescing_offset_constant_mod_2_64(module, rhs,
+                                                              &constant)) {
+        uint64_t inner = 0;
+        if (loom_view_memory_coalescing_offset_difference_mod_2_64(
+                module, right_value, lhs, depth + 1, &inner)) {
+          *out_difference = inner - constant;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static iree_status_t loom_view_memory_coalescing_store_view_disjoint(
+    const loom_module_t* module,
+    loom_symbolic_expr_context_t* expression_context,
+    loom_value_id_t left_view, loom_value_id_t right_view,
+    bool* out_disjoint) {
+  *out_disjoint = false;
+  if (left_view == right_view || expression_context == NULL) {
+    return iree_ok_status();
+  }
+  const loom_value_t* left_value = loom_module_value(module, left_view);
+  const loom_value_t* right_value = loom_module_value(module, right_view);
+  if (left_value == NULL || right_value == NULL ||
+      loom_value_is_block_arg(left_value) ||
+      loom_value_is_block_arg(right_value)) {
+    return iree_ok_status();
+  }
+  const loom_op_t* left_def = loom_value_def_op(left_value);
+  const loom_op_t* right_def = loom_value_def_op(right_value);
+  if (left_def == NULL || right_def == NULL ||
+      !loom_buffer_view_isa(left_def) || !loom_buffer_view_isa(right_def)) {
+    return iree_ok_status();
+  }
+  if (loom_buffer_view_buffer(left_def) != loom_buffer_view_buffer(right_def)) {
+    return iree_ok_status();
+  }
+  int64_t left_span_bytes = 0;
+  int64_t right_span_bytes = 0;
+  const loom_type_t left_type = left_value->type;
+  const loom_type_t right_type = right_value->type;
+  if (!loom_type_is_view(left_type) || loom_type_rank(left_type) != 1 ||
+      loom_type_has_encoding(left_type) ||
+      loom_type_has_reference_element(left_type) ||
+      !loom_type_is_view(right_type) || loom_type_rank(right_type) != 1 ||
+      loom_type_has_encoding(right_type) ||
+      loom_type_has_reference_element(right_type) ||
+      loom_type_dim_is_dynamic_at(left_type, 0) ||
+      loom_type_dim_is_dynamic_at(right_type, 0)) {
+    return iree_ok_status();
+  }
+  const int64_t left_lanes = loom_type_dim_static_size_at(left_type, 0);
+  const int64_t right_lanes = loom_type_dim_static_size_at(right_type, 0);
+  const int32_t left_bits =
+      loom_scalar_type_bitwidth(loom_type_element_type(left_type));
+  const int32_t right_bits =
+      loom_scalar_type_bitwidth(loom_type_element_type(right_type));
+  if (left_lanes <= 0 || right_lanes <= 0 || left_bits <= 0 ||
+      right_bits <= 0 || (left_bits % 8) != 0 || (right_bits % 8) != 0) {
+    return iree_ok_status();
+  }
+  if (!iree_checked_mul_i64(left_lanes, left_bits / 8,
+                            &left_span_bytes) ||
+      !iree_checked_mul_i64(right_lanes, right_bits / 8,
+                            &right_span_bytes)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t left_offset = loom_buffer_view_byte_offset(left_def);
+  const loom_value_id_t right_offset = loom_buffer_view_byte_offset(right_def);
+  loom_symbolic_expr_t left_expression = {0};
+  loom_symbolic_expr_t right_expression = {0};
+  iree_status_t status = loom_symbolic_expr_from_value(
+      expression_context, left_offset, &left_expression);
+  if (!iree_status_is_ok(status)) return status;
+  status = loom_symbolic_expr_from_value(expression_context, right_offset,
+                                         &right_expression);
+  if (!iree_status_is_ok(status)) return status;
+  loom_symbolic_expr_t difference = {0};
+  const iree_status_t sub_status = loom_symbolic_expr_sub(
+      expression_context, &right_expression, &left_expression, &difference);
+  if (!iree_status_is_ok(sub_status)) {
+    return sub_status;
+  }
+  uint64_t modular_difference = 0;
+  bool has_modular_difference = false;
+  if (loom_symbolic_expr_is_constant(&difference)) {
+    modular_difference = (uint64_t)difference.constant;
+    has_modular_difference = true;
+  } else {
+    has_modular_difference =
+        loom_view_memory_coalescing_offset_difference_mod_2_64(
+            module, right_offset, left_offset, 0, &modular_difference);
+  }
+  if (!has_modular_difference) {
+    return iree_ok_status();
+  }
+  // Each access stays inside its view span. Two small spans are disjoint on
+  // the 2^64 offset ring when the right base starts at or after the end of
+  // the left span and its own end stays inside one wrap period.
+  const uint64_t left_span = (uint64_t)left_span_bytes;
+  const uint64_t right_span = (uint64_t)right_span_bytes;
+  const uint64_t max_start = UINT64_C(0) - right_span;
+  *out_disjoint = modular_difference >= left_span &&
+                  modular_difference <= max_start;
   return iree_ok_status();
 }
 
@@ -512,6 +710,19 @@ iree_status_t loom_view_store_coalescing_rewrite(
       cursor = previous_op;
       continue;
     }
+    if (loom_view_store_isa(previous_op) &&
+        loom_view_store_view(previous_op) != view &&
+        loom_view_memory_coalescing_memory_flags_allowed(
+            loom_view_store_memory_flags(previous_op))) {
+      bool disjoint = false;
+      IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_store_view_disjoint(
+          rewriter->module, expression_context, view,
+          loom_view_store_view(previous_op), &disjoint));
+      if (disjoint) {
+        cursor = previous_op;
+        continue;
+      }
+    }
     if (!loom_view_store_isa(previous_op) ||
         loom_view_store_memory_flags(previous_op) != memory_flags ||
         loom_view_store_view(previous_op) != view ||
@@ -549,6 +760,19 @@ iree_status_t loom_view_store_coalescing_rewrite(
                                                       next_op)) {
       cursor = next_op;
       continue;
+    }
+    if (loom_view_store_isa(next_op) &&
+        loom_view_store_view(next_op) != view &&
+        loom_view_memory_coalescing_memory_flags_allowed(
+            loom_view_store_memory_flags(next_op))) {
+      bool disjoint = false;
+      IREE_RETURN_IF_ERROR(loom_view_memory_coalescing_store_view_disjoint(
+          rewriter->module, expression_context, view,
+          loom_view_store_view(next_op), &disjoint));
+      if (disjoint) {
+        cursor = next_op;
+        continue;
+      }
     }
     if (!loom_view_store_isa(next_op) ||
         loom_view_store_memory_flags(next_op) != memory_flags ||

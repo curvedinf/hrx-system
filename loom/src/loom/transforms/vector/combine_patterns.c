@@ -304,6 +304,15 @@ static iree_status_t loom_vector_from_elements_combine_lanes_pattern(
   return loom_vector_from_elements_combine_lanes(op, rewriter, out_changed);
 }
 
+static iree_status_t loom_vector_from_elements_fold_slice_pattern(
+    const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, bool* out_changed) {
+  (void)pattern;
+  (void)context;
+  return loom_vector_from_elements_fold_contiguous_slice(op, rewriter,
+                                                         out_changed);
+}
+
 static iree_status_t loom_vector_insert_combine_elements_pattern(
     const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
     loom_rewriter_t* rewriter, bool* out_changed) {
@@ -570,6 +579,10 @@ static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
     {
         .root_kind = LOOM_OP_VECTOR_FROM_ELEMENTS,
         .match_and_rewrite = loom_vector_from_elements_combine_lanes_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FROM_ELEMENTS,
+        .match_and_rewrite = loom_vector_from_elements_fold_slice_pattern,
     },
     {
         .root_kind = LOOM_OP_VECTOR_FROM_ELEMENTS,

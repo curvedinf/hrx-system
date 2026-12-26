@@ -392,3 +392,84 @@ func.def @adjacent_f16_stores_across_scf_if_computed_value(%view: view<8xf16>, %
   vector.store %6, %view[0] : vector<2xf16>, view<8xf16>
   func.return
 }
+
+// ====
+
+func.def @interleaved_disjoint_views_coalesce_by_stream(%buffer: buffer, %base: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %half = index.constant 8 : offset
+  %other = index.add %base, %half : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%other] : buffer -> view<4xi16>
+  view.store %a0, %left[0] : i16, view<4xi16>
+  view.store %b0, %right[0] : i16, view<4xi16>
+  view.store %a1, %left[1] : i16, view<4xi16>
+  view.store %b1, %right[1] : i16, view<4xi16>
+  func.return
+}
+
+// ----
+func.def @interleaved_disjoint_views_coalesce_by_stream(%buffer: buffer, %base: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %half = index.constant 8 : offset
+  %other = index.add %base, %half : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%other] : buffer -> view<4xi16>
+  %11 = vector.from_elements %a0, %a1 : vector<2xi16>
+  vector.store %11, %left[0] : vector<2xi16>, view<4xi16>
+  %10 = vector.from_elements %b0, %b1 : vector<2xi16>
+  vector.store %10, %right[0] : vector<2xi16>, view<4xi16>
+  func.return
+}
+
+// ====
+
+func.def @interleaved_overlapping_views_stay_scalar(%buffer: buffer, %base: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %near = index.constant 4 : offset
+  %other = index.add %base, %near : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%other] : buffer -> view<4xi16>
+  view.store %a0, %left[0] : i16, view<4xi16>
+  view.store %b0, %right[0] : i16, view<4xi16>
+  view.store %a1, %left[1] : i16, view<4xi16>
+  view.store %b1, %right[1] : i16, view<4xi16>
+  func.return
+}
+
+// ----
+func.def @interleaved_overlapping_views_stay_scalar(%buffer: buffer, %base: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %near = index.constant 4 : offset
+  %other = index.add %base, %near : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%other] : buffer -> view<4xi16>
+  view.store %a0, %left[0] : i16, view<4xi16>
+  view.store %b0, %right[0] : i16, view<4xi16>
+  view.store %a1, %left[1] : i16, view<4xi16>
+  view.store %b1, %right[1] : i16, view<4xi16>
+  func.return
+}
+
+// ====
+
+func.def @interleaved_dynamic_offsets_stay_scalar(%buffer: buffer, %base: offset, %distance: index, %stride: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %other = index.scale %distance, %stride : index, offset -> offset
+  %right_at = index.add %base, %other : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%right_at] : buffer -> view<4xi16>
+  view.store %a0, %left[0] : i16, view<4xi16>
+  view.store %b0, %right[0] : i16, view<4xi16>
+  view.store %a1, %left[1] : i16, view<4xi16>
+  view.store %b1, %right[1] : i16, view<4xi16>
+  func.return
+}
+
+// ----
+func.def @interleaved_dynamic_offsets_stay_scalar(%buffer: buffer, %base: offset, %distance: index, %stride: offset, %a0: i16, %b0: i16, %a1: i16, %b1: i16) {
+  %other = index.scale %distance, %stride : index, offset -> offset
+  %right_at = index.add %base, %other : offset
+  %left = buffer.view %buffer[%base] : buffer -> view<4xi16>
+  %right = buffer.view %buffer[%right_at] : buffer -> view<4xi16>
+  view.store %a0, %left[0] : i16, view<4xi16>
+  view.store %b0, %right[0] : i16, view<4xi16>
+  view.store %a1, %left[1] : i16, view<4xi16>
+  view.store %b1, %right[1] : i16, view<4xi16>
+  func.return
+}

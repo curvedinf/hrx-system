@@ -50,40 +50,139 @@ kernel.def target(@target) @pads_rhs_workgroup_views() {
 
 // RUN: pass workgroup-rhs-layout
 
-// A row stride that is not a bank period is already distributed and stays
-// unchanged.
+// A non-bank-period transpose whose view span would grow beyond its original
+// footprint stays row-major.
 amdgpu.target<gfx908> @target
 
-kernel.def target(@target) @keeps_non_bank_period_stride() {
+kernel.def target(@target) @keeps_growing_non_bank_transpose() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%output: buffer) {
   %zero = index.constant 0 : offset
-  %bytes = index.constant 6144 : offset
+  %bytes = index.constant 1024 : offset
   %tile = index.constant 16 : index
   %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
-  %reader = buffer.view %storage[%zero] : buffer -> view<64x48xf16>
-  %out = buffer.view %output[%zero] : buffer -> view<64x48xf16>
-  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x48xf16> -> vector<16xf16>
-  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x48xf16>
+  %reader = buffer.view %storage[%zero] : buffer -> view<16x32xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<16x32xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<16x32xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<16x32xf16>
   kernel.return
 }
 
 // ----
 amdgpu.target<gfx908> @target
 
-kernel.def target(@target) @keeps_non_bank_period_stride() {
+kernel.def target(@target) @keeps_growing_non_bank_transpose() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%output: buffer) {
   %zero = index.constant 0 : offset
-  %bytes = index.constant 6144 : offset
+  %bytes = index.constant 1024 : offset
   %tile = index.constant 16 : index
   %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
-  %reader = buffer.view %storage[%zero] : buffer -> view<64x48xf16>
-  %out = buffer.view %output[%zero] : buffer -> view<64x48xf16>
-  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x48xf16> -> vector<16xf16>
-  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x48xf16>
+  %reader = buffer.view %storage[%zero] : buffer -> view<16x32xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<16x32xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<16x32xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<16x32xf16>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass workgroup-rhs-layout
+
+// A non-bank-period square view transposes in place with its span unchanged,
+// including views with nonzero base offsets.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @transposes_square_view_with_offsets() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %half = index.constant 512 : offset
+  %bytes = index.constant 1024 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<16x16xf16>
+  %other = buffer.view %storage[%half] : buffer -> view<16x16xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<16x16xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<16x16xf16>
+  %zeros = vector.splatf 0.0 : vector<16xf16>
+  vector.store %zeros, %other[0, 0] : vector<16xf16>, view<16x16xf16>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @transposes_square_view_with_offsets() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %half = index.constant 512 : offset
+  %bytes = index.constant 1024 : offset
+  %tile = index.constant 16 : index
+  %12 = encoding.layout.strided [1, 16] : encoding<layout>
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<16x16xf16, %12>
+  %other = buffer.view %storage[%half] : buffer -> view<16x16xf16, %12>
+  %out = buffer.view %output[%zero] : buffer -> view<16x16xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<16x16xf16, %12> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<16x16xf16>
+  %zeros = vector.splatf 0.0 : vector<16xf16>
+  vector.store %zeros, %other[0, 0] : vector<16xf16>, view<16x16xf16, %12>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass workgroup-rhs-layout
+
+// An allocation whose views also include an LHS fragment load keeps its
+// existing layout.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_lhs_fragment_layout() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %half = index.constant 512 : offset
+  %bytes = index.constant 1024 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %lhs_reader = buffer.view %storage[%zero] : buffer -> view<16x16xf16>
+  %rhs_reader = buffer.view %storage[%half] : buffer -> view<16x16xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<16x16xf16>
+  %a = vector.fragment.load<lhs> %lhs_reader[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  %b = vector.fragment.load<rhs> %rhs_reader[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  vector.store %a, %out[0, 0] : vector<16xf16>, view<16x16xf16>
+  vector.store %b, %out[0, 0] : vector<16xf16>, view<16x16xf16>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_lhs_fragment_layout() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %half = index.constant 512 : offset
+  %bytes = index.constant 1024 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %lhs_reader = buffer.view %storage[%zero] : buffer -> view<16x16xf16>
+  %rhs_reader = buffer.view %storage[%half] : buffer -> view<16x16xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<16x16xf16>
+  %a = vector.fragment.load<lhs> %lhs_reader[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  %b = vector.fragment.load<rhs> %rhs_reader[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  vector.store %a, %out[0, 0] : vector<16xf16>, view<16x16xf16>
+  vector.store %b, %out[0, 0] : vector<16xf16>, view<16x16xf16>
   kernel.return
 }
 

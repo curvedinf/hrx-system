@@ -132,6 +132,13 @@ iree_status_t loom_vector_from_elements_fold_source(loom_op_t* op,
                                                     loom_rewriter_t* rewriter,
                                                     bool* out_changed);
 
+// Folds a vector.from_elements of contiguous static lane extracts from one
+// vector into a vector.slice of that source. Only run before target
+// legalization so scalar-fallback decomposition remains decomposed when
+// canonicalized.
+iree_status_t loom_vector_from_elements_fold_contiguous_slice(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed);
+
 // Combines identical scalar rounding/conversion chains on ordered source lanes
 // into elementwise vector operations. Only run before target legalization:
 // scalarization deliberately decomposes these operations into the same chains.

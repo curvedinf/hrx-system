@@ -111,13 +111,13 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %49 = v_mov_b32_copy %word
   %selected = v_cndmask_b32_src0_inline %49, %mask {false_value = 1}
   %51 = v_mov_b32_copy %incremented
-  %52 = v_lshlrev_b32_src0_inline %lane, 3
-  global_store_b32_saddr %52, %51, %word_results
-  global_store_b32_saddr %52, %selected, %word_results {offset = 4}
+  %52 = concat(%51, %selected) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %53 = v_lshlrev_b32_src0_inline %lane, 3
+  global_store_b64_saddr %53, %52, %word_results
   %55 = v_mov_b32_copy %44
   %57 = v_mov_b32_copy %46
   %58 = concat(%55, %57) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  global_store_b64_saddr %52, %58, %pair_results
+  global_store_b64_saddr %53, %58, %pair_results
   return
 }
 

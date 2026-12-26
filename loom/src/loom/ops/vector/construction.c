@@ -1160,12 +1160,13 @@ static bool loom_vector_describe_scalar_lane_chain_step(
          loom_type_is_scalar(out_step->result_type);
 }
 
-static bool loom_vector_value_is_static_lane_extract(
+static bool loom_vector_value_get_static_lane_extract(
     const loom_rewriter_t* rewriter, loom_value_id_t value_id,
-    iree_host_size_t expected_lane, loom_value_id_t* out_source,
-    loom_type_t* out_source_type) {
+    loom_value_id_t* out_source, loom_type_t* out_source_type,
+    int64_t* out_lane) {
   *out_source = LOOM_VALUE_ID_INVALID;
   *out_source_type = loom_type_none();
+  *out_lane = 0;
 
   loom_op_t* extract_op = NULL;
   if (!loom_vector_value_def_op(rewriter, value_id, &extract_op) ||
@@ -1177,15 +1178,27 @@ static bool loom_vector_value_is_static_lane_extract(
   loom_attribute_t static_indices =
       loom_vector_extract_static_indices(extract_op);
   if (static_indices.kind != LOOM_ATTR_I64_ARRAY || static_indices.count != 1 ||
-      static_indices.i64_array[0] < 0 ||
-      (iree_host_size_t)static_indices.i64_array[0] != expected_lane) {
+      static_indices.i64_array[0] < 0) {
     return false;
   }
 
   loom_value_id_t source = loom_vector_extract_source(extract_op);
   *out_source = source;
   *out_source_type = loom_module_value_type(rewriter->module, source);
+  *out_lane = static_indices.i64_array[0];
   return true;
+}
+
+static bool loom_vector_value_is_static_lane_extract(
+    const loom_rewriter_t* rewriter, loom_value_id_t value_id,
+    iree_host_size_t expected_lane, loom_value_id_t* out_source,
+    loom_type_t* out_source_type) {
+  int64_t lane = 0;
+  if (!loom_vector_value_get_static_lane_extract(
+          rewriter, value_id, out_source, out_source_type, &lane)) {
+    return false;
+  }
+  return (iree_host_size_t)lane == expected_lane;
 }
 
 iree_status_t loom_vector_from_elements_fold_source(loom_op_t* op,
@@ -1220,6 +1233,104 @@ iree_status_t loom_vector_from_elements_fold_source(loom_op_t* op,
   }
   IREE_RETURN_IF_ERROR(
       loom_rewriter_replace_all_uses_and_erase(rewriter, op, &source, 1));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
+static bool loom_vector_value_get_lane_extract_with_facts(
+    const loom_rewriter_t* rewriter, loom_value_id_t value_id,
+    loom_value_id_t* out_source, loom_type_t* out_source_type,
+    int64_t* out_lane) {
+  *out_source = LOOM_VALUE_ID_INVALID;
+  *out_source_type = loom_type_none();
+  *out_lane = 0;
+  loom_op_t* extract_op = NULL;
+  if (!loom_vector_value_def_op(rewriter, value_id, &extract_op) ||
+      !loom_vector_extract_isa(extract_op)) {
+    return false;
+  }
+  const loom_value_slice_t indices = loom_vector_extract_indices(extract_op);
+  if (indices.count == 0) {
+    return loom_vector_value_get_static_lane_extract(
+               rewriter, value_id, out_source, out_source_type, out_lane) &&
+           loom_type_rank(*out_source_type) == 1;
+  }
+  if (indices.count != 1 || rewriter->fact_table == NULL) {
+    return false;
+  }
+  int64_t lane = 0;
+  if (!loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(rewriter->fact_table,
+                                       indices.values[0]),
+          &lane) ||
+      lane < 0) {
+    return false;
+  }
+  const loom_value_id_t source = loom_vector_extract_source(extract_op);
+  const loom_type_t source_type =
+      loom_module_value_type(rewriter->module, source);
+  if (loom_type_rank(source_type) != 1) {
+    return false;
+  }
+  *out_source = source;
+  *out_source_type = source_type;
+  *out_lane = lane;
+  return true;
+}
+
+iree_status_t loom_vector_from_elements_fold_contiguous_slice(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  const loom_value_slice_t elements = loom_vector_from_elements_elements(op);
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_vector_from_elements_result(op));
+  int64_t lane_count = 0;
+  if (!loom_vector_type_is_static_1d_vector(result_type, &lane_count) ||
+      lane_count == 0 || lane_count != (int64_t)elements.count) {
+    return iree_ok_status();
+  }
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  loom_type_t source_type = loom_type_none();
+  int64_t first_lane = 0;
+  if (!loom_vector_value_get_lane_extract_with_facts(
+          rewriter, elements.values[0], &source, &source_type, &first_lane)) {
+    return iree_ok_status();
+  }
+  int64_t source_lane_count = 0;
+  if (!loom_vector_type_is_static_1d_vector(source_type,
+                                            &source_lane_count) ||
+      loom_type_element_type(source_type) !=
+          loom_type_element_type(result_type) ||
+      first_lane > source_lane_count - lane_count) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t lane = 1; lane < elements.count; ++lane) {
+    loom_value_id_t lane_source = LOOM_VALUE_ID_INVALID;
+    loom_type_t lane_source_type = loom_type_none();
+    int64_t lane_index = 0;
+    if (!loom_vector_value_get_lane_extract_with_facts(
+            rewriter, elements.values[lane], &lane_source,
+            &lane_source_type, &lane_index) ||
+        lane_source != source ||
+        !loom_type_equal(lane_source_type, source_type) ||
+        lane_index != first_lane + (int64_t)lane) {
+      return iree_ok_status();
+    }
+  }
+  if (first_lane == 0 && loom_type_equal(source_type, result_type)) {
+    IREE_RETURN_IF_ERROR(
+        loom_rewriter_replace_all_uses_and_erase(rewriter, op, &source, 1));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* slice_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+      &rewriter->builder, source, NULL, 0, &first_lane, 1, result_type,
+      op->location, &slice_op));
+  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
+      op, rewriter, slice_op, checkpoint));
   *out_changed = true;
   return iree_ok_status();
 }
