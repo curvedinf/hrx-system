@@ -1224,3 +1224,12 @@ Isolated code-generation evidence:
   warmup 1, 4 measured iterations): instruction count 1194 -> 1189 versus the
   Round 5 record, VALU 515 / VGPR 76 / occupancy 20% / barriers 11 unchanged;
   p50 2303.5 -> 2298.96 us (within single-arm run variance).
+
+Served greedy diagnostic (`r8probe`, source revision `6a3f4fcb0f`, 02:44–02:48
+UTC, compared against `r7probe` revision `8a328ab31a`):
+- W5 cold prompt median 6023.88 -> 6042.51 ms (+0.31%), decode median 49.168
+  -> 49.160 ms/step (-0.02%); 17.5k warm-prefix median 37312.33 -> 37479.39 ms
+  (+0.45%); warmed prompt median 422.77 -> 424.35 ms, warmed decode median
+  52.860 -> 52.807 ms/step (-0.10%). All content hashes identical. Neutral
+  within single-arm sequential run variance on the 105 W-capped host; the
+  isolated wait-instruction reduction above is the direct structural evidence.
