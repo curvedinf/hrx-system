@@ -300,60 +300,60 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %base_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %strength_view = resource<hal_binding> {extent = 4, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output_view = resource<hal_binding> {extent = 512, index = 2, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %26 = v_and_b32_src0_inline %22, 15
-  %27 = v_lshlrev_b32_src0_inline %26, 5
-  %28 = v_lshrrev_b32_src0_inline %22, 4
-  %29 = v_lshl_add_u32_shift_imm %28, %27, 1
-  %30 = global_load_d16_b16_saddr %29, %base_view
-  %31 = v_bfe_u32_offset_0_width_inline_low16 %30
-  %32 = global_load_d16_b16_saddr %29, %base_view {offset = 4}
+  %26 = s_mov_b32 0
+  %scale = s_load_dword %strength_view, %26
+  %28 = v_and_b32_src0_inline %22, 15
+  %29 = v_lshlrev_b32_src0_inline %28, 5
+  %30 = v_lshrrev_b32_src0_inline %22, 4
+  %31 = v_lshl_add_u32_shift_imm %30, %29, 1
+  %32 = global_load_d16_b16_saddr %31, %base_view
   %33 = v_bfe_u32_offset_0_width_inline_low16 %32
-  %34 = v_lshlrev_b32_src0_inline %33, 16
-  %35 = v_or_b32 %31, %34
-  %36 = global_load_d16_b16_saddr %29, %base_view {offset = 8}
-  %37 = v_bfe_u32_offset_0_width_inline_low16 %36
-  %38 = global_load_d16_b16_saddr %29, %base_view {offset = 12}
+  %34 = global_load_d16_b16_saddr %31, %base_view {offset = 4}
+  %35 = v_bfe_u32_offset_0_width_inline_low16 %34
+  %36 = v_lshlrev_b32_src0_inline %35, 16
+  %37 = v_or_b32 %33, %36
+  %38 = global_load_d16_b16_saddr %31, %base_view {offset = 8}
   %39 = v_bfe_u32_offset_0_width_inline_low16 %38
-  %40 = v_lshlrev_b32_src0_inline %39, 16
-  %41 = v_or_b32 %37, %40
-  %42 = global_load_d16_b16_saddr %29, %base_view {offset = 16}
-  %43 = v_bfe_u32_offset_0_width_inline_low16 %42
-  %44 = global_load_d16_b16_saddr %29, %base_view {offset = 20}
+  %40 = global_load_d16_b16_saddr %31, %base_view {offset = 12}
+  %41 = v_bfe_u32_offset_0_width_inline_low16 %40
+  %42 = v_lshlrev_b32_src0_inline %41, 16
+  %43 = v_or_b32 %39, %42
+  %44 = global_load_d16_b16_saddr %31, %base_view {offset = 16}
   %45 = v_bfe_u32_offset_0_width_inline_low16 %44
-  %46 = v_lshlrev_b32_src0_inline %45, 16
-  %47 = v_or_b32 %43, %46
-  %48 = global_load_d16_b16_saddr %29, %base_view {offset = 24}
-  %49 = v_bfe_u32_offset_0_width_inline_low16 %48
-  %50 = global_load_d16_b16_saddr %29, %base_view {offset = 28}
+  %46 = global_load_d16_b16_saddr %31, %base_view {offset = 20}
+  %47 = v_bfe_u32_offset_0_width_inline_low16 %46
+  %48 = v_lshlrev_b32_src0_inline %47, 16
+  %49 = v_or_b32 %45, %48
+  %50 = global_load_d16_b16_saddr %31, %base_view {offset = 24}
   %51 = v_bfe_u32_offset_0_width_inline_low16 %50
-  %52 = v_lshlrev_b32_src0_inline %51, 16
-  %53 = v_or_b32 %49, %52
-  %56 = v_lshlrev_b32_src0_16_low16 %35
-  %58 = v_and_b32_lit %35, 4294901760
-  %60 = v_lshlrev_b32_src0_16_low16 %41
-  %62 = v_and_b32_lit %41, 4294901760
-  %64 = v_lshlrev_b32_src0_16_low16 %47
-  %66 = v_and_b32_lit %47, 4294901760
-  %68 = v_lshlrev_b32_src0_16_low16 %53
-  %70 = v_and_b32_lit %53, 4294901760
-  %72 = s_mov_b32 0
-  %scale = s_load_dword %strength_view, %72
+  %52 = global_load_d16_b16_saddr %31, %base_view {offset = 28}
+  %53 = v_bfe_u32_offset_0_width_inline_low16 %52
+  %54 = v_lshlrev_b32_src0_inline %53, 16
+  %55 = v_or_b32 %51, %54
+  %58 = v_lshlrev_b32_src0_16_low16 %37
+  %60 = v_and_b32_lit %37, 4294901760
+  %62 = v_lshlrev_b32_src0_16_low16 %43
+  %64 = v_and_b32_lit %43, 4294901760
+  %66 = v_lshlrev_b32_src0_16_low16 %49
+  %68 = v_and_b32_lit %49, 4294901760
+  %70 = v_lshlrev_b32_src0_16_low16 %55
+  %72 = v_and_b32_lit %55, 4294901760
   %disabled = v_cmp_eq_f32_src1_inline %scale {rhs = "f32_0_0"}
   %75 = s_mov_b64_exec_read
   %76, %77 = s_and_b64_scc %disabled, %75
   low.cond_br %77, ^_bb1, ^_bb2 : reg<amdgpu.scc>
 ^_bb1:
-  low.br ^_bb3(%56: reg<amdgpu.vgpr>, %58: reg<amdgpu.vgpr>, %60: reg<amdgpu.vgpr>, %62: reg<amdgpu.vgpr>, %64: reg<amdgpu.vgpr>, %66: reg<amdgpu.vgpr>, %68: reg<amdgpu.vgpr>, %70: reg<amdgpu.vgpr>)
+  low.br ^_bb3(%58: reg<amdgpu.vgpr>, %60: reg<amdgpu.vgpr>, %62: reg<amdgpu.vgpr>, %64: reg<amdgpu.vgpr>, %66: reg<amdgpu.vgpr>, %68: reg<amdgpu.vgpr>, %70: reg<amdgpu.vgpr>, %72: reg<amdgpu.vgpr>)
 ^_bb2:
   %78 = v_mov_b32_copy %scale
-  %82 = v_mul_f32 %56, %78
-  %85 = v_mul_f32 %58, %78
-  %88 = v_mul_f32 %60, %78
-  %91 = v_mul_f32 %62, %78
-  %94 = v_mul_f32 %64, %78
-  %97 = v_mul_f32 %66, %78
-  %100 = v_mul_f32 %68, %78
-  %103 = v_mul_f32 %70, %78
+  %82 = v_mul_f32 %58, %78
+  %85 = v_mul_f32 %60, %78
+  %88 = v_mul_f32 %62, %78
+  %91 = v_mul_f32 %64, %78
+  %94 = v_mul_f32 %66, %78
+  %97 = v_mul_f32 %68, %78
+  %100 = v_mul_f32 %70, %78
+  %103 = v_mul_f32 %72, %78
   low.br ^_bb3(%82: reg<amdgpu.vgpr>, %85: reg<amdgpu.vgpr>, %88: reg<amdgpu.vgpr>, %91: reg<amdgpu.vgpr>, %94: reg<amdgpu.vgpr>, %97: reg<amdgpu.vgpr>, %100: reg<amdgpu.vgpr>, %103: reg<amdgpu.vgpr>)
 ^_bb3(%173: reg<amdgpu.vgpr>, %174: reg<amdgpu.vgpr>, %175: reg<amdgpu.vgpr>, %176: reg<amdgpu.vgpr>, %177: reg<amdgpu.vgpr>, %178: reg<amdgpu.vgpr>, %179: reg<amdgpu.vgpr>, %180: reg<amdgpu.vgpr>):
   %110 = v_lshrrev_b32_src0_inline %173, 16
@@ -363,7 +363,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %114 = v_cmp_u_f32 %173, %173
   %115 = v_or_b32_src0_inline %110, 64
   %116 = v_cndmask_b32 %113, %115, %114
-  global_store_short_saddr %29, %116, %output_view
+  global_store_short_saddr %31, %116, %output_view
   %118 = v_lshrrev_b32_src0_inline %174, 16
   %119 = v_and_b32_src0_inline %118, 1
   %120 = v_add3_u32_src2_lit %174, %119, 32767
@@ -371,7 +371,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %122 = v_cmp_u_f32 %174, %174
   %123 = v_or_b32_src0_inline %118, 64
   %124 = v_cndmask_b32 %121, %123, %122
-  global_store_short_saddr %29, %124, %output_view {offset = 4}
+  global_store_short_saddr %31, %124, %output_view {offset = 4}
   %126 = v_lshrrev_b32_src0_inline %175, 16
   %127 = v_and_b32_src0_inline %126, 1
   %128 = v_add3_u32_src2_lit %175, %127, 32767
@@ -379,7 +379,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %130 = v_cmp_u_f32 %175, %175
   %131 = v_or_b32_src0_inline %126, 64
   %132 = v_cndmask_b32 %129, %131, %130
-  global_store_short_saddr %29, %132, %output_view {offset = 8}
+  global_store_short_saddr %31, %132, %output_view {offset = 8}
   %134 = v_lshrrev_b32_src0_inline %176, 16
   %135 = v_and_b32_src0_inline %134, 1
   %136 = v_add3_u32_src2_lit %176, %135, 32767
@@ -387,7 +387,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %138 = v_cmp_u_f32 %176, %176
   %139 = v_or_b32_src0_inline %134, 64
   %140 = v_cndmask_b32 %137, %139, %138
-  global_store_short_saddr %29, %140, %output_view {offset = 12}
+  global_store_short_saddr %31, %140, %output_view {offset = 12}
   %142 = v_lshrrev_b32_src0_inline %177, 16
   %143 = v_and_b32_src0_inline %142, 1
   %144 = v_add3_u32_src2_lit %177, %143, 32767
@@ -395,7 +395,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %146 = v_cmp_u_f32 %177, %177
   %147 = v_or_b32_src0_inline %142, 64
   %148 = v_cndmask_b32 %145, %147, %146
-  global_store_short_saddr %29, %148, %output_view {offset = 16}
+  global_store_short_saddr %31, %148, %output_view {offset = 16}
   %150 = v_lshrrev_b32_src0_inline %178, 16
   %151 = v_and_b32_src0_inline %150, 1
   %152 = v_add3_u32_src2_lit %178, %151, 32767
@@ -403,7 +403,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %154 = v_cmp_u_f32 %178, %178
   %155 = v_or_b32_src0_inline %150, 64
   %156 = v_cndmask_b32 %153, %155, %154
-  global_store_short_saddr %29, %156, %output_view {offset = 20}
+  global_store_short_saddr %31, %156, %output_view {offset = 20}
   %158 = v_lshrrev_b32_src0_inline %179, 16
   %159 = v_and_b32_src0_inline %158, 1
   %160 = v_add3_u32_src2_lit %179, %159, 32767
@@ -411,7 +411,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %162 = v_cmp_u_f32 %179, %179
   %163 = v_or_b32_src0_inline %158, 64
   %164 = v_cndmask_b32 %161, %163, %162
-  global_store_short_saddr %29, %164, %output_view {offset = 24}
+  global_store_short_saddr %31, %164, %output_view {offset = 24}
   %166 = v_lshrrev_b32_src0_inline %180, 16
   %167 = v_and_b32_src0_inline %166, 1
   %168 = v_add3_u32_src2_lit %180, %167, 32767
@@ -419,7 +419,7 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
   %170 = v_cmp_u_f32 %180, %180
   %171 = v_or_b32_src0_inline %166, 64
   %172 = v_cndmask_b32 %169, %171, %170
-  global_store_short_saddr %29, %172, %output_view {offset = 28}
+  global_store_short_saddr %31, %172, %output_view {offset = 28}
   return
 }
 

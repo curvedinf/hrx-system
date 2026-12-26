@@ -125,6 +125,25 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "hoist_region_loads",
+    srcs = ["hoist_region_loads.c"],
+    hdrs = ["hoist_region_loads.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/rewrite:rewriter",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "scf_pipeline",
     srcs = ["scf_pipeline.c"],
     hdrs = ["scf_pipeline.h"],

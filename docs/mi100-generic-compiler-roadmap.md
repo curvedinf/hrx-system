@@ -3289,7 +3289,6 @@ Served verification:
   Weight tiles are re-read by concurrently resident row-tile workgroups and
   neighbouring column tiles, so evict-first loses real L2 hits. The pass was
   removed; the cache-policy plumbing remains available for explicit hints.
-<<<<<<< HEAD
 
 ## Round 35 — Hoist address-known loads above independent pure work
 
@@ -3366,25 +3365,3 @@ Served baseline for the next rounds (Round 35, `4d8118d5d5`): cold decode
 warm-prefix prefill `32.9 s` (~533 tok/s); long-prompt non-collective device
 time `6205 ms` per capture (macro64 31%, GDN 20%, grouped 18%, convolution
 8%, attention 7%, topk 5%).
-=======
->>>>>>> parent of 4d8118d5d5 (Hoist address-known loads above independent pure work)
-
-## Round 35 follow-up — reverted: hoist-region-loads regressed served decode/prefill
-
-Date: 2026-12-26
-
-A second greedy probe of Round 35 (`/tmp/opt_probe_r35b`, source
-`2dc2975962`) was worse than both Round 34 and the Round 33 baseline on every
-metric: cold decode `32.447 -> 33.033 ms/step`, warm-prefix decode
-`35.424 -> 36.143`, warmed decode `35.270 -> 35.884`, cold prompt
-`5180 -> 5303 ms`, warm-prefix prompt `32555 -> 33394 ms`. The pass is
-bit-exact and saved 1.8% of the GDN kernel's device time, but it also
-reordered loads in other kernels (macro64 +1.3%, gemv +2.2% on fixtures) and
-the net served effect is a regression. Commit `4d8118d5d5` was reverted;
-Round 34 (`d9ced259c2`) is the best served state: cold decode
-`32.447 ms/step` (30.82 tok/s), cold prefill `5180 ms` (625 tok/s),
-warm-prefix prefill `32555 ms` (538 tok/s).
-
-A follow-up `sink-staged-prefetch` prototype (staging after MFMA in loops
-with >= 48 trips) was measured on fixtures and rejected before commit:
-macro64 `+5.0%/+5.7%`, gemv `+28.6%`, GDN `+5.2%`, grouped compile abort.
