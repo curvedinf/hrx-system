@@ -1412,6 +1412,252 @@ static iree_status_t loom_scf_if_normalize_empty_then(
   return loom_rewriter_erase(rewriter, op);
 }
 
+static bool loom_scf_if_region_single_block_yield(loom_region_t* region,
+                                                    loom_op_t** out_yield) {
+  if (!region || region->block_count != 1) {
+    return false;
+  }
+  loom_block_t* block = loom_region_entry_block(region);
+  if (!block || block->arg_count != 0 || !block->last_op ||
+      !loom_scf_yield_isa(block->last_op)) {
+    return false;
+  }
+  *out_yield = block->last_op;
+  return true;
+}
+
+static bool loom_scf_if_op_is_mergeable(loom_op_t* op) {
+  if (!op || !loom_scf_if_isa(op) || !loom_scf_if_else_region(op) ||
+      op->tied_result_count != 0 || op->attribute_count != 0 ||
+      op->instance_flags != 0) {
+    return false;
+  }
+  return true;
+}
+
+static bool loom_scf_if_results_used_under_op(const loom_module_t* module,
+                                              const loom_op_t* producer,
+                                              const loom_op_t* root) {
+  const loom_value_id_t* results = loom_op_const_results(producer);
+  for (uint16_t i = 0; i < producer->result_count; ++i) {
+    const loom_value_t* value = loom_module_value(module, results[i]);
+    const loom_use_t* uses = loom_value_uses(value);
+    for (uint32_t u = 0; u < value->use_count; ++u) {
+      const loom_op_t* user = loom_use_user_op(uses[u]);
+      for (const loom_op_t* parent = user; parent;
+           parent = parent->parent_op) {
+        if (parent == root) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+static iree_status_t loom_scf_if_move_region_prefix(
+    loom_rewriter_t* rewriter, loom_region_t* source_region,
+    loom_op_t* source_yield, loom_op_t* target_parent,
+    loom_block_t* target_block) {
+  loom_block_t* source_block = loom_region_entry_block(source_region);
+  loom_op_t* child = source_block->first_op;
+  while (child && child != source_yield) {
+    loom_op_t* next = child->next_op;
+    IREE_RETURN_IF_ERROR(loom_rewriter_move_to_block_end(
+        rewriter, child, target_block, target_parent));
+    child = next;
+  }
+  return iree_ok_status();
+}
+
+// Merges adjacent, same-condition scf.if operations (allowing intervening
+// relocatable pure operations to move before the merged conditional). The
+// merged conditional concatenates then/else payloads and results, preserving
+// each arm's original operation order.
+static iree_status_t loom_scf_if_merge_adjacent_same_condition(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_merged) {
+  *out_merged = false;
+  loom_module_t* module = rewriter->module;
+  if (!loom_scf_if_op_is_mergeable(op)) {
+    return iree_ok_status();
+  }
+  loom_region_t* then_region = loom_scf_if_then_region(op);
+  loom_region_t* else_region = loom_scf_if_else_region(op);
+  loom_op_t* then_yield = NULL;
+  loom_op_t* else_yield = NULL;
+  if (!loom_scf_if_region_single_block_yield(then_region, &then_yield) ||
+      !loom_scf_if_region_single_block_yield(else_region, &else_yield)) {
+    return iree_ok_status();
+  }
+  if (loom_scf_yield_values(then_yield).count != op->result_count ||
+      loom_scf_yield_values(else_yield).count != op->result_count) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* op_results = loom_op_const_results(op);
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const loom_value_id_t result = op_results[i];
+    if (loom_type_may_reference_values(
+            loom_module_value_type(module, result)) ||
+        loom_module_value_has_type_uses(module, result) ||
+        loom_value_has_attribute_uses(loom_module_value(module, result))) {
+      return iree_ok_status();
+    }
+  }
+
+  const loom_value_id_t condition = loom_scf_if_condition(op);
+  loom_op_t* second = op->next_op;
+  while (second && !loom_scf_if_isa(second)) {
+    if (loom_scf_if_results_used_under_op(module, op, second)) {
+      return iree_ok_status();
+    }
+    const loom_trait_flags_t traits = loom_op_effective_traits(module, second);
+    if (!loom_motion_op_can_speculate_with_traits(module, second, traits)) {
+      return iree_ok_status();
+    }
+    second = second->next_op;
+  }
+  if (!second || !loom_scf_if_op_is_mergeable(second) ||
+      !loom_rewriter_values_equal(rewriter, condition,
+                                  loom_scf_if_condition(second))) {
+    return iree_ok_status();
+  }
+  loom_region_t* second_then = loom_scf_if_then_region(second);
+  loom_region_t* second_else = loom_scf_if_else_region(second);
+  loom_op_t* second_then_yield = NULL;
+  loom_op_t* second_else_yield = NULL;
+  if (!loom_scf_if_region_single_block_yield(second_then,
+                                             &second_then_yield) ||
+      !loom_scf_if_region_single_block_yield(second_else,
+                                             &second_else_yield)) {
+    return iree_ok_status();
+  }
+  if (loom_scf_yield_values(second_then_yield).count !=
+          second->result_count ||
+      loom_scf_yield_values(second_else_yield).count !=
+          second->result_count) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* second_results = loom_op_const_results(second);
+  for (uint16_t i = 0; i < second->result_count; ++i) {
+    const loom_value_id_t result = second_results[i];
+    if (loom_type_may_reference_values(
+            loom_module_value_type(module, result)) ||
+        loom_module_value_has_type_uses(module, result) ||
+        loom_value_has_attribute_uses(loom_module_value(module, result))) {
+      return iree_ok_status();
+    }
+  }
+  if (loom_scf_if_results_used_under_op(module, op, second)) {
+    return iree_ok_status();
+  }
+  if (loom_scf_if_results_used_under_op(module, second, op)) {
+    return iree_ok_status();
+  }
+
+  const uint32_t total_count =
+      (uint32_t)op->result_count + (uint32_t)second->result_count;
+  if (total_count > UINT16_MAX) {
+    return iree_ok_status();
+  }
+  loom_type_t* result_types = NULL;
+  loom_value_id_t* then_values = NULL;
+  loom_value_id_t* else_values = NULL;
+  if (total_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, total_count, sizeof(*result_types),
+        (void**)&result_types));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, total_count, sizeof(*then_values),
+        (void**)&then_values));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, total_count, sizeof(*else_values),
+        (void**)&else_values));
+    for (uint16_t i = 0; i < op->result_count; ++i) {
+      result_types[i] =
+          loom_module_value_type(module, op_results[i]);
+      then_values[i] =
+          loom_scf_yield_values(then_yield).values[i];
+      else_values[i] =
+          loom_scf_yield_values(else_yield).values[i];
+    }
+    const uint16_t offset = op->result_count;
+    for (uint16_t i = 0; i < second->result_count; ++i) {
+      result_types[offset + i] =
+          loom_module_value_type(module, second_results[i]);
+      then_values[offset + i] =
+          loom_scf_yield_values(second_then_yield).values[i];
+      else_values[offset + i] =
+          loom_scf_yield_values(second_else_yield).values[i];
+    }
+  }
+
+  // All validation and storage is complete. Relocate any intervening pure
+  // values before the first conditional so the two become adjacent.
+  loom_op_t* between = op->next_op;
+  while (between != second) {
+    loom_op_t* next = between->next_op;
+    IREE_RETURN_IF_ERROR(loom_rewriter_move_before(rewriter, between, op));
+    between = next;
+  }
+
+  const loom_builder_ip_t outer_ip = loom_builder_save(&rewriter->builder);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_builder_set_before(&rewriter->builder, op);
+  loom_op_t* merged = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_if_build(
+      &rewriter->builder, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION, condition,
+      result_types, total_count, NULL, 0, op->location, &merged));
+  loom_block_t* merged_then_block =
+      loom_region_entry_block(loom_scf_if_then_region(merged));
+  loom_block_t* merged_else_block =
+      loom_region_entry_block(loom_scf_if_else_region(merged));
+
+  IREE_RETURN_IF_ERROR(loom_scf_if_move_region_prefix(
+      rewriter, then_region, then_yield, merged, merged_then_block));
+  IREE_RETURN_IF_ERROR(loom_scf_if_move_region_prefix(
+      rewriter, second_then, second_then_yield, merged, merged_then_block));
+  loom_builder_ip_t saved_ip = loom_builder_enter_region(
+      &rewriter->builder, merged, loom_scf_if_then_region(merged));
+  loom_op_t* merged_then_yield = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(
+      &rewriter->builder, then_values, total_count, op->location,
+      &merged_then_yield));
+  loom_builder_restore(&rewriter->builder, saved_ip);
+
+  IREE_RETURN_IF_ERROR(loom_scf_if_move_region_prefix(
+      rewriter, else_region, else_yield, merged, merged_else_block));
+  IREE_RETURN_IF_ERROR(loom_scf_if_move_region_prefix(
+      rewriter, second_else, second_else_yield, merged, merged_else_block));
+  saved_ip = loom_builder_enter_region(
+      &rewriter->builder, merged, loom_scf_if_else_region(merged));
+  loom_op_t* merged_else_yield = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(
+      &rewriter->builder, else_values, total_count, op->location,
+      &merged_else_yield));
+  loom_builder_restore(&rewriter->builder, saved_ip);
+  loom_builder_restore(&rewriter->builder, outer_ip);
+
+  const loom_value_slice_t merged_results = loom_scf_if_results(merged);
+  if (op->result_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, merged_results.values, op->result_count,
+        value_checkpoint));
+  }
+  if (second->result_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, second, merged_results.values + op->result_count,
+        second->result_count, value_checkpoint));
+  }
+  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+      rewriter, op, merged_results.values, op->result_count));
+  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+      rewriter, second, merged_results.values + op->result_count,
+      second->result_count));
+  *out_merged = true;
+  return iree_ok_status();
+}
+
 iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
                                        loom_rewriter_t* rewriter) {
   const uint8_t selected =
@@ -1428,6 +1674,12 @@ iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
   IREE_RETURN_IF_ERROR(loom_scf_compact_yields(
       op, rewriter, loom_scf_if_then_region(op), loom_scf_if_else_region(op)));
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+    return iree_ok_status();
+  }
+  bool merged = false;
+  IREE_RETURN_IF_ERROR(loom_scf_if_merge_adjacent_same_condition(
+      op, rewriter, &merged));
+  if (merged || iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
   }
   if (loom_scf_if_else_region(op)) {

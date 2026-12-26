@@ -2459,3 +2459,220 @@ func.def @for_at_most_one_carried_two_trips_is_preserved(%tid: index, %init: i32
   }
   func.return %result : i32
 }
+
+// ====
+
+// Adjacent conditionals on the same condition concatenate their arms and
+// results. An intervening relocatable pure value moves before the merged guard.
+func.def @if_merges_adjacent_same_condition(%cond: i1, %input: view<8xi32>) -> (i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %one = index.constant 1 : index
+  %second = scf.if %cond -> (i32) {
+    %b = view.load %input[%one] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ----
+func.def @if_merges_adjacent_same_condition(%cond: i1, %input: view<8xi32>) -> (i32, i32) {
+  %one = index.constant 1 : index
+  %first, %second = scf.if %cond -> (i32, i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    %b = view.load %input[%one] : view<8xi32> -> i32
+    scf.yield %a, %b : i32, i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z0, %z1 : i32, i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ====
+
+// A chain of same-condition conditionals collapses to one guard.
+func.def @if_merges_condition_chain(%cond: i1, %input: view<8xi32>) -> (i32, i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %second = scf.if %cond -> (i32) {
+    %c1 = index.constant 1 : index
+    %b = view.load %input[%c1] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  %third = scf.if %cond -> (i32) {
+    %c2 = index.constant 2 : index
+    %c = view.load %input[%c2] : view<8xi32> -> i32
+    scf.yield %c : i32
+  } else {
+    %z2 = scalar.constant 0 : i32
+    scf.yield %z2 : i32
+  }
+  func.return %first, %second, %third : i32, i32, i32
+}
+
+// ----
+func.def @if_merges_condition_chain(%cond: i1, %input: view<8xi32>) -> (i32, i32, i32) {
+  %first, %second, %third = scf.if %cond -> (i32, i32, i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    %c1 = index.constant 1 : index
+    %b = view.load %input[%c1] : view<8xi32> -> i32
+    %c2 = index.constant 2 : index
+    %c = view.load %input[%c2] : view<8xi32> -> i32
+    scf.yield %a, %b, %c : i32, i32, i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    %z1 = scalar.constant 0 : i32
+    %z2 = scalar.constant 0 : i32
+    scf.yield %z0, %z1, %z2 : i32, i32, i32
+  }
+  func.return %first, %second, %third : i32, i32, i32
+}
+
+// ====
+
+// Differing conditions remain separate guarded loads.
+func.def @if_keeps_different_conditions(%c1: i1, %c2: i1, %input: view<8xi32>) -> (i32, i32) {
+  %first = scf.if %c1 -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %second = scf.if %c2 -> (i32) {
+    %c = index.constant 1 : index
+    %b = view.load %input[%c] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ----
+func.def @if_keeps_different_conditions(%c1: i1, %c2: i1, %input: view<8xi32>) -> (i32, i32) {
+  %first = scf.if %c1 -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %second = scf.if %c2 -> (i32) {
+    %c = index.constant 1 : index
+    %b = view.load %input[%c] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ====
+
+// A second conditional whose arm reads the first result stays separate.
+func.def @if_keeps_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %second = scf.if %cond -> (i32) {
+    %idx = index.cast %first : i32 to index
+    %b_loaded = view.load %input[%idx] : view<8xi32> -> i32
+    %sum = scalar.addi %b_loaded, %b : i32
+    scf.yield %sum : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ----
+func.def @if_keeps_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  %second = scf.if %cond -> (i32) {
+    %idx = index.cast %first : i32 to index
+    %b_loaded = view.load %input[%idx] : view<8xi32> -> i32
+    %sum = scalar.addi %b_loaded, %b : i32
+    scf.yield %sum : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ====
+
+// An observable store between same-condition conditionals prevents combining
+// them across the effect.
+func.def @if_keeps_effect_between_conditions(%cond: i1, %input: view<8xi32>, %output: view<8xi32>) -> (i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  view.store %first, %output[0] : i32, view<8xi32>
+  %second = scf.if %cond -> (i32) {
+    %c = index.constant 1 : index
+    %b = view.load %input[%c] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}
+
+// ----
+func.def @if_keeps_effect_between_conditions(%cond: i1, %input: view<8xi32>, %output: view<8xi32>) -> (i32, i32) {
+  %first = scf.if %cond -> (i32) {
+    %a = view.load %input[0] : view<8xi32> -> i32
+    scf.yield %a : i32
+  } else {
+    %z0 = scalar.constant 0 : i32
+    scf.yield %z0 : i32
+  }
+  view.store %first, %output[0] : i32, view<8xi32>
+  %second = scf.if %cond -> (i32) {
+    %c = index.constant 1 : index
+    %b = view.load %input[%c] : view<8xi32> -> i32
+    scf.yield %b : i32
+  } else {
+    %z1 = scalar.constant 0 : i32
+    scf.yield %z1 : i32
+  }
+  func.return %first, %second : i32, i32
+}

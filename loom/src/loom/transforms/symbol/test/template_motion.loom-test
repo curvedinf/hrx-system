@@ -87,6 +87,25 @@ func.def @inline_contexts(%condition: i1, %value: i32) -> (i32, i32, i32) {
   func.return %outer, %first, %second : i32, i32, i32
 }
 
+// ----
+func.decl pure inline @declared_inline(%value: i32) -> (i32)
+
+func.decl pure @ordinary(%value: i32) -> (i32)
+
+func.def @inline_contexts(%condition: i1, %value: i32) -> (i32, i32, i32) {
+  %outer = func.call pure @declared_inline(%value) : (i32) -> (i32)
+  %first, %second = scf.if %condition -> (i32, i32) {
+    %then$11 = func.call pure @declared_inline(%value) : (i32) -> (i32)
+    %then$14 = func.call pure inline @ordinary(%value) : (i32) -> (i32)
+    scf.yield %then$11, %then$14 : i32, i32
+  } else {
+    %else$12 = func.call pure @declared_inline(%value) : (i32) -> (i32)
+    %else$15 = func.call pure inline @ordinary(%value) : (i32) -> (i32)
+    scf.yield %else$12, %else$15 : i32, i32
+  }
+  func.return %outer, %first, %second : i32, i32, i32
+}
+
 // ====
 
 // A dominating pure application cannot replace one in a refining branch.
