@@ -1,0 +1,92 @@
+// RUN: pass scf-if-sink
+
+func.def @sink_cast_compare(%cond: i1, %yes: i1) -> (i16) {
+  %low, %bits = scf.if %cond -> (vector<4xf32>, vector<4xi16>) {
+    %v = vector.splatf 1.0 : vector<4xf32>
+    %h = vector.fptrunc %v : vector<4xf32> to vector<4xf16>
+    %b = vector.bitcast %h : vector<4xf16> to vector<4xi16>
+    scf.yield %v, %b : vector<4xf32>, vector<4xi16>
+  } else {
+    %z = vector.splatf 0.0 : vector<4xf32>
+    %zh = vector.fptrunc %z : vector<4xf32> to vector<4xf16>
+    %zb = vector.bitcast %zh : vector<4xf16> to vector<4xi16>
+    scf.yield %z, %zb : vector<4xf32>, vector<4xi16>
+  }
+  %hf = vector.fptrunc %low : vector<4xf32> to vector<4xf16>
+  %rest = vector.extf %hf : vector<4xf16> to vector<4xf32>
+  %same = vector.cmpf oeq, %low, %rest : vector<4xf32> -> vector<4xi1>
+  %ok = vector.reduce<andi> %same, %yes : vector<4xi1>, i1
+  %zero = scalar.constant 0 : i16
+  %bits_sum = vector.reduce<ori> %bits, %zero : vector<4xi16>, i16
+  %selected = scf.select %ok, %bits_sum, %zero : i16
+  func.return %selected : i16
+}
+
+// ----
+func.def @sink_cast_compare(%cond: i1, %yes: i1) -> (i16) {
+  %bits, %same = scf.if %cond -> (vector<4xi16>, vector<4xi1>) {
+    %v = vector.splatf 1.0 : vector<4xf32>
+    %h = vector.fptrunc %v : vector<4xf32> to vector<4xf16>
+    %b = vector.bitcast %h : vector<4xf16> to vector<4xi16>
+    %hf_sink = vector.fptrunc %v : vector<4xf32> to vector<4xf16>
+    %rest_sink = vector.extf %hf_sink : vector<4xf16> to vector<4xf32>
+    %22 = vector.cmpf oeq, %v, %rest_sink : vector<4xf32> -> vector<4xi1>
+    scf.yield %b, %22 : vector<4xi16>, vector<4xi1>
+  } else {
+    %z = vector.splatf 0.0 : vector<4xf32>
+    %zh = vector.fptrunc %z : vector<4xf32> to vector<4xf16>
+    %zb = vector.bitcast %zh : vector<4xf16> to vector<4xi16>
+    %hf_sink = vector.fptrunc %z : vector<4xf32> to vector<4xf16>
+    %rest_sink = vector.extf %hf_sink : vector<4xf16> to vector<4xf32>
+    %25 = vector.cmpf oeq, %z, %rest_sink : vector<4xf32> -> vector<4xi1>
+    scf.yield %zb, %25 : vector<4xi16>, vector<4xi1>
+  }
+  %ok = vector.reduce<andi> %same, %yes : vector<4xi1>, i1
+  %zero = scalar.constant 0 : i16
+  %bits_sum = vector.reduce<ori> %bits, %zero : vector<4xi16>, i16
+  %selected = scf.select %ok, %bits_sum, %zero : i16
+  func.return %selected : i16
+}
+
+// ====
+
+func.def @keeps_without_arm_match(%cond: i1, %yes: i1) -> (i16) {
+  %low, %bits = scf.if %cond -> (vector<4xf32>, vector<4xi16>) {
+    %v = vector.splatf 1.0 : vector<4xf32>
+    %b = vector.splati 0 : vector<4xi16>
+    scf.yield %v, %b : vector<4xf32>, vector<4xi16>
+  } else {
+    %z = vector.splatf 0.0 : vector<4xf32>
+    %zb = vector.splati 0 : vector<4xi16>
+    scf.yield %z, %zb : vector<4xf32>, vector<4xi16>
+  }
+  %hf = vector.fptrunc %low : vector<4xf32> to vector<4xf16>
+  %rest = vector.extf %hf : vector<4xf16> to vector<4xf32>
+  %same = vector.cmpf oeq, %low, %rest : vector<4xf32> -> vector<4xi1>
+  %ok = vector.reduce<andi> %same, %yes : vector<4xi1>, i1
+  %zero = scalar.constant 0 : i16
+  %bits_sum = vector.reduce<ori> %bits, %zero : vector<4xi16>, i16
+  %selected = scf.select %ok, %bits_sum, %zero : i16
+  func.return %selected : i16
+}
+
+// ----
+func.def @keeps_without_arm_match(%cond: i1, %yes: i1) -> (i16) {
+  %low, %bits = scf.if %cond -> (vector<4xf32>, vector<4xi16>) {
+    %v = vector.splatf 1.0 : vector<4xf32>
+    %b = vector.splati 0 : vector<4xi16>
+    scf.yield %v, %b : vector<4xf32>, vector<4xi16>
+  } else {
+    %z = vector.splatf 0.0 : vector<4xf32>
+    %zb = vector.splati 0 : vector<4xi16>
+    scf.yield %z, %zb : vector<4xf32>, vector<4xi16>
+  }
+  %hf = vector.fptrunc %low : vector<4xf32> to vector<4xf16>
+  %rest = vector.extf %hf : vector<4xf16> to vector<4xf32>
+  %same = vector.cmpf oeq, %low, %rest : vector<4xf32> -> vector<4xi1>
+  %ok = vector.reduce<andi> %same, %yes : vector<4xi1>, i1
+  %zero = scalar.constant 0 : i16
+  %bits_sum = vector.reduce<ori> %bits, %zero : vector<4xi16>, i16
+  %selected = scf.select %ok, %bits_sum, %zero : i16
+  func.return %selected : i16
+}

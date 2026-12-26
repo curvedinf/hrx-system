@@ -51,6 +51,7 @@
 #include "loom/transforms/ownership/ownership_lifetime.h"
 #include "loom/transforms/pipeline/outline.h"
 #include "loom/transforms/pipeline/workgroup.h"
+#include "loom/transforms/scf/scf_if_sink.h"
 #include "loom/transforms/scf/scf_pipeline.h"
 #include "loom/transforms/scf/scf_to_cfg.h"
 #include "loom/transforms/scf/scf_unroll.h"
@@ -727,6 +728,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("sanitizer-materialize-assertions"),
         .info = loom_sanitizer_materialize_assertions_pass_info,
         .function_run = loom_sanitizer_materialize_assertions_run,
+    },
+    {
+        .key = IREE_SVL("scf-if-sink"),
+        .info = loom_scf_if_sink_pass_info,
+        .function_run = loom_scf_if_sink_run,
     },
     {
         .key = IREE_SVL("scf-to-cfg"),

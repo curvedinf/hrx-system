@@ -473,8 +473,11 @@ loom_target_pipeline_build_source_preparation_before_legalize(
       builder, IREE_SV("workgroup-vector-layout")));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("workgroup-load-staging")));
-  return loom_target_pipeline_build_run(builder,
-                                        IREE_SV("workgroup-fragment-init"));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("workgroup-fragment-init")));
+  IREE_RETURN_IF_ERROR(
+      loom_target_pipeline_build_run(builder, IREE_SV("scf-if-sink")));
+  return loom_target_pipeline_build_cleanup_if_changed(builder);
 }
 
 static iree_status_t

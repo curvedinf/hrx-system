@@ -25,6 +25,7 @@ loom_check_test_suite(
         "loop_widening.loom-test",
         "scf_for_termination.loom-test",
         "scf_forwarding_types.loom-test",
+        "scf_if_sink.loom-test",
         "scf_index.loom-test",
         "scf_pipeline.loom-test",
         "scf_pipeline_auto.loom-test",
