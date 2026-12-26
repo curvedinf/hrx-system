@@ -3365,3 +3365,18 @@ Served baseline for the next rounds (Round 35, `4d8118d5d5`): cold decode
 warm-prefix prefill `32.9 s` (~533 tok/s); long-prompt non-collective device
 time `6205 ms` per capture (macro64 31%, GDN 20%, grouped 18%, convolution
 8%, attention 7%, topk 5%).
+
+### Round 35 noise note — hoist-region-loads restored
+
+Date: 2026-12-26
+
+A second probe of Round 35 (`r35b`) looked slower than Round 34 and the pass
+was reverted; the revert's own probe (`r36a`, code identical to Round 34) was
+slower again (cold decode `33.74 ms/step`, cold prompt `5461 ms`, sampled
+clock mean `909 MHz` vs `927 MHz`), i.e. identical-code runs drift by ~4%
+over the session while sampled clocks move only ~2%. Single greedy probes
+cannot adjudicate ~2% changes on this host. The bit-exact per-kernel profile
+evidence (GDN kernel `-1.8%`, other kernels unchanged, long-prompt
+non-collective device time `-1.4%`) stands, so `hoist-region-loads` is
+restored. Served figures for the current best state (Round 34 probe): cold
+decode 30.82 tok/s, cold prefill 625 tok/s, warm-prefix prefill 538 tok/s.
