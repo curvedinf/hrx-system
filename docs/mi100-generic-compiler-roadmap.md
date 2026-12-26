@@ -2586,3 +2586,70 @@ MHz).
   bitwise-identical content across all prompts confirms the mixed-bank multiply
   reordering is correct end to end. `/tmp/prof_r23final_3k` was used only for
   served ELF extraction, not timing comparison.
+
+## Round 24 — Bound automatic unroll by vector register footprint
+
+Date: 2026-12-26
+
+### Static vector-pressure admission for automatic loop unrolling
+
+- `loom/src/loom/transforms/scf/scf_unroll_tile.{h,c}`: added a static
+  per-iteration vector register footprint estimate to the recurrence and linear
+  body eligibility analyses. Static vector result types contribute
+  `ceil(element_lanes * element_bits / 32)` 32-bit register units; loop-carried
+  block arguments start live, body-local results enter at their definition and
+  leave at their last reference (including terminator yields), and outer vector
+  captures are counted once as loop invariants. Scalars contribute zero units.
+- `loom/src/loom/transforms/scf/scf_unroll.c`: automatic scheduling rejects a
+  candidate when `peak_units * auto_factor + invariant_units > 256` 32-bit
+  vector units. Explicit unroll policies are untouched, scalar/narrow-vector
+  loops remain eligible, and wide-vector recurrence loops such as the
+  auto-pipelined Q8/Q4 GEMV reductions and MXFP4 grouped packet reductions keep
+  their compact body instead of expanding into four interleaved vector copies.
+- `loom/src/loom/transforms/scf/test/scf_unroll_auto.loom-test`: added a
+  wide-vector carried loop case that remains structured under `auto-factor=4`
+  and a narrow `vector<4xf32>` carrying loop that still strip-mines with the
+  recurrence schedule.
+
+Targeted verification:
+- `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1365 passed, 4 skipped).
+- Standalone gemv hardware fixture `/tmp/gemv_bench.loom` (`--root=@gemv_q8_0_bench`,
+  gfx908): VGPR `213 -> 127`, SGPR `41 -> 22`, instructions `1318 -> 664`
+  (`-49.6%`); `loom-benchmark` dispatch-complete p50 `95.40 -> 86.50 us`
+  (`-9.3%`), mean `96.80 -> 87.14 us` (`-10.0%`).
+- Served ELF captures (`/tmp/served_elfs_r23` vs `/tmp/served_elfs_r24`,
+  extracted from profiler captures; 116 unique code objects across 392
+  rank files): all 113 unaffected code objects remained byte-identical.
+  `llm.portable.gemv_q8_0` `1343 -> 647` instructions (`-51.8%`), VGPR
+  `214 -> 127`, SGPR `26 -> 18`, code-object size `13288 -> 9192` bytes.
+  `llm.portable.experts.grouped_mxfp4_mma_wave64` variants changed from
+  `2336/2331` to `1364/1359` instructions (`-41.6%`) with VGPR `100 -> 86`
+  and code-object size `21528 -> 13336` bytes.
+
+##### Generated server diagnostic (Round 24 vs Round 23)
+
+Source committed at `8a854d74e6` before the probe. Four-rank `ep4multi10`
+booted at 09:27:44-09:27:52 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 09:29:18-09:31:17 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes are identical to `r23final`/`r22final`/`r21final`.
+This is a single-arm greedy C1 diagnostic on the shared 105 W-capped host, not
+recipe W1-W5 throughput, and includes clock/thermal drift.
+- W5 cold decode median `44.3031 -> 40.9387 ms/step` (`-7.6%`; per-trial
+  `43.9997/44.3031/44.6689 -> 40.3808/41.8095/40.9387`), cold prompt median
+  `5461.22 -> 5444.05 ms` (`-0.3%`).
+- 17.5k warm-prefix decode median `47.1605 -> 43.5346 ms/step` (`-7.7%`),
+  prompt median `34140.38 -> 33933.06 ms` (`-0.6%`).
+- Warmed decode median `47.7037 -> 43.8346 ms/step` (`-8.1%`; per-trial
+  `47.4403/47.7037/47.8636 -> 43.5917/43.8346/43.9207`), warmed prompt median
+  `368.49 -> 375.01 ms` (`+1.8%`, within run drift).
+- A 16-token diagnostic profile capture with the same source
+  (`/tmp/prof_r24final_3k`) showed `llm.portable.gemv_q8_0` normal per-rank
+  dispatch totals falling from `42.49-46.10 ms` to `32.86-34.79 ms` over the
+  same 877 samples; `grouped_mxfp4_mma_wave64` normal totals stayed near the
+  prior `27-30 ms` plus `12-13 ms` decode variant (two isolated 55 ms
+  outliers in rank sessions 1 and 3 are capture noise, not code-path signal).
