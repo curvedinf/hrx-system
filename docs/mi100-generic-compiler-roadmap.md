@@ -3180,3 +3180,52 @@ Served verification:
     warm-prefix `33125.23 -> 32986.53 ms`, warmed `365.55 -> 358.07 ms`
     (medians of three trials); headings remain greedy diagnostics, not
     W1-W5 recipe claims.
+
+## Round 33 — Recognize guarded zero fills in workgroup fragment init
+
+Date: 2026-12-26
+
+### Thread-guarded zero init folding
+
+- `loom/src/loom/transforms/view/workgroup_fragment_init.c`: the pass now
+  recognizes the canonicalized `scf.if %active { vector.store %zeros, ... }`
+  form emitted when a zero-fill loop's active thread count is smaller than the
+  workgroup thread count (for example 256 vector chunks written by a 512-thread
+  workgroup in the macro64 specialization). When the guarded stores cover the
+  whole tile, the workgroup buffer allocates zero-initialized storage and the
+  init fragment load folds directly to a splatted zero fragment, removing the
+  loop, conditional, store, and barrier contents from the init path.
+- `loom/src/loom/transforms/view/test/workgroup_fragment_init.loom-test`: added
+  `folds_guarded_zero_fill`, verifying that the guarded `scf.if` store is
+  replaced by a constant zero `vector.fragment<init>` result.
+
+Targeted verification:
+- `workgroup_fragment_init.loom-test` PASS.
+- Isolated macro64 fixture (`/tmp/route_u4/macro64_bench_new.loom`): VGPR
+  `32 -> 30`, LDS `20992 -> 16896`, instructions `496 -> 482`.
+
+Served verification:
+- Rebuilt `loom-serve` from committed source at `29c91cec70`; four-rank
+  `ep4multi10` booted at 15:40 UTC with `models=4 kernels=1416
+  compile_errors=0 compile_warnings=0`.
+- Known-answer requests matched on all four ranks, and all greedy probe
+  timings were captured after source commit.
+- Profile captures (`/tmp/prof_r33b`, `/tmp/prof_r33long`) confirm the
+  production specialization changed as expected:
+  - `llm.portable.mma.macro64` main variant (`eid 1531`): VGPR `33 -> 31`,
+    SGPR `36 -> 32`, LDS `20992 -> 16896`, instructions `610 -> 606`;
+    occupancy remains 60% (LDS tier, limited by the 512-byte RHS bank padding
+    needed to avoid conflicts); other macro64 variants show the same
+    VGPR/SGPR/LDS reduction.
+  - Short-prompt profile total `159.43 -> 159.6 ms` and decode total
+    `29.38 -> 29.59 ms` are within capture noise; the short and warmed decode
+    paths do not exercise the macro64 specialization significantly.
+- Greedy diagnostic probe (`/tmp/opt_probe_r33a/results.json`) ran
+  15:41:38-15:43:24 UTC; known-answer correctness passed and all cold/warmed
+  content hashes matched Round 30g. Probe medians were
+  `32.997/33.149/33.407 -> 33.149 ms/step` cold decode,
+  `36.092 -> 36.038 ms/step` warm-prefix decode, and
+  `35.875/36.037/36.119 -> 36.037 ms/step` warmed decode; prompt medians were
+  `5255.65 ms` cold (from `5247.10`), `33012.46 ms` warm-prefix (from
+  `32986.53`), and `358.16 ms` warmed (from `358.07`). Headings remain greedy
+  diagnostics, not W1-W5 recipe claims.
