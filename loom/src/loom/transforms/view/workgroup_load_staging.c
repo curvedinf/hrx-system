@@ -994,16 +994,12 @@ static iree_status_t loom_wls_build_stage(
   }
 
   loom_op_t* copy_guard_op = NULL;
-  if (row_guard != LOOM_VALUE_ID_INVALID) {
-    IREE_RETURN_IF_ERROR(loom_scf_if_build(
-        builder, /*build_flags=*/0, row_guard, NULL, 0, NULL, 0, location,
-        &copy_guard_op));
-  }
+  IREE_RETURN_IF_ERROR(loom_scf_if_build(
+      builder, /*build_flags=*/0, use_staged, NULL, 0, NULL, 0, location,
+      &copy_guard_op));
   const loom_builder_ip_t outer_ip = loom_builder_save(builder);
-  if (copy_guard_op != NULL) {
-    loom_builder_enter_region(builder, copy_guard_op,
-                              loom_scf_if_then_region(copy_guard_op));
-  }
+  loom_builder_enter_region(builder, copy_guard_op,
+                            loom_scf_if_then_region(copy_guard_op));
   const loom_builder_ip_t copy_ip = loom_builder_save(builder);
   {
     loom_op_t* tid_op = NULL;
@@ -1160,11 +1156,9 @@ static iree_status_t loom_wls_build_stage(
     }
     loom_builder_restore(builder, copy_ip);
   }
-  if (copy_guard_op != NULL) {
-    loom_op_t* guard_yield = NULL;
-    IREE_RETURN_IF_ERROR(loom_scf_yield_build(
-        builder, NULL, 0, copy_guard_op->location, &guard_yield));
-  }
+  loom_op_t* guard_yield = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(
+      builder, NULL, 0, copy_guard_op->location, &guard_yield));
   loom_builder_restore(builder, outer_ip);
 
   loom_op_t* barrier = NULL;

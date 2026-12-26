@@ -56,21 +56,23 @@ kernel.def target(@target) @stages_shared_row(%width_arg: index) {
   %32 = index.cmp ule, %blocks, %31 : index
   %33 = scf.select %32, %blocks, %31 : index
   %34 = index.mul %33, %24 : index
-  %35 = kernel.workitem.id<x> : index
-  %36 = index.constant 4 : index
-  %37 = index.mul %35, %36 : index
-  %38 = index.sub %25, %36 : index
-  %39 = index.constant 1024 : index
-  scf.for %40 = [%37 to %34 step %39] {
-    %41 = index.assume %40 [range(%40, 0, 4095), multiple_of(%40, 4), le(%40, %38)] : index
-    %42 = index.constant 5 : index
-    %43 = index.constant 31 : index
-    %44 = index.shrui %41, %42 : index
-    %45 = index.assume %44 [range(%44, 0, 127), lt(%44, %blocks)] : index
-    %46 = index.andi %41, %43 : index
-    %47 = index.assume %46 [range(%46, 0, 28), multiple_of(%46, 4)] : index
-    %48 = vector.load %27[%41] : view<[%25]xf32> -> vector<4xf32>
-    vector.store %48, %30[%45, %47] : vector<4xf32>, view<128x36xf32>
+  scf.if %32 {
+    %35 = kernel.workitem.id<x> : index
+    %36 = index.constant 4 : index
+    %37 = index.mul %35, %36 : index
+    %38 = index.sub %25, %36 : index
+    %39 = index.constant 1024 : index
+    scf.for %40 = [%37 to %34 step %39] {
+      %41 = index.assume %40 [range(%40, 0, 4095), multiple_of(%40, 4), le(%40, %38)] : index
+      %42 = index.constant 5 : index
+      %43 = index.constant 31 : index
+      %44 = index.shrui %41, %42 : index
+      %45 = index.assume %44 [range(%44, 0, 127), lt(%44, %blocks)] : index
+      %46 = index.andi %41, %43 : index
+      %47 = index.assume %46 [range(%46, 0, 28), multiple_of(%46, 4)] : index
+      %48 = vector.load %27[%41] : view<[%25]xf32> -> vector<4xf32>
+      vector.store %48, %30[%45, %47] : vector<4xf32>, view<128x36xf32>
+    }
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %sum = scf.for %b = [%zero to %blocks step %wave](%acc = %empty : vector<16xf32>) -> (vector<16xf32>) {
@@ -172,7 +174,7 @@ kernel.def target(@target) @stages_guarded_row(%width_arg: index, %rows_arg: ind
   %42 = scalar.andi %40, %41 : i1
   %43 = scf.select %40, %blocks, %39 : index
   %44 = index.mul %43, %29 : index
-  scf.if %41 {
+  scf.if %42 {
     %45 = kernel.workitem.id<x> : index
     %46 = index.constant 4 : index
     %47 = index.mul %45, %46 : index
@@ -286,7 +288,7 @@ kernel.def target(@target) @stages_static_blocks(%rows_arg: index) {
   %39 = scalar.andi %37, %38 : i1
   %40 = scf.select %37, %25, %36 : index
   %41 = index.mul %40, %26 : index
-  scf.if %38 {
+  scf.if %39 {
     %42 = kernel.workitem.id<x> : index
     %43 = index.constant 4 : index
     %44 = index.mul %42, %43 : index
