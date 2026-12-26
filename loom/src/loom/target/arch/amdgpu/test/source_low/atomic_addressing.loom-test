@@ -78,44 +78,44 @@ low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 6, direct_
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %whole = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %results = resource<hal_binding> {extent = 512, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %24 = v_mov_b32 8
-  %lane_bytes = v_mul_lo_u32 %lane, %24
-  %26 = slice %origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %27 = v_mov_b32_copy %26
-  %28 = slice %origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %29 = v_mov_b32_copy %28
-  %31 = v_mov_b32 0
-  %37, %38 = v_add_co_u32 %27, %lane_bytes
-  %39, %40 = v_addc_co_u32 %29, %31, %38
-  %42 = s_mov_b32 8192
-  %43 = s_mov_b32 0
-  %45 = slice %whole[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %46 = slice %whole[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %49, %50 = s_add_co_u32 %45, %42
-  %51, %52 = s_addc_u32 %46, %43, %50
-  %58, %59 = v_add_co_u32 %49, %37
-  %60 = v_mov_b32_copy %51
-  %61, %62 = v_addc_co_u32 %60, %39, %59
-  %63 = concat(%58, %61) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %c8 = s_mov_b32 8
+  %lane_bytes = v_mul_lo_u32 %c8, %lane
+  %25 = slice %origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %26 = v_mov_b32_copy %25
+  %27 = slice %origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %28 = v_mov_b32_copy %27
+  %30 = v_mov_b32 0
+  %36, %37 = v_add_co_u32 %26, %lane_bytes
+  %38, %39 = v_addc_co_u32 %28, %30, %37
+  %41 = s_mov_b32 8192
+  %42 = s_mov_b32 0
+  %44 = slice %whole[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %45 = slice %whole[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %48, %49 = s_add_co_u32 %44, %41
+  %50, %51 = s_addc_u32 %45, %42, %49
+  %57, %58 = v_add_co_u32 %48, %36
+  %59 = v_mov_b32_copy %50
+  %60, %61 = v_addc_co_u32 %59, %38, %58
+  %62 = concat(%57, %60) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   s_waitcnt {lgkmcnt = 0}
   buffer_wbl2 {sc0 = 1, sc1 = 1}
   s_waitcnt {vmcnt = 0}
-  %64 = slice %expected[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %65 = v_mov_b32_copy %64
-  %66 = slice %expected[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %67 = v_mov_b32_copy %66
-  %68 = concat(%65, %67) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %69 = slice %replacement[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %70 = v_mov_b32_copy %69
-  %71 = slice %replacement[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %72 = v_mov_b32_copy %71
-  %73 = concat(%70, %72) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %74 = concat(%73, %68) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
-  %old = global_atomic_cmpswap_x2_rtn_vaddr %63, %74 {sc1 = 1} : reg<amdgpu.vgpr x2>
+  %63 = slice %expected[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %64 = v_mov_b32_copy %63
+  %65 = slice %expected[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %66 = v_mov_b32_copy %65
+  %67 = concat(%64, %66) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %68 = slice %replacement[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %69 = v_mov_b32_copy %68
+  %70 = slice %replacement[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %71 = v_mov_b32_copy %70
+  %72 = concat(%69, %71) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %73 = concat(%72, %67) : (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) -> reg<amdgpu.vgpr x4>
+  %old = global_atomic_cmpswap_x2_rtn_vaddr %62, %73 {sc1 = 1} : reg<amdgpu.vgpr x2>
   s_waitcnt {vmcnt = 0}
   buffer_inv {sc0 = 1, sc1 = 1}
-  %76 = v_lshlrev_b32_src0_inline %lane, 3
-  global_store_dwordx2_saddr %76, %old, %results
+  %75 = v_lshlrev_b32_src0_inline %lane, 3
+  global_store_dwordx2_saddr %75, %old, %results
   return
 }
 

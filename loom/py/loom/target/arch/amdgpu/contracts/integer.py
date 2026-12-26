@@ -1537,7 +1537,44 @@ def _address_scale_rules() -> tuple[DescriptorRule, ...]:
                     diagnostic=_BYTE_OFFSET_U32_DIAGNOSTIC,
                 ),
                 Guard.low_value_register_class("result", "amdgpu.vgpr"),
+                Guard.low_value_register_class("stride", "amdgpu.sgpr"),
                 Guard.value_materializable("index", ADDRESS_VGPR_MATERIALIZER.name),
+                Guard.value_materializable(
+                    "stride", ADDRESS_REGISTER_MATERIALIZER.name
+                ),
+                Guard.descriptor_available(vgpr_descriptor),
+            ),
+            emit=(
+                EmitDescriptorOp(
+                    descriptor=vgpr_descriptor,
+                    operands={
+                        "lhs": _materialized_operand(
+                            "stride", ADDRESS_REGISTER_MATERIALIZER
+                        ),
+                        "rhs": _materialized_operand(
+                            "index", ADDRESS_VGPR_MATERIALIZER
+                        ),
+                    },
+                    results={"dst": _RESULT},
+                ),
+            ),
+        ),
+        DescriptorRule(
+            source_op=index.index_scale,
+            descriptor=vgpr_descriptor,
+            guards=(
+                Guard.value_type("index", _INDEX),
+                Guard.value_type("stride", _OFFSET),
+                Guard.value_type("result", _OFFSET),
+                Guard.value_unsigned_bit_count(
+                    "result",
+                    32,
+                    diagnostic=_BYTE_OFFSET_U32_DIAGNOSTIC,
+                ),
+                Guard.low_value_register_class("result", "amdgpu.vgpr"),
+                Guard.value_materializable(
+                    "index", ADDRESS_REGISTER_MATERIALIZER.name
+                ),
                 Guard.value_materializable("stride", ADDRESS_VGPR_MATERIALIZER.name),
                 Guard.descriptor_available(vgpr_descriptor),
             ),
@@ -1546,7 +1583,7 @@ def _address_scale_rules() -> tuple[DescriptorRule, ...]:
                     descriptor=vgpr_descriptor,
                     operands={
                         "lhs": _materialized_operand(
-                            "index", ADDRESS_VGPR_MATERIALIZER
+                            "index", ADDRESS_REGISTER_MATERIALIZER
                         ),
                         "rhs": _materialized_operand(
                             "stride", ADDRESS_VGPR_MATERIALIZER

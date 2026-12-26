@@ -33,23 +33,23 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 1, direc
   %destination = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %26 = s_mov_b32 0
   %tile = concat(%word, %26) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %52 = v_lshlrev_b32_src0_inline %lane, 2
-  %53 = s_mov_b32 2
-  %54 = s_lshl_b64 %tile, %53
-  %55 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %56 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %57 = slice %54[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %58 = slice %54[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %59, %60 = s_add_co_u32 %55, %57
-  %61, %62 = s_addc_u32 %56, %58, %60
-  %63 = concat(%59, %61) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %first = global_load_b32_saddr %52, %63
-  %72, %73 = s_add_co_u32 %55, %57
-  %74, %75 = s_addc_u32 %56, %58, %73
-  %76 = concat(%72, %74) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %second = global_load_b32_saddr %52, %76 {offset = 512}
+  %51 = v_lshlrev_b32_src0_inline %lane, 2
+  %52 = s_mov_b32 2
+  %53 = s_lshl_b64 %tile, %52
+  %54 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %55 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %56 = slice %53[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %57 = slice %53[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %58, %59 = s_add_co_u32 %54, %56
+  %60, %61 = s_addc_u32 %55, %57, %59
+  %62 = concat(%58, %60) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %first = global_load_b32_saddr %51, %62
+  %71, %72 = s_add_co_u32 %54, %56
+  %73, %74 = s_addc_u32 %55, %57, %72
+  %75 = concat(%71, %73) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %second = global_load_b32_saddr %51, %75 {offset = 512}
   %sum = v_add_u32 %first, %second
-  global_store_b32_saddr %52, %sum, %destination
+  global_store_b32_saddr %51, %sum, %destination
   return
 }
 
@@ -88,18 +88,18 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 4, direc
   %destination = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %34 = s_mul_i32 %row_word, %bounded_stride
   %35 = s_mul_hi_u32 %row_word, %bounded_stride
-  %65 = v_lshlrev_b32_src0_inline %lane, 2
-  %66 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %67 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %70, %71 = s_add_co_u32 %66, %34
-  %72, %73 = s_addc_u32 %67, %35, %71
-  %75 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %76 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %79, %80 = s_add_co_u32 %75, %70
-  %81, %82 = s_addc_u32 %76, %72, %80
-  %83 = concat(%79, %81) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %value = global_load_b32_saddr %65, %83
-  global_store_b32_saddr %65, %value, %destination
+  %64 = v_lshlrev_b32_src0_inline %lane, 2
+  %65 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %66 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %69, %70 = s_add_co_u32 %65, %34
+  %71, %72 = s_addc_u32 %66, %35, %70
+  %74 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %75 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %78, %79 = s_add_co_u32 %74, %69
+  %80, %81 = s_addc_u32 %75, %71, %79
+  %82 = concat(%78, %80) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %value = global_load_b32_saddr %64, %82
+  global_store_b32_saddr %64, %value, %destination
   return
 }
 
@@ -142,24 +142,24 @@ low.kernel.def target<amdgpu.rdna3_5.core> abi_layout({constant_count = 3, direc
   %31 = s_mul_hi_u32 %tile, %30
   %32 = s_mul_i32 %31, %c40
   %wrapped_tile = s_sub_u32 %tile, %32
-  %67 = v_lshlrev_b32_src0_inline %lane, 2
-  %68 = s_mov_b32 0
-  %69 = concat(%wrapped_tile, %68) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %70 = s_mov_b32 8
-  %71 = s_lshl_b64 %69, %70
-  %72 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %73 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %74 = slice %71[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %75 = slice %71[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %76, %77 = s_add_co_u32 %72, %74
-  %78, %79 = s_addc_u32 %73, %75, %77
-  %81 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %82 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %85, %86 = s_add_co_u32 %81, %76
-  %87, %88 = s_addc_u32 %82, %78, %86
-  %89 = concat(%85, %87) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %value = global_load_b32_saddr %67, %89
-  global_store_b32_saddr %67, %value, %destination
+  %66 = v_lshlrev_b32_src0_inline %lane, 2
+  %67 = s_mov_b32 0
+  %68 = concat(%wrapped_tile, %67) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %69 = s_mov_b32 8
+  %70 = s_lshl_b64 %68, %69
+  %71 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %72 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %73 = slice %70[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %74 = slice %70[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %75, %76 = s_add_co_u32 %71, %73
+  %77, %78 = s_addc_u32 %72, %74, %76
+  %80 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %81 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %84, %85 = s_add_co_u32 %80, %75
+  %86, %87 = s_addc_u32 %81, %77, %85
+  %88 = concat(%84, %86) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %value = global_load_b32_saddr %66, %88
+  global_store_b32_saddr %66, %value, %destination
   return
 }
 
@@ -288,15 +288,15 @@ low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 2, direct_
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %source = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %destination = resource<hal_binding> {extent = 256, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %37 = v_lshlrev_b32_src0_inline %lane, 2
-  %38 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %39 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %40 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %41 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %42, %43 = s_add_co_u32 %38, %40
-  %44, %45 = s_addc_u32 %39, %41, %43
-  %46 = concat(%42, %44) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
-  %value = global_load_dword_saddr %37, %46 : reg<amdgpu.vgpr>
-  global_store_dword_saddr %37, %value, %destination
+  %36 = v_lshlrev_b32_src0_inline %lane, 2
+  %37 = slice %source[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %38 = slice %source[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %39 = slice %bounded_origin[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %40 = slice %bounded_origin[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %41, %42 = s_add_co_u32 %37, %39
+  %43, %44 = s_addc_u32 %38, %40, %42
+  %45 = concat(%41, %43) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %value = global_load_dword_saddr %36, %45 : reg<amdgpu.vgpr>
+  global_store_dword_saddr %36, %value, %destination
   return
 }
