@@ -126,6 +126,30 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "workgroup_rhs_layout",
+    srcs = ["workgroup_rhs_layout.c"],
+    hdrs = ["workgroup_rhs_layout.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/encoding",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/pass:options",
+        "//loom/src/loom/pass:report",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:pass_environment",
+        "//loom/src/loom/util:walk",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "offset_expression",
     srcs = ["offset_expression.c"],
     hdrs = ["offset_expression.h"],

@@ -65,6 +65,7 @@
 #include "loom/transforms/view/boundary_transport.h"
 #include "loom/transforms/view/linearize_view_accesses.h"
 #include "loom/transforms/view/transport.h"
+#include "loom/transforms/view/workgroup_rhs_layout.h"
 
 static const loom_pass_option_schema_t kCanonicalizeOptionSchema[] = {
     {
@@ -823,6 +824,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .module_run = loom_low_verification_run,
         .requirement_defs = kLowVerificationRequirements,
         .requirement_count = IREE_ARRAYSIZE(kLowVerificationRequirements),
+    },
+    {
+        .key = IREE_SVL("workgroup-rhs-layout"),
+        .info = loom_workgroup_rhs_layout_pass_info,
+        .function_run = loom_workgroup_rhs_layout_run,
     },
 };
 

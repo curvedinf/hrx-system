@@ -1,0 +1,129 @@
+// RUN: pass workgroup-rhs-layout
+
+// Rank-2 workgroup views used by RHS fragments share one storage root. A
+// bank-period row stride is transposed and padded by two banks, and every view
+// of that storage receives the same layout and the allocation is enlarged.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @pads_rhs_workgroup_views() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 8192 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<64x64xf16>
+  %writer = buffer.view %storage[%zero] : buffer -> view<64x64xi16>
+  %out = buffer.view %output[%zero] : buffer -> view<64x64xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x64xf16> -> vector<16xf16>
+  %w = vector.bitcast %r : vector<16xf16> to vector<16xi16>
+  vector.store %w, %writer[0, 0] : vector<16xi16>, view<64x64xi16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x64xf16>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @pads_rhs_workgroup_views() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 8192 : offset
+  %tile = index.constant 16 : index
+  %12 = encoding.layout.strided [1, 68] : encoding<layout>
+  %13 = index.constant 8704 : offset
+  %storage = buffer.alloca<workgroup> align(16) %13 : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<64x64xf16, %12>
+  %writer = buffer.view %storage[%zero] : buffer -> view<64x64xi16, %12>
+  %out = buffer.view %output[%zero] : buffer -> view<64x64xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x64xf16, %12> -> vector<16xf16>
+  %w = vector.bitcast %r : vector<16xf16> to vector<16xi16>
+  vector.store %w, %writer[0, 0] : vector<16xi16>, view<64x64xi16, %12>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x64xf16>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass workgroup-rhs-layout
+
+// A row stride that is not a bank period is already distributed and stays
+// unchanged.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_non_bank_period_stride() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 6144 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<64x48xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<64x48xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x48xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x48xf16>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_non_bank_period_stride() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 6144 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<64x48xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<64x48xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<64x48xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<64x48xf16>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass workgroup-rhs-layout
+
+// A padded transpose whose row extent exceeds the padded stride would overlap
+// physical cells and stays unchanged.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_overlapping_padded_layout() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 10240 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<80x64xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<80x64xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<80x64xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<80x64xf16>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_overlapping_padded_layout() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 10240 : offset
+  %tile = index.constant 16 : index
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %reader = buffer.view %storage[%zero] : buffer -> view<80x64xf16>
+  %out = buffer.view %output[%zero] : buffer -> view<80x64xf16>
+  %r = vector.fragment.load<rhs> %reader[0, 0] shape [%tile, %tile] : view<80x64xf16> -> vector<16xf16>
+  vector.store %r, %out[0, 0] : vector<16xf16>, view<80x64xf16>
+  kernel.return
+}

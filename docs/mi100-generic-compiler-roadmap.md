@@ -748,3 +748,47 @@ Targeted verification:
 - `//loom/src/loom/target:pipeline_test` PASS
 - Served package compile smoke: `ep4multi10` four-rank package boots
   `kernels=712 compile_errors=0 compile_warnings=0`.
+
+### Bank-conflict-aware workgroup RHS view layout
+
+- `loom/src/loom/transforms/view/workgroup_rhs_layout.{h,c}` + pass
+  `workgroup-rhs-layout`: on AMDGPU target functions, rewrites rank-2 static
+  workgroup scratch views used by `vector.fragment.load<rhs>` when the row
+  stride is an exact 128-byte bank period. All direct views of the same
+  `buffer.alloca<workgroup>` must share rank-2 static extents, element width,
+  and zero byte offset, and may only be consumed by ordinary view/vector
+  memory accesses; the pass assigns one shared `encoding.layout.strided
+  [1, stride + pad]` layout (8 bytes = two banks of padding, preserving a
+  non-overlapping row extent) and grows the allocation to the padded extent.
+  Other strides, dynamic or overlapping shapes, reference views, and non-view
+  uses remain unchanged. The pass is only invoked during source preparation
+  before target legalization/linearization, so the logical view coordinates
+  stay unchanged while RHS fragment loads become bank-distributed.
+- `loom/src/loom/target/pipeline.c`: wires the pass after
+  `decompose-view-transports` in the source preparation pipeline before eager
+  target legalization.
+- `loom/src/loom/pass/builtin_registry.c`: registers the pass in sorted
+  descriptor order.
+- Tests: new `workgroup_rhs_layout.loom-test` covers a padded 64x64 f16/xi16
+  shared view pair with allocation growth and layout propagation, plus negative
+  cases for a non-bank-period stride and an overlapping padded extent.
+
+Isolated fixture evidence (gfx908, one benchmark at a time):
+- `q8_m512_k4096_n1024` macro64 fixture p50: 442.6 -> 370.3 us (-16.3%),
+  matching the earlier hand-transposed-layout experiment (~368 us).
+- Step-0 3.2k served diagnostic capture (`/tmp/r4_profile_3k`, four-rank
+  `ep4multi10`, greedy outputs identical to the prior capture hashes
+  `1fea7fa033172621` / `854881cb0acac7b5`): `llm.portable.mma.macro64`
+  1639.9 -> 1543.5 ms/rank prefill (-5.9%) and 125.1 -> 106.8 ms/rank decode
+  capture (-14.7%); `macro32` decode 11.15 -> 10.20 ms (-8.5%); prefill total
+  5082.1 -> 5011.7 ms/rank (-1.4%) and decode capture total 311.8 -> 292.3
+  ms/rank (-6.2%). These are single-capture diagnostics with clock/warm-load
+  variance, not a served A/B claim.
+- Package compile smoke: `ep4multi10` boots `kernels=712 compile_errors=0
+  compile_warnings=0` on all four ranks.
+
+Targeted verification:
+- `//loom/src/loom/transforms/view/test:all` PASS (10 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (477 pass,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS

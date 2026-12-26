@@ -465,8 +465,10 @@ loom_target_pipeline_build_source_preparation_before_legalize(
       builder, loom_target_pipeline_build_cse_body, NULL, &math_changed));
   // Materialize selected and carried view origins before native memory
   // legalization queries their address expressions.
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
+      builder, IREE_SV("decompose-view-transports")));
   return loom_target_pipeline_build_run(builder,
-                                        IREE_SV("decompose-view-transports"));
+                                        IREE_SV("workgroup-rhs-layout"));
 }
 
 static iree_status_t
