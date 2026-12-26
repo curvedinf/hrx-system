@@ -276,16 +276,55 @@ static iree_status_t loom_scalar_shift_narrowing_pattern(
   }
   loom_op_t* extension =
       loom_rewriter_value_defining_op(rewriter, loom_scalar_shli_lhs(op));
-  if (!extension || !loom_scalar_extui_isa(extension)) {
+  const bool is_extui = extension && loom_scalar_extui_isa(extension);
+  const bool is_extsi = extension && loom_scalar_extsi_isa(extension);
+  if (!is_extui && !is_extsi) {
     return iree_ok_status();
   }
-  const loom_value_id_t input = loom_scalar_extui_input(extension);
+  const loom_value_id_t input =
+      is_extui ? loom_scalar_extui_input(extension)
+               : loom_scalar_extsi_input(extension);
   const loom_type_t input_type =
       loom_module_value_type(rewriter->module, input);
   const int32_t input_bitwidth =
       loom_scalar_type_bitwidth(loom_type_element_type(input_type));
   const int64_t amount = amount_facts.range_lo;
-  if (amount <= 0 || amount >= input_bitwidth ||
+
+  // An extension of a truncation feeds a shift that discards every cleared
+  // bit: ((x mod 2^W) << s) mod 2^N equals (x << s) mod 2^N whenever
+  // s + W >= N and the truncated source already has the result width N.
+  // Extension bits above W are discarded as well, so both extui and extsi
+  // carry the same low W bits as the source.
+  loom_op_t* truncation = loom_rewriter_value_defining_op(rewriter, input);
+  if (truncation && loom_scalar_trunci_isa(truncation) && amount > 0) {
+    const loom_value_id_t source = loom_scalar_trunci_input(truncation);
+    const loom_type_t source_type =
+        loom_module_value_type(rewriter->module, source);
+    const loom_type_t result_type =
+        loom_module_value_type(rewriter->module, loom_op_const_results(op)[0]);
+    const int32_t source_bitwidth =
+        loom_scalar_type_bitwidth(loom_type_element_type(source_type));
+    if (loom_type_equal(source_type, result_type) &&
+        amount < source_bitwidth &&
+        amount + input_bitwidth >= source_bitwidth) {
+      loom_builder_set_before(&rewriter->builder, op);
+      const loom_value_id_t value_checkpoint =
+          loom_rewriter_value_checkpoint(rewriter);
+      loom_op_t* shifted = NULL;
+      IREE_RETURN_IF_ERROR(loom_scalar_shli_build(
+          &rewriter->builder, /*overflow=*/0, source,
+          loom_scalar_shli_rhs(op), result_type, op->location, &shifted));
+      loom_value_id_t replacement = loom_scalar_shli_result(shifted);
+      IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+          rewriter, op, &replacement, 1, value_checkpoint));
+      IREE_RETURN_IF_ERROR(
+          loom_scalar_combine_replace_with_value(rewriter, op, replacement));
+      *out_changed = true;
+      return iree_ok_status();
+    }
+  }
+
+  if (!is_extui || amount <= 0 || amount >= input_bitwidth ||
       !loom_value_facts_fit_unsigned_bit_count(
           loom_rewriter_value_facts(rewriter, input),
           (uint8_t)(input_bitwidth - amount))) {

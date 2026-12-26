@@ -103,3 +103,83 @@ func.def @signed_inputs(%input: i32) -> (i64, i64) {
   %unsigned_scaled = scalar.shli %unsigned, %scale_shift : i64
   func.return %signed_scaled, %unsigned_scaled : i64, i64
 }
+
+// ====
+
+// Encoding shifts a truncated bit pattern back into the high half of its
+// source width. The truncation and extension clear only bits that the shift
+// already discards, so the source can be shifted directly.
+func.def @truncated_high_half(%input: i32) -> (i32) {
+  %half = scalar.trunci %input : i32 to i16
+  %wide = scalar.extui %half : i16 to i32
+  %shift = scalar.constant 16 : i32
+  %bits = scalar.shli %wide, %shift : i32
+  func.return %bits : i32
+}
+
+// ----
+func.def @truncated_high_half(%input: i32) -> (i32) {
+  %shift = scalar.constant 16 : i32
+  %bits = scalar.shli %input, %shift : i32
+  func.return %bits : i32
+}
+
+// ====
+
+// Signed extension above the truncated width is shifted out as well.
+func.def @truncated_signed_shift(%input: i32) -> (i32) {
+  %half = scalar.trunci %input : i32 to i16
+  %wide = scalar.extsi %half : i16 to i32
+  %shift = scalar.constant 17 : i32
+  %bits = scalar.shli<nsw|nuw> %wide, %shift : i32
+  func.return %bits : i32
+}
+
+// ----
+func.def @truncated_signed_shift(%input: i32) -> (i32) {
+  %shift = scalar.constant 17 : i32
+  %bits = scalar.shli %input, %shift : i32
+  func.return %bits : i32
+}
+
+// ====
+
+// When the shift keeps bit positions that the truncation cleared, the chain
+// must remain: shifting the source directly would expose bit 16.
+func.def @truncation_overlaps_shift(%input: i32) -> (i32) {
+  %half = scalar.trunci %input : i32 to i16
+  %wide = scalar.extui %half : i16 to i32
+  %shift = scalar.constant 15 : i32
+  %bits = scalar.shli %wide, %shift : i32
+  func.return %bits : i32
+}
+
+// ----
+func.def @truncation_overlaps_shift(%input: i32) -> (i32) {
+  %half = scalar.trunci %input : i32 to i16
+  %wide = scalar.extui %half : i16 to i32
+  %shift = scalar.constant 15 : i32
+  %bits = scalar.shli %wide, %shift : i32
+  func.return %bits : i32
+}
+
+// ====
+
+// The truncated source must already have the shift result width; a wider
+// source would require a truncation that the direct shift cannot bypass.
+func.def @truncation_source_wider_than_result(%input: i64) -> (i32) {
+  %half = scalar.trunci %input : i64 to i16
+  %wide = scalar.extui %half : i16 to i32
+  %shift = scalar.constant 16 : i32
+  %bits = scalar.shli %wide, %shift : i32
+  func.return %bits : i32
+}
+
+// ----
+func.def @truncation_source_wider_than_result(%input: i64) -> (i32) {
+  %half = scalar.trunci %input : i64 to i16
+  %wide = scalar.extui %half : i16 to i32
+  %shift = scalar.constant 16 : i32
+  %bits = scalar.shli %wide, %shift : i32
+  func.return %bits : i32
+}
