@@ -2080,3 +2080,61 @@ W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
 - Warmed prompt median `395.39 -> 391.92 ms` (`-0.88%`; per-trial
   `394.69/395.39/404.80 -> 391.45/391.92/403.50 ms`), warmed decode median
   `50.450 -> 50.392 ms/step` (`-0.11%`).
+
+## Round 18 — Select carried results when guarding single-trip loops
+
+Date: 2026-12-26
+
+### Extend at-most-one-trip `scf.for` guarding to carried results
+
+- `loom/src/loom/ops/scf/canonicalize_loop.c`: generalized the Round 17
+  at-most-one-trip canonicalization from resultless loops to loops with
+  ordinary non-reference result types when results match iter_args and yielded
+  values in count. Emits `scf.if ... -> (result types)` with the body moved into
+  the then region and a yielded initial-value else region; block arguments are
+  substituted with the lower bound and initial iter_args; result names are
+  preserved via the rewriter checkpoint. Policy-bearing, tied-result, and
+  multi-trip loops remain unchanged.
+- `loom/src/loom/ops/scf/test/canonicalize.loom-test`: added positive carried
+  result at-most-one test (`scf.if` selecting yielded body vs initial value)
+  and negative two-trip carried loop test. Updated four dependent goldens in
+  `source_low/divergent_loop_carry`, `source_low/memory_global`,
+  `transforms/scf/scf_pipeline_facts`, and `transforms/vector/bank_sroa_branches`
+  where peeled/tail loops proven at-most-one become guarded bodies/selects.
+- Verification: `//loom/src/loom/ops/scf/test:canonicalize` PASS (97 cases),
+  broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1151 passed, 4 skipped).
+  Hardware bitwise differential `/tmp/atmostone_carry_check.loom`
+  (`--scenario-correctness=true`) PASS across 64 varied lower bounds (zero- and
+  one-trip cases) with manual conditional reference for carried results;
+  `/tmp/atmostone_check.loom` still PASS.
+
+Codegen/performance evidence:
+- Main isolated fixtures remain byte-identical to Round 17: macro64
+  (`/tmp/macro64_r17` -> `/tmp/macro64_r18`, 607 listed instruction lines),
+  grouped MXFP4 (`/tmp/grp_r17` -> `/tmp/grp_r18`, 2464), scalar-demand GDP
+  (`/tmp/conv_r17` -> `/tmp/conv_r18`, 423).
+- Source-low goldens demonstrate the intended effect on peeled/tail loops with
+  carried state, e.g. diverted loop-carry else arm and global-reduction tail.
+
+##### Generated server diagnostic (Round 18 vs Round 17)
+
+Source committed at `a25e15b2a4` before the probe. Four-rank `ep4multi10`
+booted at 05:56:45-05:56:52 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 05:58:27-06:00:41 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all eight
+content hashes are identical to `r17probe` (05:50:18-05:52:29 UTC). This is a
+single-arm greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput; it is clock/power sensitive and ran with noticeably lower
+recorded peak clocks (Sclk max 1363 MHz on card2 in `r17probe` vs 1235 MHz on
+cards 1/2 in `r18probe`, 9.4% lower).
+- W5 cold prompt median `5676.62 -> 5764.17 ms` (`+1.54%`; per-prompt
+  `5631.43/5676.62/5725.59 -> 5700.34/5764.17/5840.03`), decode median
+  `46.907 -> 47.335 ms/step` (`+0.91%`; `46.562/46.907/47.263 ->
+  46.935/47.335/47.705`).
+- 17.5k warm-prefix prompt median `35318.76 -> 35920.78 ms` (`+1.70%`),
+  warmed decode median `49.876 -> 50.305 ms/step` (`+0.86%`).
+- Warmed prompt median `391.92 -> 404.98 ms` (`+3.33%`; per-trial
+  `391.45/391.92/403.50 -> 402.87/407.45/404.98 ms`), warmed decode median
+  `50.392 -> 50.798 ms/step` (`+0.81%`).
