@@ -168,11 +168,11 @@ kernel.def target(@target) @stages_guarded_row(%width_arg: index, %rows_arg: ind
   %36 = index.constant 18432 : offset
   %37 = buffer.alloca<workgroup> align(16) %36 : buffer
   %38 = buffer.view %37[%31] : buffer -> view<128x36xf32>
-  %39 = index.constant 128 : index
-  %40 = index.cmp ule, %blocks, %39 : index
-  %41 = index.cmp ult, %slot, %rows : index
-  %42 = scalar.andi %40, %41 : i1
-  %43 = scf.select %40, %blocks, %39 : index
+  %39 = index.cmp ult, %slot, %rows : index
+  %40 = index.constant 128 : index
+  %41 = index.cmp ule, %blocks, %40 : index
+  %42 = scalar.andi %41, %39 : i1
+  %43 = scf.select %41, %blocks, %40 : index
   %44 = index.mul %43, %29 : index
   scf.if %42 {
     %45 = kernel.workitem.id<x> : index
@@ -279,51 +279,47 @@ kernel.def target(@target) @stages_static_blocks(%rows_arg: index) {
   %30 = index.constant 4 : offset
   %31 = index.scale %29, %30 : index, offset -> offset
   %32 = buffer.view %input[%31] : buffer -> view<[%27]xf32>
-  %33 = index.constant 18432 : offset
+  %33 = index.constant 13824 : offset
   %34 = buffer.alloca<workgroup> align(16) %33 : buffer
-  %35 = buffer.view %34[%28] : buffer -> view<128x36xf32>
-  %36 = index.constant 128 : index
-  %37 = index.cmp ule, %25, %36 : index
-  %38 = index.cmp ult, %slot, %rows : index
-  %39 = scalar.andi %37, %38 : i1
-  %40 = scf.select %37, %25, %36 : index
-  %41 = index.mul %40, %26 : index
-  scf.if %39 {
-    %42 = kernel.workitem.id<x> : index
-    %43 = index.constant 4 : index
-    %44 = index.mul %42, %43 : index
-    %45 = index.sub %27, %43 : index
-    %46 = index.constant 1024 : index
-    scf.for %47 = [%44 to %41 step %46] {
-      %48 = index.assume %47 [range(%47, 0, 4095), multiple_of(%47, 4), le(%47, %45)] : index
-      %49 = index.constant 5 : index
-      %50 = index.constant 31 : index
-      %51 = index.shrui %48, %49 : index
-      %52 = index.assume %51 [range(%51, 0, 127), lt(%51, %25)] : index
-      %53 = index.andi %48, %50 : index
-      %54 = index.assume %53 [range(%53, 0, 28), multiple_of(%53, 4)] : index
-      %55 = vector.load %32[%48] : view<[%27]xf32> -> vector<4xf32>
-      vector.store %55, %35[%52, %54] : vector<4xf32>, view<128x36xf32>
+  %35 = buffer.view %34[%28] : buffer -> view<96x36xf32>
+  %36 = index.cmp ult, %slot, %rows : index
+  %37 = index.mul %25, %26 : index
+  scf.if %36 {
+    %38 = kernel.workitem.id<x> : index
+    %39 = index.constant 4 : index
+    %40 = index.mul %38, %39 : index
+    %41 = index.sub %27, %39 : index
+    %42 = index.constant 1024 : index
+    scf.for %43 = [%40 to %37 step %42] {
+      %44 = index.assume %43 [range(%43, 0, 3071), multiple_of(%43, 4), le(%43, %41)] : index
+      %45 = index.constant 5 : index
+      %46 = index.constant 31 : index
+      %47 = index.shrui %44, %45 : index
+      %48 = index.assume %47 [range(%47, 0, 95), lt(%47, %25)] : index
+      %49 = index.andi %44, %46 : index
+      %50 = index.assume %49 [range(%49, 0, 28), multiple_of(%49, 4)] : index
+      %51 = vector.load %32[%44] : view<[%27]xf32> -> vector<4xf32>
+      vector.store %51, %35[%48, %50] : vector<4xf32>, view<96x36xf32>
     }
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %sum = scf.for %b = [%zero to %blocks step %wave](%acc = %empty : vector<16xf32>) -> (vector<16xf32>) {
     %block = index.assume %b [lt(%b, %blocks)] : index
-    %x0 = scf.if %39 -> (vector<16xf32>) {
-      %57 = index.assume %block [range(%block, 0, 127)] : index
-      %58 = vector.load %35[%57, 0] : view<128x36xf32> -> vector<16xf32>
+    %x0 = scf.if %36 -> (vector<16xf32>) {
+      %53 = index.assume %block [range(%block, 0, 95)] : index
+      %54 = vector.load %35[%53, 0] : view<96x36xf32> -> vector<16xf32>
+      scf.yield %54 : vector<16xf32>
+    } else {
+      %55 = vector.load %x[%slot, %block, 0] : view<[%rows]x96x32xf32> -> vector<16xf32>
+      scf.yield %55 : vector<16xf32>
+    }
+    %x1 = scf.if %36 -> (vector<16xf32>) {
+      %57 = index.assume %block [range(%block, 0, 95)] : index
+      %58 = vector.load %35[%57, 16] : view<96x36xf32> -> vector<16xf32>
       scf.yield %58 : vector<16xf32>
     } else {
-      %59 = vector.load %x[%slot, %block, 0] : view<[%rows]x96x32xf32> -> vector<16xf32>
+      %59 = vector.load %x[%slot, %block, 16] : view<[%rows]x96x32xf32> -> vector<16xf32>
       scf.yield %59 : vector<16xf32>
-    }
-    %x1 = scf.if %39 -> (vector<16xf32>) {
-      %61 = index.assume %block [range(%block, 0, 127)] : index
-      %62 = vector.load %35[%61, 16] : view<128x36xf32> -> vector<16xf32>
-      scf.yield %62 : vector<16xf32>
-    } else {
-      %63 = vector.load %x[%slot, %block, 16] : view<[%rows]x96x32xf32> -> vector<16xf32>
-      scf.yield %63 : vector<16xf32>
     }
     %pair = vector.addf %x0, %x1 : vector<16xf32>
     %next = vector.addf %acc, %pair : vector<16xf32>
@@ -456,6 +452,143 @@ kernel.def target(@target) @keeps_partial_block_load(%width_arg: index) {
     %block = index.assume %b [lt(%b, %blocks)] : index
     %x0 = vector.load %x[%zero, %block, 0] : view<1x[%blocks]x32xf32> -> vector<16xf32>
     %next = vector.addf %acc, %x0 : vector<16xf32>
+    scf.yield %next : vector<16xf32>
+  }
+  %value = vector.extract %sum[0] : vector<16xf32> -> f32
+  %out_view = buffer.view %out[%base] : buffer -> view<1xf32>
+  view.store %value, %out_view[%zero] : f32, view<1xf32>
+  kernel.return
+}
+
+// ====
+
+// A block extent derived from a constant width is sized exactly.
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @stages_folded_constant_width() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %out: buffer) {
+  %zero = index.constant 0 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %wave = index.constant 64 : index
+  %width = index.constant 3072 : index
+  %blocks = index.shrui %width, %five : index
+  %x = buffer.view %input[%base] : buffer -> view<1x[%blocks]x32xf32>
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %sum = scf.for %b = [%zero to %blocks step %wave](%acc = %empty : vector<16xf32>) -> (vector<16xf32>) {
+    %block = index.assume %b [lt(%b, %blocks)] : index
+    %x0 = vector.load %x[%zero, %block, 0] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+    %x1 = vector.load %x[%zero, %block, 16] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+    %pair = vector.addf %x0, %x1 : vector<16xf32>
+    %next = vector.addf %acc, %pair : vector<16xf32>
+    scf.yield %next : vector<16xf32>
+  }
+  %value = vector.extract %sum[0] : vector<16xf32> -> f32
+  %out_view = buffer.view %out[%base] : buffer -> view<1xf32>
+  view.store %value, %out_view[%zero] : f32, view<1xf32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @stages_folded_constant_width() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %out: buffer) {
+  %zero = index.constant 0 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %wave = index.constant 64 : index
+  %width = index.constant 3072 : index
+  %blocks = index.shrui %width, %five : index
+  %x = buffer.view %input[%base] : buffer -> view<1x[%blocks]x32xf32>
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %22 = index.constant 32 : index
+  %23 = index.mul %blocks, %22 : index
+  %24 = index.constant 0 : offset
+  %25 = buffer.view %input[%24] : buffer -> view<[%23]xf32>
+  %26 = index.constant 13824 : offset
+  %27 = buffer.alloca<workgroup> align(16) %26 : buffer
+  %28 = buffer.view %27[%24] : buffer -> view<96x36xf32>
+  %29 = scalar.constant true : i1
+  %30 = index.mul %blocks, %22 : index
+  scf.if %29 {
+    %31 = kernel.workitem.id<x> : index
+    %32 = index.constant 4 : index
+    %33 = index.mul %31, %32 : index
+    %34 = index.sub %23, %32 : index
+    %35 = index.constant 1024 : index
+    scf.for %36 = [%33 to %30 step %35] {
+      %37 = index.assume %36 [range(%36, 0, 3071), multiple_of(%36, 4), le(%36, %34)] : index
+      %38 = index.constant 5 : index
+      %39 = index.constant 31 : index
+      %40 = index.shrui %37, %38 : index
+      %41 = index.assume %40 [range(%40, 0, 95), lt(%40, %blocks)] : index
+      %42 = index.andi %37, %39 : index
+      %43 = index.assume %42 [range(%42, 0, 28), multiple_of(%42, 4)] : index
+      %44 = vector.load %25[%37] : view<[%23]xf32> -> vector<4xf32>
+      vector.store %44, %28[%41, %43] : vector<4xf32>, view<96x36xf32>
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %sum = scf.for %b = [%zero to %blocks step %wave](%acc = %empty : vector<16xf32>) -> (vector<16xf32>) {
+    %block = index.assume %b [lt(%b, %blocks)] : index
+    %x0 = scf.if %29 -> (vector<16xf32>) {
+      %46 = index.assume %block [range(%block, 0, 95)] : index
+      %47 = vector.load %28[%46, 0] : view<96x36xf32> -> vector<16xf32>
+      scf.yield %47 : vector<16xf32>
+    } else {
+      %48 = vector.load %x[%zero, %block, 0] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+      scf.yield %48 : vector<16xf32>
+    }
+    %x1 = scf.if %29 -> (vector<16xf32>) {
+      %50 = index.assume %block [range(%block, 0, 95)] : index
+      %51 = vector.load %28[%50, 16] : view<96x36xf32> -> vector<16xf32>
+      scf.yield %51 : vector<16xf32>
+    } else {
+      %52 = vector.load %x[%zero, %block, 16] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+      scf.yield %52 : vector<16xf32>
+    }
+    %pair = vector.addf %x0, %x1 : vector<16xf32>
+    %next = vector.addf %acc, %pair : vector<16xf32>
+    scf.yield %next : vector<16xf32>
+  }
+  %value = vector.extract %sum[0] : vector<16xf32> -> f32
+  %out_view = buffer.view %out[%base] : buffer -> view<1xf32>
+  view.store %value, %out_view[%zero] : f32, view<1xf32>
+  kernel.return
+}
+
+// ====
+
+// A compile-time row wider than the staging cap keeps its original global
+// loads and allocates no workgroup storage.
+amdgpu.target<gfx908> @target {subgroup_size = 64}
+
+kernel.def target(@target) @skips_statically_wide_row() {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %out: buffer) {
+  %zero = index.constant 0 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %wave = index.constant 64 : index
+  %width = index.constant 5120 : index
+  %blocks = index.shrui %width, %five : index
+  %x = buffer.view %input[%base] : buffer -> view<1x[%blocks]x32xf32>
+  %empty = vector.splatf 0.0 : vector<16xf32>
+  %sum = scf.for %b = [%zero to %blocks step %wave](%acc = %empty : vector<16xf32>) -> (vector<16xf32>) {
+    %block = index.assume %b [lt(%b, %blocks)] : index
+    %x0 = vector.load %x[%zero, %block, 0] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+    %x1 = vector.load %x[%zero, %block, 16] : view<1x[%blocks]x32xf32> -> vector<16xf32>
+    %pair = vector.addf %x0, %x1 : vector<16xf32>
+    %next = vector.addf %acc, %pair : vector<16xf32>
     scf.yield %next : vector<16xf32>
   }
   %value = vector.extract %sum[0] : vector<16xf32> -> f32

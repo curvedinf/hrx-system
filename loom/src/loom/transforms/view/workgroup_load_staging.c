@@ -76,6 +76,8 @@ typedef struct loom_wls_candidate_t {
   loom_value_id_t block_value;
   loom_value_id_t blocks_value;
   int64_t blocks_static;
+  // Statically evaluated block count (0 when not compile-time constant).
+  int64_t blocks_constant;
   loom_value_id_t outer_dim_value;
   bool outer_dim_dynamic;
   int64_t outer_dim_static;
@@ -110,6 +112,135 @@ static bool loom_wls_constant_i64(const loom_module_t* module,
     return false;
   }
   *out_value = loom_attr_as_i64(loom_index_constant_value(def));
+  return true;
+}
+
+// Bounded evaluator for non-negative index expressions used in row geometry.
+// Static call-site specialization materializes widths, and the block count is a
+// shift/division of that constant; folding it lets staging size its workgroup
+// storage to the exact row instead of reserving the worst-case cap.
+static bool loom_wls_eval_constant_i64(const loom_module_t* module,
+                                       loom_value_id_t value_id,
+                                       uint32_t depth, int64_t* out_value) {
+  if (depth > 16 || value_id == LOOM_VALUE_ID_INVALID ||
+      value_id >= module->values.count) {
+    return false;
+  }
+  const loom_value_t* value = loom_module_value(module, value_id);
+  if (loom_value_is_block_arg(value)) {
+    return false;
+  }
+  const loom_op_t* def = loom_value_def_op(value);
+  if (def == NULL) {
+    return false;
+  }
+  if (loom_index_constant_isa(def)) {
+    const int64_t constant = loom_attr_as_i64(loom_index_constant_value(def));
+    if (constant < 0 || constant > (1LL << 30)) {
+      return false;
+    }
+    *out_value = constant;
+    return true;
+  }
+  int64_t operands[3] = {0, 0, 0};
+  uint16_t operand_count = 0;
+  const loom_value_id_t* operand_ids = loom_op_const_operands(def);
+  switch (def->kind) {
+    case LOOM_OP_INDEX_CAST:
+    case LOOM_OP_INDEX_ADD:
+    case LOOM_OP_INDEX_SUB:
+    case LOOM_OP_INDEX_MUL:
+    case LOOM_OP_INDEX_SCALE:
+    case LOOM_OP_INDEX_MADD:
+    case LOOM_OP_INDEX_DIV:
+    case LOOM_OP_INDEX_REM:
+    case LOOM_OP_INDEX_ANDI:
+    case LOOM_OP_INDEX_ORI:
+    case LOOM_OP_INDEX_XORI:
+    case LOOM_OP_INDEX_SHLI:
+    case LOOM_OP_INDEX_SHRSI:
+    case LOOM_OP_INDEX_SHRUI:
+      operand_count = def->operand_count;
+      break;
+    case LOOM_OP_INDEX_ASSUME:
+      if (def->result_count == 0 ||
+          loom_index_assume_results(def).values[0] != value_id ||
+          def->operand_count == 0) {
+        return false;
+      }
+      operand_count = 1;
+      break;
+    default:
+      return false;
+  }
+  if (operand_count == 0 || operand_count > IREE_ARRAYSIZE(operands)) {
+    return false;
+  }
+  for (uint16_t i = 0; i < operand_count; ++i) {
+    if (!loom_wls_eval_constant_i64(module, operand_ids[i], depth + 1,
+                                    &operands[i])) {
+      return false;
+    }
+  }
+  int64_t result = 0;
+  switch (def->kind) {
+    case LOOM_OP_INDEX_CAST:
+      result = operands[0];
+      break;
+    case LOOM_OP_INDEX_ADD:
+      result = operands[0] + operands[1];
+      break;
+    case LOOM_OP_INDEX_SUB:
+      result = operands[0] - operands[1];
+      break;
+    case LOOM_OP_INDEX_MUL:
+      result = operands[0] * operands[1];
+      break;
+    case LOOM_OP_INDEX_SCALE:
+      result = operands[0] * operands[1];
+      break;
+    case LOOM_OP_INDEX_MADD:
+      result = operands[0] * operands[1] + operands[2];
+      break;
+    case LOOM_OP_INDEX_DIV:
+      if (operands[1] <= 0) return false;
+      result = operands[0] / operands[1];
+      break;
+    case LOOM_OP_INDEX_REM:
+      if (operands[1] <= 0) return false;
+      result = operands[0] % operands[1];
+      break;
+    case LOOM_OP_INDEX_ANDI:
+      result = operands[0] & operands[1];
+      break;
+    case LOOM_OP_INDEX_ORI:
+      result = operands[0] | operands[1];
+      break;
+    case LOOM_OP_INDEX_XORI:
+      result = operands[0] ^ operands[1];
+      break;
+    case LOOM_OP_INDEX_SHLI:
+      if (operands[1] >= 31) return false;
+      result = operands[0] << operands[1];
+      break;
+    case LOOM_OP_INDEX_SHRSI:
+      if (operands[1] >= 31) return false;
+      result = operands[0] >> operands[1];
+      break;
+    case LOOM_OP_INDEX_SHRUI:
+      if (operands[1] >= 31) return false;
+      result = operands[0] >> operands[1];
+      break;
+    case LOOM_OP_INDEX_ASSUME:
+      result = operands[0];
+      break;
+    default:
+      return false;
+  }
+  if (result < 0 || result > (1LL << 30)) {
+    return false;
+  }
+  *out_value = result;
   return true;
 }
 
@@ -591,6 +722,7 @@ static bool loom_wls_match_loop(loom_wls_collector_t* collector,
   loom_value_id_t block_value = LOOM_VALUE_ID_INVALID;
   loom_value_id_t blocks_value = LOOM_VALUE_ID_INVALID;
   int64_t blocks_static = 0;
+  int64_t blocks_constant = 0;
   loom_value_id_t outer_dim_value = LOOM_VALUE_ID_INVALID;
   bool outer_dim_dynamic = false;
   int64_t outer_dim_static = 0;
@@ -623,6 +755,19 @@ static bool loom_wls_match_loop(loom_wls_collector_t* collector,
     const int64_t candidate_blocks_static =
         candidate_blocks_dynamic ? 0 : loom_type_dim_static_size_at(view_type, 1);
     if (!candidate_blocks_dynamic && candidate_blocks_static <= 0) {
+      continue;
+    }
+    int64_t candidate_blocks_constant = candidate_blocks_static;
+    if (candidate_blocks_dynamic &&
+        (!loom_wls_eval_constant_i64(module, candidate_blocks, 0,
+                                     &candidate_blocks_constant) ||
+         candidate_blocks_constant <= 0)) {
+      candidate_blocks_constant = 0;
+    }
+    // A statically wider row can never fit the staging cap; keep the original
+    // global loads without reserving an unused workgroup buffer.
+    if (candidate_blocks_constant >
+        LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS) {
       continue;
     }
     const bool candidate_outer_dynamic =
@@ -691,6 +836,7 @@ static bool loom_wls_match_loop(loom_wls_collector_t* collector,
       block_value = dynamic.values[1];
       blocks_value = candidate_blocks;
       blocks_static = candidate_blocks_static;
+      blocks_constant = candidate_blocks_constant;
       outer_dim_dynamic = candidate_outer_dynamic;
       outer_dim_static = candidate_outer_static;
       outer_dim_value = candidate_outer_value;
@@ -699,6 +845,7 @@ static bool loom_wls_match_loop(loom_wls_collector_t* collector,
                block_value != dynamic.values[1] ||
                blocks_value != candidate_blocks ||
                blocks_static != candidate_blocks_static ||
+               blocks_constant != candidate_blocks_constant ||
                outer_dim_dynamic != candidate_outer_dynamic ||
                outer_dim_static != candidate_outer_static ||
                outer_dim_value != candidate_outer_value) {
@@ -772,6 +919,7 @@ static bool loom_wls_match_loop(loom_wls_collector_t* collector,
           .block_value = block_value,
           .blocks_value = blocks_value,
           .blocks_static = blocks_static,
+          .blocks_constant = blocks_constant,
           .outer_dim_value = outer_dim_value,
           .outer_dim_dynamic = outer_dim_dynamic,
           .outer_dim_static = outer_dim_static,
@@ -825,6 +973,7 @@ typedef struct loom_wls_stage_t {
   loom_value_id_t blocks;
   loom_value_id_t row_guard;
   uint32_t workgroup_threads;
+  uint32_t stage_rows;
 } loom_wls_stage_t;
 
 static iree_status_t loom_wls_build_stage(
@@ -914,11 +1063,22 @@ static iree_status_t loom_wls_build_stage(
       location, &flat_view_op));
   loom_value_id_t flat_view = loom_buffer_view_result(flat_view_op);
 
-  // Workgroup allocation and padded rank-2 view.
+  // Workgroup allocation and padded rank-2 view. A compile-time block count
+  // sizes the padded buffer exactly, dropping the unused slack below the
+  // 16 KiB four-wave residency boundary for common 3072-wide rows.
+  const bool blocks_known =
+      candidate->blocks_constant > 0 &&
+      candidate->blocks_constant <= LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS;
+  const uint32_t stage_rows =
+      blocks_known ? (uint32_t)candidate->blocks_constant
+                   : LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS;
+  const int64_t stage_byte_count =
+      (int64_t)stage_rows * LOOM_WORKGROUP_LOAD_STAGING_STAGE_STRIDE *
+      LOOM_WORKGROUP_LOAD_STAGING_ELEMENT_BYTES;
   loom_value_id_t byte_count = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_wls_build_index_constant(
-      builder, LOOM_WORKGROUP_LOAD_STAGING_BYTE_COUNT,
-      LOOM_SCALAR_TYPE_OFFSET, location, &byte_count));
+      builder, stage_byte_count, LOOM_SCALAR_TYPE_OFFSET, location,
+      &byte_count));
   loom_op_t* alloca_op = NULL;
   IREE_RETURN_IF_ERROR(loom_buffer_alloca_build(
       builder, /*build_flags=*/0, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
@@ -927,23 +1087,13 @@ static iree_status_t loom_wls_build_stage(
   loom_value_id_t stage_buffer = loom_buffer_alloca_result(alloca_op);
   loom_type_t stage_view_type = loom_type_shaped_2d(
       LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_F32,
-      loom_dim_pack_static(LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS),
+      loom_dim_pack_static(stage_rows),
       loom_dim_pack_static(LOOM_WORKGROUP_LOAD_STAGING_STAGE_STRIDE), 0);
   loom_op_t* stage_view_op = NULL;
   IREE_RETURN_IF_ERROR(loom_buffer_view_build(
       builder, stage_buffer, zero_offset, stage_view_type, location,
       &stage_view_op));
   loom_value_id_t stage_view = loom_buffer_view_result(stage_view_op);
-
-  loom_value_id_t c128 = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_wls_build_index_constant(
-      builder, LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS,
-      LOOM_SCALAR_TYPE_INDEX, location, &c128));
-  loom_op_t* fits_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_index_cmp_build(
-      builder, LOOM_INDEX_CMP_PREDICATE_ULE, blocks, c128, location,
-      &fits_op));
-  loom_value_id_t fits = loom_index_cmp_result(fits_op);
 
   loom_value_id_t row_guard = LOOM_VALUE_ID_INVALID;
   bool needs_row_guard = true;
@@ -969,22 +1119,41 @@ static iree_status_t loom_wls_build_stage(
         &guard_cmp));
     row_guard = loom_index_cmp_result(guard_cmp);
   }
-  loom_value_id_t use_staged = fits;
-  if (row_guard != LOOM_VALUE_ID_INVALID) {
-    loom_op_t* and_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
-        builder, fits, row_guard, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
-        location, &and_op));
-    use_staged = loom_scalar_andi_result(and_op);
-  }
 
-  loom_value_id_t copy_rows = LOOM_VALUE_ID_INVALID;
-  {
+  loom_value_id_t fits = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t c128 = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t copy_rows = blocks;
+  loom_value_id_t use_staged = row_guard;
+  if (!blocks_known) {
+    IREE_RETURN_IF_ERROR(loom_wls_build_index_constant(
+        builder, LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS,
+        LOOM_SCALAR_TYPE_INDEX, location, &c128));
+    loom_op_t* fits_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_cmp_build(
+        builder, LOOM_INDEX_CMP_PREDICATE_ULE, blocks, c128, location,
+        &fits_op));
+    fits = loom_index_cmp_result(fits_op);
+    if (row_guard != LOOM_VALUE_ID_INVALID) {
+      loom_op_t* and_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
+          builder, fits, row_guard, loom_type_scalar(LOOM_SCALAR_TYPE_I1),
+          location, &and_op));
+      use_staged = loom_scalar_andi_result(and_op);
+    } else {
+      use_staged = fits;
+    }
     loom_op_t* select = NULL;
     IREE_RETURN_IF_ERROR(loom_scf_select_build(
         builder, fits, blocks, c128, index_type, location, &select));
     copy_rows = loom_scf_select_result(select);
+  } else if (row_guard == LOOM_VALUE_ID_INVALID) {
+    loom_op_t* always_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+        builder, loom_attr_bool(true),
+        loom_type_scalar(LOOM_SCALAR_TYPE_I1), location, &always_op));
+    use_staged = loom_scalar_constant_result(always_op);
   }
+  (void)fits;
   loom_value_id_t copy_limit = LOOM_VALUE_ID_INVALID;
   {
     loom_op_t* mul = NULL;
@@ -1047,7 +1216,7 @@ static iree_status_t loom_wls_build_stage(
               .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
                            LOOM_PRED_ARG_CONST},
               .args = {iv, 0,
-                       LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS *
+                       (int64_t)stage_rows *
                                LOOM_WORKGROUP_LOAD_STAGING_BLOCK_ELEMENTS -
                            1},
           },
@@ -1089,8 +1258,7 @@ static iree_status_t loom_wls_build_stage(
               .arg_count = 3,
               .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
                            LOOM_PRED_ARG_CONST},
-              .args = {block_raw, 0,
-                       LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS - 1},
+              .args = {block_raw, 0, (int64_t)stage_rows - 1},
           },
           {
               .kind = LOOM_PREDICATE_LT,
@@ -1173,6 +1341,7 @@ static iree_status_t loom_wls_build_stage(
       .blocks = blocks,
       .row_guard = row_guard,
       .workgroup_threads = candidate->workgroup_threads,
+      .stage_rows = stage_rows,
   };
   return iree_ok_status();
 }
@@ -1213,8 +1382,7 @@ static iree_status_t loom_wls_rewrite_load(
             .arg_count = 3,
             .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
                          LOOM_PRED_ARG_CONST},
-            .args = {block_value, 0,
-                     LOOM_WORKGROUP_LOAD_STAGING_STAGE_ROWS - 1},
+            .args = {block_value, 0, (int64_t)stage->stage_rows - 1},
         },
     };
     loom_value_id_t safe_block = LOOM_VALUE_ID_INVALID;
