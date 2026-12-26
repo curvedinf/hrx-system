@@ -59,6 +59,7 @@ loom_check_test_suite(
         "refinement.loom-test",
         "reshape_lanes.loom-test",
         "scalar_fallback_inputs.loom-test",
+        "shli_extend_pack.loom-test",
         "shape_indices.loom-test",
         "signed_unary_legalization.loom-test",
         "sink_single_use_reads.loom-test",

@@ -816,3 +816,59 @@ around 300 MHz on several cards, so prefill deltas of ~2% and decode deltas
 under ~1% include clock/warm-load drift rather than a both-orders A/B
 acceptance. The isolated fixture and compile evidence above remain the direct
 evidence for the layout change.
+
+## Round 3 — Packed bitfield lowering and continued generic cleanup
+
+Date: 2026-12-26
+
+### Packed halfword extend-shift lowering
+
+- `loom/src/loom/transforms/vector/combine_patterns.c`: added a generic
+  vector source-combine pattern for `vector.shli` by a constant 16 on a
+  widened i16-to-i32 `vector.extui` or `vector.extsi`. The pattern rewrites
+  the lane-wise widen-and-shift into packed word operations:
+  `vector.bitcast` the halfword lanes to i32 words, shift and mask the low and
+  high halves, then `vector.interleave<0>` the two wide lane streams. This
+  preserves exact bit semantics while eliminating the per-lane halfword
+  extension instruction on MI100. The rewrite requires a static rank-1 lane
+  count (even, at least two), 16-bit source and 32-bit result integer element
+  widths, and no shift overflow flags; other shift amounts, dynamic shifts,
+  and non-halfword source widths remain unchanged.
+- Registered the pattern in the vector source-combine provider so the normal
+  `combine` cleanups (including post-unroll cleanup) apply it before target
+  legalization.
+- Tests: new
+  `loom/src/loom/transforms/vector/test/shli_extend_pack.loom-test` covers
+  `extui` and `extsi` halfword shifts plus negative cases for other shift
+  amounts, dynamic shifts, and i8-to-i32 widening.
+
+Targeted verification:
+- `//loom/src/loom/transforms/vector/test:all` PASS (51 tests, including the
+  new 5-case `shli_extend_pack` fixture)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (468 passed,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS
+- Differential hardware check (`/tmp/bf16_pack_check.loom`, old scalar
+  extend-shift-bitcast reference vs rewritten kernel over representative i16
+  values including `-32768` and `32767`): `check.compare` bitwise output PASS.
+- Served package compile smoke: `ep4multi10` boots `kernels=712
+  compile_errors=0 compile_warnings=0`.
+
+Isolated fixture evidence (gfx908, `loom-benchmark` dispatch_complete,
+batch 8, 4 measured iterations after warmup; pre-change binary from the Round 2
+tree vs new binary):
+- `bench_spqkbench.pf32_new` (`/tmp/route_u4/spqk_test.loom`): compile report
+  `new5.sparse_qk` instruction count 406 -> 358 (-11.8%), vector ALU 229 ->
+  181 (-21.0%), VGPR 64 unchanged, occupancy 40%, spills 0; p50 1028.1 ->
+  991.8/992.8 us (mean 1026.1 -> 992.6/993.5 us, ~-3.3%).
+- `bench_spqkbench.dec_new`: decode p50 53.75 -> 53.09/53.41 us (within
+  variance; static savings still apply).
+- `mistral5.attend_selected` (`/tmp/att_linked.loom`): instruction count
+  730 -> 687, vector ALU 354 -> 310, VGPR 28 unchanged; p50 226.3/226.6 ->
+  225.6/227.5 us (unchanged within run variance on this barrier/memory-shaped
+  fixture).
+
+These are isolated fixture measurements on the 105 W-capped MI100 host; the
+structural evidence is the exact bitwise rewrite plus the reduced VALU issue
+count, which matches the MI100 issue/occupancy sensitivity documented in the
+referenced int8-vllm and int8-aiter tuning notes.

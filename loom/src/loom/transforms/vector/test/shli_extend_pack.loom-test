@@ -1,0 +1,65 @@
+// RUN: pass combine
+
+func.def @pack_extui_i16_to_i32(%source: vector<4xi16>) -> (vector<4xi32>) {
+  %wide = vector.extui %source : vector<4xi16> to vector<4xi32>
+  %shift = vector.splati 16 : vector<4xi32>
+  %result = vector.shli %wide, %shift : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ----
+func.def @pack_extui_i16_to_i32(%source: vector<4xi16>) -> (vector<4xi32>) {
+  %5 = vector.bitcast %source : vector<4xi16> to vector<2xi32>
+  %6 = vector.splati 16 : vector<2xi32>
+  %7 = vector.shli %5, %6 : vector<2xi32>
+  %8 = vector.splati -65536 : vector<2xi32>
+  %9 = vector.andi %5, %8 : vector<2xi32>
+  %result = vector.interleave<0> %7, %9 : vector<2xi32>, vector<2xi32> -> vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ====
+
+func.def @pack_extsi_i16_to_i32(%source: vector<8xi16>) -> (vector<8xi32>) {
+  %wide = vector.extsi %source : vector<8xi16> to vector<8xi32>
+  %shift = vector.splati 16 : vector<8xi32>
+  %result = vector.shli %wide, %shift : vector<8xi32>
+  func.return %result : vector<8xi32>
+}
+
+// ----
+func.def @pack_extsi_i16_to_i32(%source: vector<8xi16>) -> (vector<8xi32>) {
+  %5 = vector.bitcast %source : vector<8xi16> to vector<4xi32>
+  %6 = vector.splati 16 : vector<4xi32>
+  %7 = vector.shli %5, %6 : vector<4xi32>
+  %8 = vector.splati -65536 : vector<4xi32>
+  %9 = vector.andi %5, %8 : vector<4xi32>
+  %result = vector.interleave<0> %7, %9 : vector<4xi32>, vector<4xi32> -> vector<8xi32>
+  func.return %result : vector<8xi32>
+}
+
+// ====
+
+func.def @keep_other_shift_amount(%source: vector<4xi16>) -> (vector<4xi32>) {
+  %wide = vector.extui %source : vector<4xi16> to vector<4xi32>
+  %shift = vector.splati 8 : vector<4xi32>
+  %result = vector.shli %wide, %shift : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ====
+
+func.def @keep_dynamic_shift(%source: vector<4xi16>, %shift: vector<4xi32>) -> (vector<4xi32>) {
+  %wide = vector.extui %source : vector<4xi16> to vector<4xi32>
+  %result = vector.shli %wide, %shift : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ====
+
+func.def @keep_i8_shift(%source: vector<4xi8>) -> (vector<4xi32>) {
+  %wide = vector.extui %source : vector<4xi8> to vector<4xi32>
+  %shift = vector.splati 16 : vector<4xi32>
+  %result = vector.shli %wide, %shift : vector<4xi32>
+  func.return %result : vector<4xi32>
+}

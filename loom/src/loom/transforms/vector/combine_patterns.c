@@ -422,6 +422,106 @@ static iree_status_t loom_vector_mask_range_relations_pattern(
   return iree_ok_status();
 }
 
+// Packs a widened halfword left shift into word operations. Extending each
+// 16-bit lane to i32 and shifting by 16 is equivalent to moving the low and
+// high halves of each packed word into the high half of separate i32 lanes.
+// The bitcast, shift, mask, and interleave preserve register order without
+// materializing zero-extended halfwords.
+static iree_status_t loom_vector_shli_extend_pack_pattern(
+    const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, bool* out_changed) {
+  (void)pattern;
+  (void)context;
+  *out_changed = false;
+  if (!loom_vector_shli_isa(op) || op->instance_flags != 0) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t lhs = loom_vector_shli_lhs(op);
+  const loom_value_id_t rhs = loom_vector_shli_rhs(op);
+  loom_op_t* shift_def = loom_rewriter_value_defining_op(rewriter, rhs);
+  if (shift_def == NULL || !loom_vector_splati_isa(shift_def) ||
+      loom_vector_splati_value(shift_def) != 16) {
+    return iree_ok_status();
+  }
+  loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  if (lhs_def != NULL && loom_vector_extui_isa(lhs_def)) {
+    source = loom_vector_extui_input(lhs_def);
+  } else if (lhs_def != NULL && loom_vector_extsi_isa(lhs_def)) {
+    source = loom_vector_extsi_input(lhs_def);
+  } else {
+    return iree_ok_status();
+  }
+  const loom_module_t* module = rewriter->module;
+  const loom_type_t result_type =
+      loom_module_value_type(module, loom_vector_shli_result(op));
+  const loom_type_t lhs_type = loom_module_value_type(module, lhs);
+  const loom_type_t source_type = loom_module_value_type(module, source);
+  if (!loom_type_is_vector(result_type) || !loom_type_is_vector(lhs_type) ||
+      !loom_type_is_vector(source_type) ||
+      loom_type_rank(result_type) != 1 || loom_type_rank(source_type) != 1 ||
+      loom_type_dim_is_dynamic_at(result_type, 0) ||
+      loom_type_dim_is_dynamic_at(source_type, 0)) {
+    return iree_ok_status();
+  }
+  const loom_scalar_type_t source_element = loom_type_element_type(source_type);
+  const loom_scalar_type_t result_element = loom_type_element_type(result_type);
+  if (!loom_scalar_type_is_integer(source_element) ||
+      !loom_scalar_type_is_integer(result_element) ||
+      loom_scalar_type_bitwidth(source_element) != 16 ||
+      loom_scalar_type_bitwidth(result_element) != 32) {
+    return iree_ok_status();
+  }
+  const int64_t lane_count = loom_type_dim_static_size_at(result_type, 0);
+  if (lane_count < 2 || (lane_count & 1) != 0 ||
+      loom_type_dim_static_size_at(source_type, 0) != lane_count ||
+      !loom_type_equal(lhs_type, result_type)) {
+    return iree_ok_status();
+  }
+  const loom_type_t packed_type = loom_type_shaped_1d(
+      LOOM_TYPE_VECTOR, result_element,
+      loom_dim_pack_static(lane_count / 2), /*encoding_id=*/0);
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* bitcast_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
+      &rewriter->builder, source, source_type, packed_type, op->location,
+      &bitcast_op));
+  const loom_value_id_t packed = loom_vector_bitcast_result(bitcast_op);
+  loom_op_t* shift_splat_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, 16, packed_type, op->location, &shift_splat_op));
+  const loom_value_id_t shift_value = loom_vector_splati_result(shift_splat_op);
+  loom_op_t* low_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_shli_build(
+      &rewriter->builder, /*instance_flags=*/0, packed, shift_value,
+      packed_type, op->location, &low_op));
+  const loom_value_id_t low = loom_vector_shli_result(low_op);
+  loom_op_t* mask_splat_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, -65536, packed_type, op->location, &mask_splat_op));
+  const loom_value_id_t mask = loom_vector_splati_result(mask_splat_op);
+  loom_op_t* high_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_andi_build(
+      &rewriter->builder, packed, mask, packed_type, op->location, &high_op));
+  const loom_value_id_t high = loom_vector_andi_result(high_op);
+  loom_op_t* interleave_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_interleave_build(
+      &rewriter->builder, /*axis=*/0, low, high, result_type, op->location,
+      &interleave_op));
+  const loom_value_id_t replacement =
+      loom_vector_interleave_result(interleave_op);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+      rewriter, op, &replacement, 1));
+  bool erased = false;
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase_if_dead(rewriter, lhs_def, &erased));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_select_combine_pattern(
     const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
     loom_rewriter_t* rewriter, bool* out_changed) {
@@ -431,6 +531,10 @@ static iree_status_t loom_vector_select_combine_pattern(
 }
 
 static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
+    {
+        .root_kind = LOOM_OP_VECTOR_SHLI,
+        .match_and_rewrite = loom_vector_shli_extend_pack_pattern,
+    },
     {
         .root_kind = LOOM_OP_VECTOR_SELECT,
         .match_and_rewrite = loom_vector_select_combine_pattern,
