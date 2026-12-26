@@ -67,6 +67,7 @@
 #include "loom/transforms/view/relax_spin_acquire.h"
 #include "loom/transforms/view/transport.h"
 #include "loom/transforms/view/workgroup_rhs_layout.h"
+#include "loom/transforms/view/workgroup_vector_layout.h"
 
 static const loom_pass_option_schema_t kCanonicalizeOptionSchema[] = {
     {
@@ -835,6 +836,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("workgroup-rhs-layout"),
         .info = loom_workgroup_rhs_layout_pass_info,
         .function_run = loom_workgroup_rhs_layout_run,
+    },
+    {
+        .key = IREE_SVL("workgroup-vector-layout"),
+        .info = loom_workgroup_vector_layout_pass_info,
+        .function_run = loom_workgroup_vector_layout_run,
     },
 };
 

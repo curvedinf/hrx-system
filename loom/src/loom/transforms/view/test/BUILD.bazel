@@ -26,6 +26,7 @@ loom_check_test_suite(
         "transport.loom-test",
         "transport_offsets.loom-test",
         "workgroup_rhs_layout.loom-test",
+        "workgroup_vector_layout.loom-test",
     ],
 )
 

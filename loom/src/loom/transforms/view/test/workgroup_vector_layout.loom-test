@@ -1,0 +1,134 @@
+// RUN: pass workgroup-vector-layout
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @pads_group_views(%width_arg: index, %out: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %out: buffer) {
+  %c0 = index.constant 0 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : offset
+  %six = index.constant 6 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %width = index.assume %width_arg [range(%width_arg, 512, 4096), multiple_of(%width_arg, 32)] : index
+  %groups = index.shrui %width, %five : index
+  %three_width = index.mul %three, %width : index
+  %row_bytes = index.scale %three_width, %four : index, offset -> offset
+  %23 = index.constant 5 : index
+  %24 = index.shrui %width, %23 : index
+  %25 = index.constant 432 : offset
+  %26 = index.scale %24, %25 : index, offset -> offset
+  %rows = buffer.alloca<workgroup> align(16) %26 : buffer
+  %linear = buffer.view %rows[%base] : buffer -> view<3x[%24]x36xf32>
+  %grouped = buffer.view %rows[%base] : buffer -> view<3x[%24]x36xf32>
+  %thread = kernel.workitem.id<x> : index
+  %v = scalar.constant 1.0 : f32
+  %27 = index.constant 5 : index
+  %28 = index.constant 31 : index
+  %29 = index.shrui %thread, %27 : index
+  %30 = index.andi %thread, %28 : index
+  view.store %v, %linear[%c0, %29, %30] : f32, view<3x[%24]x36xf32>
+  %vec = vector.load %grouped[%c0, %thread, %c0] : view<3x[%24]x36xf32> -> vector<32xf32>
+  %out_view = buffer.view %out[%base] : buffer -> view<32xf32>
+  vector.store %vec, %out_view[%c0] : vector<32xf32>, view<32xf32>
+  kernel.return
+}
+
+// ====
+
+// A width shift other than five bits leaves the group stride unchanged.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_wrong_shift(%width_arg: index, %out: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %out: buffer) {
+  %c0 = index.constant 0 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : offset
+  %six = index.constant 6 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %width = index.assume %width_arg [range(%width_arg, 512, 4096), multiple_of(%width_arg, 32)] : index
+  %groups = index.shrui %width, %six : index
+  %three_width = index.mul %three, %width : index
+  %row_bytes = index.scale %three_width, %four : index, offset -> offset
+  %rows = buffer.alloca<workgroup> align(16) %row_bytes : buffer
+  %linear = buffer.view %rows[%base] : buffer -> view<3x[%width]xf32>
+  %grouped = buffer.view %rows[%base] : buffer -> view<3x[%groups]x32xf32>
+  %thread = kernel.workitem.id<x> : index
+  %v = scalar.constant 1.0 : f32
+  view.store %v, %linear[%c0, %thread] : f32, view<3x[%width]xf32>
+  %vec = vector.load %grouped[%c0, %thread, %c0] : view<3x[%groups]x32xf32> -> vector<32xf32>
+  %out_view = buffer.view %out[%base] : buffer -> view<32xf32>
+  vector.store %vec, %out_view[%c0] : vector<32xf32>, view<32xf32>
+  kernel.return
+}
+
+// ====
+
+// A narrow vector read does not satisfy the full bank-period group access.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_narrow_vector(%width_arg: index, %out: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %out: buffer) {
+  %c0 = index.constant 0 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : offset
+  %six = index.constant 6 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %width = index.assume %width_arg [range(%width_arg, 512, 4096), multiple_of(%width_arg, 32)] : index
+  %groups = index.shrui %width, %five : index
+  %three_width = index.mul %three, %width : index
+  %row_bytes = index.scale %three_width, %four : index, offset -> offset
+  %rows = buffer.alloca<workgroup> align(16) %row_bytes : buffer
+  %linear = buffer.view %rows[%base] : buffer -> view<3x[%width]xf32>
+  %grouped = buffer.view %rows[%base] : buffer -> view<3x[%groups]x32xf32>
+  %thread = kernel.workitem.id<x> : index
+  %v = scalar.constant 1.0 : f32
+  view.store %v, %linear[%c0, %thread] : f32, view<3x[%width]xf32>
+  %vec = vector.load %grouped[%c0, %thread, %c0] : view<3x[%groups]x32xf32> -> vector<16xf32>
+  %out_view = buffer.view %out[%base] : buffer -> view<32xf32>
+  vector.store %vec, %out_view[%c0] : vector<16xf32>, view<32xf32>
+  kernel.return
+}
+
+// ====
+
+// Non-zero view byte offsets may reference overlapping storage and stay unchanged.
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @keeps_nonzero_view_offset(%width_arg: index, %out: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width_arg: index, %out: buffer) {
+  %c0 = index.constant 0 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : offset
+  %six = index.constant 6 : index
+  %five = index.constant 5 : index
+  %base = index.constant 0 : offset
+  %width = index.assume %width_arg [range(%width_arg, 512, 4096), multiple_of(%width_arg, 32)] : index
+  %groups = index.shrui %width, %five : index
+  %three_width = index.mul %three, %width : index
+  %row_bytes = index.scale %three_width, %four : index, offset -> offset
+  %rows = buffer.alloca<workgroup> align(16) %row_bytes : buffer
+  %linear = buffer.view %rows[%four] : buffer -> view<3x[%width]xf32>
+  %grouped = buffer.view %rows[%base] : buffer -> view<3x[%groups]x32xf32>
+  %thread = kernel.workitem.id<x> : index
+  %v = scalar.constant 1.0 : f32
+  view.store %v, %linear[%c0, %thread] : f32, view<3x[%width]xf32>
+  %vec = vector.load %grouped[%c0, %thread, %c0] : view<3x[%groups]x32xf32> -> vector<32xf32>
+  %out_view = buffer.view %out[%base] : buffer -> view<32xf32>
+  vector.store %vec, %out_view[%c0] : vector<32xf32>, view<32xf32>
+  kernel.return
+}

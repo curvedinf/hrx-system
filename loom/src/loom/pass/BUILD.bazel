@@ -382,6 +382,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/view:relax_spin_acquire",
         "//loom/src/loom/transforms/view:transport",
         "//loom/src/loom/transforms/view:workgroup_rhs_layout",
+        "//loom/src/loom/transforms/view:workgroup_vector_layout",
     ],
 )
 
