@@ -2834,3 +2834,45 @@ warmed content hashes are identical to `r26final`.
   (median 1029, peak 1189), so the single-arm prompt drift is not attributable
   to this gate; the decode improvement is consistent with the gemv structural
   shrinkage and profile dispatch averages.
+
+## Round 28 — Apply residency tightening with live budget descriptors
+
+Date: 2026-12-26
+
+### Budget lifetime fix in low frame tightening
+
+- `loom/src/loom/codegen/low/frame.c`: `loom_low_emission_frame_try_residency_tightening` previously allocated its `loom_low_allocation_budget_t` array from `scratch_arena` and then reset that arena before building the trial frame. The trial scheduler and allocation then consumed freed/reused memory as budget descriptors, so tightening was rejected or failed before reaching allocation. The helper now receives the frame arena and allocates the budget descriptors there, keeping them valid for the entire trial lifetime. The existing next-better residency plan now actually constrains the trial schedule and allocation without changing acceptance rules.
+- `loom/src/loom/codegen/low/frame_test.cc`: added `ResidencyTighteningAppliesBudgetedSchedule`, which builds a low function with five live i32 units against a next-better tier budget of four and asserts the accepted frame stays within four units with zero spills and one tightening acceptance.
+
+Targeted verification:
+- `//loom/src/loom/codegen/low:frame_test` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1366 passed, 4 skipped).
+- Standalone `/tmp/gemv_bench.loom` (gfx908; production `gemv_q8_0`, K=3072, N=3072,
+  10 MB q8_0 weights) compile report after the fix: VGPR `83 -> 60`,
+  resident subgroups per SIMD `3 -> 4`, occupancy `30% -> 40%`, zero spills,
+  zero extra packet moves; tightening attempt `1`, accept `1`. Device-profiled
+  standalone runs: `/tmp/gemv_bench.loom` mean `36.56 -> 35.60 us` (`-2.6%`),
+  `/tmp/gemv_big.loom` (K=3072, N=12288) mean `114.24 -> 107.84 us` (`-5.6%`).
+
+##### Generated server diagnostic (Round 28 vs Round 27)
+
+Source committed at `3fc1339e2e` before the probe. Four-rank `ep4multi10`
+booted at 11:33:07-11:33:15 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 11:34:47-11:36:42 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes are identical to `r27final`.
+- Short-warmup median predicted time `252.39 -> 247.60 ms` (`-1.9%`), TTFT
+  `156.3 -> 154.1 ms`.
+- W5 cold decode median `40.14 -> 39.29 ms/step` (`-2.1%`; trials
+  `39.09/39.29/39.56`), cold prompt median `5501.80 -> 5250.14 ms` (`-4.6%`).
+- 17.5k warm-prefix median predicted time `128.62 -> 125.86 ms` (`-2.1%`),
+  prompt median `34467.57 -> 32724.57 ms` (`-5.1%`), decode median
+  `42.87 -> 41.95 ms/step` (`-2.1%`).
+- Warmed decode median `43.09 -> 42.40 ms/step` (`-1.6%`; trials
+  `42.15/42.40/42.49`), warmed prompt median `366.41 -> 351.92 ms` (`-4.0%`).
+- Clock observations were comparable/slightly higher on the fixed run
+  (peak 1363 -> 1404 MHz), so the cross-metric improvement is not a clock
+  artifact.
