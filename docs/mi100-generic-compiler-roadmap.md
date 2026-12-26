@@ -2776,3 +2776,61 @@ warmed content hashes are identical to `r25final`/`r24final`.
   warm-prefix `43.5346 -> 43.4414`, warmed `43.8346 -> 43.8596`.
 - Clock samples averaged ~956 MHz (peak 1189) vs r24 ~970 MHz (peak 1404), so
   the prompt improvement occurred despite slightly lower average clock.
+
+## Round 27 — Gate automatic loop pipelining by vector pressure
+
+Date: 2026-12-26
+
+### Static vector-footprint admission for automatic read-ahead
+
+- `loom/src/loom/transforms/scf/scf_pipeline.c`: automatic `pipeline-scf-for`
+  candidate resolution now estimates the static 32-bit vector register
+  footprint of each same-block body using the existing recurrence/linear body
+  eligibility and pressure estimator. Candidates whose peak body vector state
+  reaches 64 register units are left intact instead of being read-ahead
+  pipelined. The limit is one quarter of the 256-VGPR budget, leaving headroom
+  for queued producer values without forcing lower occupancy; explicit pipeline
+  policies are unaffected.
+- `loom/src/loom/transforms/scf/BUILD.bazel`: added the direct dependency on
+  `:scf_unroll_tile` for the shared pressure estimator.
+- `loom/src/loom/transforms/scf/test/scf_pipeline_auto.loom-test`: added a
+  low-pressure `vector<4>` carried recurrence that still pipelines and a
+  high-pressure `vector<16>` triple-carried recurrence that stays compact.
+
+Targeted verification:
+- `//loom/src/loom/transforms/scf/test:scf_pipeline_auto` PASS and
+  `//loom/src/loom/transforms/scf/test:scf_unroll_auto` PASS.
+- Broad `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test //loom/py/loom/target/arch/amdgpu/...`
+  PASS (1366 passed, 4 skipped).
+- Served ELF structural comparison (profiler captures `/tmp/prof_r26base`
+  vs `/tmp/prof_pipegate2`, 116 unique code objects each): only two symbols
+  changed. `llm.portable.gemv_q8_0` shrank from `628` to `246` instructions
+  (`-60.8%`), VGPR `127 -> 83`, SGPR `18 -> 16`; both
+  `grouped_mxfp4_mma_wave64` hashes changed with metadata unchanged (code
+  object size 13336, VGPR86, SGPR42, LDS14848). The other 114 unique objects
+  were byte-identical.
+- Per-dispatch profile averages: `gemv_q8_0` `38.2 -> 35.6 us` (`-6.9%`;
+  four-rank averages `37.53/37.64/38.30/39.29 -> 33.39/34.20/36.94/37.75 us`);
+  grouped decode/profile was neutral to slightly faster. Controlled
+  `/tmp/group_model_like.loom` `@timing_grp_active64` fixture p50: baseline
+  `104.90/104.57 us` -> gated `101.90/103.45 us` (unchecked timing fixture).
+
+##### Generated server diagnostic (Round 27 vs Round 26)
+
+Source committed at `91bdfa2c53` before the probe. Four-rank `ep4multi10`
+booted at 10:51:19-10:51:26 UTC (`models=4 kernels=712 compile_errors=0
+compile_warnings=0`); probe ran 10:53:40-10:55:39 UTC. Known-answer request
+correct and identical on all ranks (sha `d085963076de7bb2`), and all cold and
+warmed content hashes are identical to `r26final`.
+- W5 cold decode median `40.6081 -> 40.1376 ms/step` (`-1.2%`; trials
+  `39.8428/40.1376/40.3711`), warm-prefix decode `43.4414 -> 42.8724`
+  (`-1.3%`), warmed decode `43.8596 -> 43.0899 ms/step` (`-1.8%`; trials
+  `42.8824/43.0899/43.1670`).
+- Prompt medians moved with run clock: cold `5248.76 -> 5501.80 ms`,
+  warm-prefix `32811.75 -> 34467.57 ms`, warmed `352.62 -> 366.41 ms`.
+  Average sampled clock was ~929 MHz (median 962, peak 1363) vs r26 ~956 MHz
+  (median 1029, peak 1189), so the single-arm prompt drift is not attributable
+  to this gate; the decode improvement is consistent with the gemv structural
+  shrinkage and profile dispatch averages.
