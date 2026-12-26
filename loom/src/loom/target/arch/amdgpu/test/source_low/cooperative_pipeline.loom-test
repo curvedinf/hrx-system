@@ -22,23 +22,33 @@ low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 0
   %thread = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %input = resource<hal_binding> {extent = 4096, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %output = resource<hal_binding> {extent = 4096, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %width = s_mov_b32 128
   %end = s_mov_b32 1024
-  %40 = s_mov_b64_exec_read
+  %increment = s_mov_b32 128
+  %54 = s_mov_b32 512
+  %56 = s_mov_b64_exec_read
   low.br ^_bb1(%thread: reg<amdgpu.vgpr>)
 ^_bb1(%item: reg<amdgpu.vgpr>):
-  %39 = v_cmp_lt_i32 %item, %end
-  %41, %42 = s_and_saveexec_b64 %39
-  low.cond_br %42, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+  %55 = v_cmp_lt_i32 %item, %end
+  %57, %58 = s_and_saveexec_b64 %55
+  low.cond_br %58, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %43 = v_lshlrev_b32_src0_inline %item, 2
-  %value = global_load_b32_saddr %43, %input
-  %result = v_add_u32 %width, %value
-  global_store_b32_saddr %43, %result, %output
-  %47 = v_add_u32 %width, %item
-  low.br ^_bb1(%47: reg<amdgpu.vgpr>)
+  %59 = v_lshlrev_b32_src0_inline %item, 2
+  %value = global_load_b32_saddr %59, %input
+  %result = v_add_u32 %increment, %value
+  global_store_b32_saddr %59, %result, %output
+  %value_1 = global_load_b32_saddr %59, %input {offset = 512}
+  %result_1 = v_add_u32 %increment, %value_1
+  global_store_b32_saddr %59, %result_1, %output {offset = 512}
+  %value_2 = global_load_b32_saddr %59, %input {offset = 1024}
+  %result_2 = v_add_u32 %increment, %value_2
+  global_store_b32_saddr %59, %result_2, %output {offset = 1024}
+  %value_3 = global_load_b32_saddr %59, %input {offset = 1536}
+  %result_3 = v_add_u32 %increment, %value_3
+  global_store_b32_saddr %59, %result_3, %output {offset = 1536}
+  %75 = v_add_u32 %54, %item
+  low.br ^_bb1(%75: reg<amdgpu.vgpr>)
 ^_bb3:
-  s_mov_b64_exec %40
+  s_mov_b64_exec %56
   return
 }
 

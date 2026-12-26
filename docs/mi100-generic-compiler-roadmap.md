@@ -678,3 +678,43 @@ Targeted verification:
 - Served package compile smoke: `ep4multi10` four-rank package reports
   `kernels=712 compile_errors=0 compile_warnings=0` with the auto-unroll
   pipeline enabled.
+
+### Auto-unroll linear write-body selection
+
+- `loom/src/loom/transforms/scf/scf_unroll.{c}` auto selection now chooses a
+  schedule per candidate: read-only carried loops still use the recurrence
+  tile, while loops whose flat body contains only ordinary reads/writes and at
+  least one write use linear strip-mining (`factor=4`). Linear emission clones
+  iterations in original order, preserving store ordering and carried state
+  without interleaving. Ordered/convergent/non-memory effects remain excluded;
+  resultless loops are capped at 16 scheduling units and carried bodies at 64
+  (factor * units <= 256).
+- `loom/src/loom/transforms/scf/scf_unroll_tile.{h,c}`: added
+  `loom_scf_unroll_linear_body_eligible` to inspect the classified body
+  effects and operation count using the same schedule body classifier.
+- Tests: `scf_unroll_auto.loom-test` now verifies carried and resultless write
+  loops unroll linearly, dynamic write loops use guarded lanes, and bodies with
+  ordered barriers stay structured. Updated six source-low goldens whose
+  simple write loops now unroll (`addtid`, `cooperative_pipeline`,
+  `loop_epilogue_fusion`, `memory_private_descending`,
+  `uniform_vector_extract`, `vector_packetization`); the large-body
+  `memory_loop_addresses` checks remain unchanged.
+
+Isolated fixture checks (gfx908, one benchmark at a time, same compiler binary
+before/after the change except where noted; p50 operation time):
+- `gdp.output` (`/tmp/gdp_out.loom`): 306.99 -> 258.35 us (-15.8%; repeat
+  267.82 us, within run variance; manual linear-u4 fixture 255.12 us).
+- `gdp.convolution_tiled` (`/tmp/gdp_conv.loom`): 393.88 -> 375.24 us (-4.7%;
+  repeat 375.22 us; manual linear-u4 fixture 370.79 us).
+- Previously tracked fixtures rechecked with the same binary: attend 227.4 us,
+  grouped active64 77.0 us, macro64 440.6 us, routing triple 2,307.5 us,
+  sparse_qk decode 55.0 us, sparse_qk prefill 1,027.5 us, wide_row 19.9 us;
+  all within baseline variance (no write-loop regression detected).
+- Served package compile smoke after the cap: `ep4multi10` four-rank package
+  boots `kernels=712 compile_errors=0 compile_warnings=0`.
+
+Targeted verification:
+- `//loom/src/loom/transforms/scf/test:all` PASS (43 tests)
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (467 pass,
+  3 skipped)
+- `//loom/src/loom/target:pipeline_test` PASS

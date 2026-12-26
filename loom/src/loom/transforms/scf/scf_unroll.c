@@ -1778,57 +1778,73 @@ static bool loom_scf_unroll_loop_trip_count_at_most(
   return (span - 1) / step < maximum;
 }
 
-// Policy-free innermost read-only loops with carried values can amortize their
-// memory latency across several iterations through the existing recurrence
-// tile schedule. Keep the selection conservative: explicit schedules always
-// win, small/unknown-effect bodies stay untouched, and code growth is bounded.
-static bool loom_scf_unroll_auto_candidate_eligible(
+// Policy-free innermost loops can be scheduled once with the requested auto
+// factor. Read-only loops with carried values use the recurrence tile to
+// amortize memory latency; write-containing loops use linear strip-mining,
+// which preserves original iteration order. Explicit schedules always win,
+// small/ordered/convergent-effect bodies stay untouched, and code growth is
+// bounded by the per-loop operation budget.
+static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
     const loom_scf_unroll_context_t* context, loom_op_t* op,
     iree_arena_allocator_t* scratch_arena) {
   const uint32_t factor = context->auto_factor;
-  if (factor < 2 || op->result_count == 0 ||
-      op->flags & LOOM_OP_FLAG_DEAD ||
+  if (factor < 2 || (op->flags & LOOM_OP_FLAG_DEAD) ||
       loom_scf_unroll_policy_present(op) ||
       loom_scf_for_pipeline_depth_is_present(op)) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   loom_op_t* yield = NULL;
   if (!loom_scf_unroll_shape_is_supported(op, &yield)) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   int64_t step = 0;
   if (!loom_scf_unroll_exact_i64(context->fact_table, loom_scf_for_step(op),
                                  &step) ||
       step <= 0) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   loom_scf_unroll_trip_count_t domain = {0};
   const loom_scf_unroll_trip_count_state_t domain_state =
       loom_scf_unroll_resolve_trip_count(context, op, &domain);
   if (domain_state == LOOM_SCF_UNROLL_TRIP_COUNT_EXACT &&
       domain.count <= factor) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   if (loom_scf_unroll_loop_trip_count_at_most(context->fact_table, op, step,
                                               factor)) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   if (!loom_scf_unroll_scaled_step_fits(context, op, step, factor)) {
-    return false;
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
   uint32_t operation_count = 0;
-  if (!loom_scf_unroll_recurrence_body_eligible(
-          context->module, op, scratch_arena, &operation_count) ||
-      operation_count > 64 ||
-      (uint64_t)operation_count * factor > 256) {
-    return false;
+  loom_scf_for_unroll_schedule_t schedule =
+      LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  if (op->result_count != 0 &&
+      loom_scf_unroll_recurrence_body_eligible(
+          context->module, op, scratch_arena, &operation_count)) {
+    schedule = LOOM_SCF_FOR_UNROLL_SCHEDULE_RECURRENCE;
+  } else if (loom_scf_unroll_linear_body_eligible(
+                 context->module, op, scratch_arena, &operation_count)) {
+    // Resultless write loops have no carried accumulator to reuse across
+    // unrolled copies; keep their expansion small so code growth stays modest.
+    if (op->result_count == 0 && operation_count > 16) {
+      return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+    }
+    schedule = LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
+  } else {
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
-  return true;
+  if (operation_count == 0 || operation_count > 64 ||
+      (uint64_t)operation_count * factor > 256) {
+    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  }
+  return schedule;
 }
 
 static iree_status_t loom_scf_unroll_try_unroll(
     loom_scf_unroll_context_t* context, loom_op_t* op, bool allow_auto,
-    bool* out_changed) {
+    loom_scf_for_unroll_schedule_t auto_schedule, bool* out_changed) {
   *out_changed = false;
   if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
@@ -1869,11 +1885,12 @@ static iree_status_t loom_scf_unroll_try_unroll(
       allow_auto && !explicit_factor && !has_unroll_policy &&
       !has_unroll_schedule;
   if (implicit_auto) {
-    if (context->auto_factor < 2) {
+    if (context->auto_factor < 2 ||
+        auto_schedule == LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_) {
       return iree_ok_status();
     }
     has_unroll_factor = true;
-    unroll_schedule = LOOM_SCF_FOR_UNROLL_SCHEDULE_RECURRENCE;
+    unroll_schedule = auto_schedule;
   }
   const bool uses_scheduled_tile =
       unroll_schedule != LOOM_SCF_FOR_UNROLL_SCHEDULE_LINEAR;
@@ -2197,13 +2214,17 @@ static iree_status_t loom_scf_unroll_auto_phase(
        !iree_any_bit_set(collector.loops[i].op->flags, LOOM_OP_FLAG_DEAD);
        ++i) {
     loom_op_t* op = collector.loops[i].op;
-    if (collector.loops[i].has_child_loop ||
-        !loom_scf_unroll_auto_candidate_eligible(context, op, arena)) {
+    if (collector.loops[i].has_child_loop) {
+      continue;
+    }
+    const loom_scf_for_unroll_schedule_t schedule =
+        loom_scf_unroll_auto_schedule(context, op, arena);
+    if (schedule == LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_) {
       continue;
     }
     bool changed = false;
     IREE_RETURN_IF_ERROR(loom_scf_unroll_try_unroll(
-        context, op, /*allow_auto=*/true, &changed));
+        context, op, /*allow_auto=*/true, schedule, &changed));
     *out_changed = *out_changed || changed;
   }
   return iree_ok_status();
@@ -2246,7 +2267,8 @@ static iree_status_t loom_scf_unroll_process_function_once(
        ++i) {
     bool changed = false;
     IREE_RETURN_IF_ERROR(loom_scf_unroll_try_unroll(
-        context, worklist.items[i].op, /*allow_auto=*/false, &changed));
+        context, worklist.items[i].op, /*allow_auto=*/false,
+        LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_, &changed));
     *out_changed = *out_changed || changed;
   }
   return iree_ok_status();

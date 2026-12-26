@@ -68,8 +68,9 @@ CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":
 // ====
 // RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
 
-// Write-containing bodies are not read-only and remain structured.
-func.def @auto_skips_write_body(%input: view<64xi32>, %output: view<64xi32>, %initial: i32) -> (i32) {
+// Write-containing bodies with only ordinary reads/writes use linear
+// strip-mining so per-iteration stores keep their original order.
+func.def @auto_unrolls_linear_write_body(%input: view<64xi32>, %output: view<64xi32>, %initial: i32) -> (i32) {
   %begin = index.constant 0 : index
   %end = index.constant 32 : index
   %step = index.constant 1 : index
@@ -83,9 +84,31 @@ func.def @auto_skips_write_body(%input: view<64xi32>, %output: view<64xi32>, %in
 }
 
 // ----
-CHECK: *"changed":false,*
-CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
-CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"linear","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":8,"step":4,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Resultless write loops are also eligible for linear strip-mining.
+func.def @auto_unrolls_resultless_write_loop(%output: view<32xi32>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %value = scalar.constant 7 : i32
+  scf.for %i = [%begin to %end step %step] {
+    view.store %value, %output[%i] : i32, view<32xi32>
+  }
+  func.return
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"linear","unroll_factor":4,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":8,"step":4,"lower_bound_kind":"static","lower":0}*
 
 // ====
 // RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
@@ -148,6 +171,52 @@ func.def @auto_skips_resultless_loop(%input: view<64xi32>) {
     test.use %value : i32
   }
   func.return
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"statistics":{"loops-unrolled":0,"iterations-materialized":0,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":32,"step":1,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Dynamic write loops use guarded linear lanes to preserve tail trip counts.
+func.def @auto_unrolls_dynamic_write_loop(%input: view<64xi32>, %output: view<64xi32>, %end: index, %initial: i32) -> (i32) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %input[%i] : view<64xi32> -> i32
+    view.store %value, %output[%i] : i32, view<64xi32>
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":4,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"linear","unroll_factor":4,"step":1,"tail_strategy":"guarded_lanes","trip_count_state":"unresolved"}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
+// Ordered operations inside a write loop keep automatic linear selection off.
+kernel.def @auto_skips_ordered_write_loop() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %value = scalar.constant 7 : i32
+  %view = buffer.view %output[%begin] : buffer -> view<32xi32>
+  scf.for %i = [%begin to %end step %step] {
+    view.store %value, %view[%i] : i32, view<32xi32>
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
 }
 
 // ----

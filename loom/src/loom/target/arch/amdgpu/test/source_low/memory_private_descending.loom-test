@@ -36,32 +36,42 @@ kernel.def @descending_scratch_addresses() {
 low.kernel.def target<amdgpu.cdna3.core> abi_layout({constant_count = 3, direct_arg_count = 2, direct_arg_names = {arg0 = "position", arg1 = "fill"}, direct_arg_offsets = [0, 8], direct_arg_parameter_indices = [0, 1], direct_arg_sizes = [8, 4], parameter_count = 3, resource_count = 1, resource_offsets = [16], resource_parameter_indices = [2], uses_kernarg_segment_ptr = true}) workgroup_size(15, 1, 1) workgroup_count(1, 1, 1) @descending_scratch_addresses(%position: reg<amdgpu.sgpr x2>, %fill: reg<amdgpu.sgpr>) where [range(%position, 0, 14)] asm {
   %lane = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
   %output_view = resource<hal_binding> {extent = 120, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
-  %44 = storage {byte_alignment = 4, byte_length = 60} : low.storage<private>
+  %64 = storage {byte_alignment = 4, byte_length = 60} : low.storage<private>
   %base = s_mov_b32 0
   %bytes = s_mov_b32 60
-  %56 = s_mov_b32 4
+  %76 = s_mov_b32 16
+  %77 = s_mov_b32 12
   low.br ^_bb1(%base: reg<amdgpu.sgpr>)
-^_bb1(%41: reg<amdgpu.sgpr>):
-  %57 = s_cmp_lt_u32 %41, %bytes
-  low.cond_br %57, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+^_bb1(%61: reg<amdgpu.sgpr>):
+  %78 = s_cmp_lt_u32 %61, %bytes
+  low.cond_br %78, ^_bb2, ^_bb5 : reg<amdgpu.scc>
 ^_bb2:
-  %58 = v_mov_b32_copy %fill
-  %59 = v_mov_b32_copy %41
-  scratch_store_b32_vaddr %59, %58
-  %60 = s_add_u32 %41, %56
-  low.br ^_bb1(%60: reg<amdgpu.sgpr>)
+  %79 = v_mov_b32_copy %fill
+  %80 = v_mov_b32_copy %61
+  scratch_store_b32_vaddr %80, %79
+  scratch_store_b32_vaddr %80, %79 {offset = 4}
+  scratch_store_b32_vaddr %80, %79 {offset = 8}
+  %85 = s_add_u32 %61, %77
+  %86 = s_cmp_lt_u32 %85, %bytes
+  low.cond_br %86, ^_bb3, ^_bb4 : reg<amdgpu.scc>
 ^_bb3:
-  %90 = slice %position[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %91 = v_mov_b32_copy %90
-  %92 = v_mov_b32 4294967292
-  %93 = v_mul_lo_u32 %91, %92
-  %94 = v_add_u32_src0_inline %93, 56
-  %uniform_value = scratch_load_b32_vaddr %94 : reg<amdgpu.vgpr>
-  %97 = v_mul_lo_u32 %lane, %92
-  %98 = v_add_u32_src0_inline %97, 56
-  %varying_value = scratch_load_b32_vaddr %98 : reg<amdgpu.vgpr>
-  %100 = concat(%uniform_value, %varying_value) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %101 = v_lshlrev_b32_src0_inline %lane, 3
-  global_store_dwordx2_saddr %101, %100, %output_view
+  scratch_store_b32_vaddr %80, %79 {offset = 12}
+  low.br ^_bb4
+^_bb4:
+  %89 = s_add_u32 %61, %76
+  low.br ^_bb1(%89: reg<amdgpu.sgpr>)
+^_bb5:
+  %119 = slice %position[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %120 = v_mov_b32_copy %119
+  %121 = v_mov_b32 4294967292
+  %122 = v_mul_lo_u32 %120, %121
+  %123 = v_add_u32_src0_inline %122, 56
+  %uniform_value = scratch_load_b32_vaddr %123 : reg<amdgpu.vgpr>
+  %126 = v_mul_lo_u32 %lane, %121
+  %127 = v_add_u32_src0_inline %126, 56
+  %varying_value = scratch_load_b32_vaddr %127 : reg<amdgpu.vgpr>
+  %129 = concat(%uniform_value, %varying_value) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %130 = v_lshlrev_b32_src0_inline %lane, 3
+  global_store_dwordx2_saddr %130, %129, %output_view
   return
 }

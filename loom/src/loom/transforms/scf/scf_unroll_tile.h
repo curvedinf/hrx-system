@@ -55,6 +55,17 @@ bool loom_scf_unroll_recurrence_body_eligible(
     loom_module_t* module, loom_op_t* loop,
     iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count);
 
+// Returns true when |loop|'s verified single-block body is suitable for a
+// linear strip-mined unroll: it contains at least one write, every scheduling
+// unit is classified as an ordinary read or write (no ordered, convergent, or
+// other non-memory effects), and the body is representable as a flat schedule.
+// Linear emission preserves original iteration order, so writes remain ordered
+// while code size stays bounded by the caller's operation budget.
+// |out_operation_count| receives the number of scheduling units in the body.
+bool loom_scf_unroll_linear_body_eligible(
+    loom_module_t* module, loom_op_t* loop,
+    iree_arena_allocator_t* scratch_arena, uint32_t* out_operation_count);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
