@@ -1073,6 +1073,15 @@ root `@llm.collective.allreduce_large`):
   the initial non-loop acquire load and the release ordering site retain their
   cache maintenance.
 
+Served greedy diagnostic (`r6probe`, source revision `cffe59874b`, 02:15–02:18
+UTC, compared against `r4probe` revision `b6679e85ad`):
+- W5 cold prompt median 6018.54 -> 6033.36 ms (+0.25%), decode median 49.091
+  -> 49.120 ms/step (+0.06%); 17.5k warm-prefix median 37280.46 -> 37302.96 ms
+  (+0.06%); warmed prompt median 417.13 -> 416.29 ms, warmed decode median
+  52.810 -> 52.792 ms/step. All content hashes identical. Neutral within
+  single-arm sequential run variance on the 105 W-capped host; not recipe
+  W1–W5 throughput.
+
 ## Round 7 — Unordered convergent scheduling for pure lane-crossing VALU
 
 Date: 2026-12-26
@@ -1141,3 +1150,12 @@ iterations with `dispatch_complete`):
 - Single-arm fixture p50 250080 -> 244479 ns (mean 249497 -> 244378 ns);
   treated as a small structural diagnostic because baseline had 4 measured
   iterations and the post-change run had 8.
+
+Served greedy diagnostic (`r7probe`, source revision `8a328ab31a`, 02:31–02:35
+UTC, compared against `r6probe` revision `cffe59874b`):
+- W5 cold prompt median 6033.36 -> 6023.88 ms (-0.16%), decode median 49.120
+  -> 49.168 ms/step (+0.10%); 17.5k warm-prefix median 37302.96 -> 37312.33 ms
+  (+0.03%); warmed prompt median 416.29 -> 422.77 ms, warmed decode median
+  52.792 -> 52.860 ms/step (+0.13%). All content hashes identical. Neutral
+  within single-arm sequential run variance on the 105 W-capped host; the
+  recurrent-register fixture evidence above is the direct attribution.
