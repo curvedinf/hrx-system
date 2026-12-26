@@ -1835,3 +1835,87 @@ W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
 - Warmed prompt median `399.42 -> 397.60 ms` (`-0.46%`; new run spread
   `392.73-400.86 ms` vs old `394.67-409.99 ms`), warmed decode median
   `50.523 -> 50.441 ms/step` (`-0.16%`).
+
+## Round 15 — Shift through truncation-extension chains
+
+Date: 2026-12-26
+
+### Fold shifts over truncation-extension chains into source shifts
+
+- `loom/src/loom/transforms/scalar/combine_patterns.c`: extended
+  `loom_scalar_shift_narrowing_pattern` to fold
+  `shli(extui(trunci(x : iN) : iW), s)` and the corresponding `extsi` form
+  when the truncated source already has the shift result width `N` and
+  `s + W >= N`. The truncation clears bits below `W` and the shift discards
+  everything above `N`; when `s + W >= N`, every bit the shift retains is in
+  the low `W` bits that both `extui` and `extsi` preserve from `x`, so the
+  result is exactly `(x << s) mod 2^N`. The folded shift drops outer overflow
+  flags while retaining the same modulo value, matching the existing
+  narrow-shift contract. The original unsigned-narrowing fold is unchanged
+  for inputs that fit `W - s` bits; `extsi` only uses the new truncation fold.
+- This targets the scalar BF16 encode/decode sequences in
+  `llm.mistral5.gdp.convolution_tiled` (`trunci i32->i16`, `extui i16->i32`,
+  `shli 16`) and analogous narrowing/extension round trips. No target kernel
+  or model package is special-cased; the rule is target-independent scalar
+  algebra and preserves all wider source/result mismatches.
+- Tests: added positive cases for the BF16 high-half encode (`extui`, shift
+  16) and signed extension with overflow flags (`extsi`, shift 17), plus
+  negative cases for overlap (`s + W = N - 1`) and a source width wider than
+  the result. `//loom/src/loom/transforms/scalar/test:shift_narrowing` PASS
+  (10 tests); `//loom/src/loom/transforms/scalar/test:all` PASS;
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1150 passed, 4 skipped).
+- Hardware bitwise differential `/tmp/shift_fold_check.loom`
+  (`--scenario-correctness=true`) PASS on 64 varied i32 inputs covering shift
+  combinations 0/1/max/negative/random, including the non-folded overlap
+  case and `nsw|nuw` flags.
+- Served package compile smoke: four-rank `ep4multi10` booted
+  05:18:21-05:18:31 UTC with `models=4 kernels=712 compile_errors=0
+  compile_warnings=0`.
+
+Isolated code-generation evidence:
+- Scalar-demand fixture `/tmp/gdp_conv.loom` (`/tmp/conv_r14_cur` ->
+  `/tmp/conv_r15_cur`): listed instruction lines 437 -> 430 (-7, -1.60%);
+  `v_and_b32` 24 -> 20 (-4), `v_and_b32` with `0xffff` 8 -> 4 (-4),
+  `s_nop` 8 -> 5 (-3), all other instruction counts unchanged. The remaining
+  four `0xffff` masks keep the loop-carried `i16` state truncations alive;
+  the removed masks were the output-store encode chains whose only consumer
+  was the foldable shift. The four removed VALU masks also removed three
+  scheduler NOPs.
+- Grouped MXFP4 fixture (`/tmp/group_linked3.loom`, `/tmp/grp_r14_new` ->
+  `/tmp/grp_r15_new`) and macro64 fixture
+  (`/tmp/route_u4/macro64_bench_baseline.loom`, `/tmp/macro64_r14` ->
+  `/tmp/macro64_r15`): generated assembly bytes and SHA-256 are identical,
+  confirming the fold does not perturb other code shapes.
+
+Isolated timing (clean Round 14 binary `/tmp/lb_r14_new` vs Round 15 binary
+`/tmp/lb_r15_new`, five interleaved pairs on the shared 105 W-capped host):
+- Scalar-demand fixture (`dispatch_complete`, batch 8, warmup 1, eight
+  measured iterations): old p50 ns `[370928, 371143, 369969, 367288,
+  370048]` median 370048; new p50 ns `[367892, 364859, 367055, 364046,
+  367283]` median 367055 (-0.81%). Old mean ns median 369734.088; new mean
+  ns median 366655.086 (-0.83%). Every interleaved pair favored the new
+  binary, consistent with the removed masks and NOPs.
+
+##### Generated server diagnostic (Round 15 vs Round 14)
+
+Source committed at `12e503b285` before the probe. Four-rank `ep4multi10`
+booted at 05:18:21-05:18:31 UTC; probe ran 05:20:12-05:22:23 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and all
+eight content hashes are identical to `r14probe` (05:06:38-05:08:49 UTC).
+This is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
+1404 MHz in `r15probe` vs 1235 MHz in `r14probe`, with 300-1404 MHz seen).
+- W5 cold prompt median `5689.50 -> 5734.18 ms` (`+0.79%`; per-prompt
+  `5651.10/5689.50/5739.54 -> 5690.79/5734.18/5808.57 ms`), decode median
+  `46.953 -> 47.135 ms/step` (`+0.39%`; `46.591/46.953/47.302 ->
+  46.728/47.135/47.528`).
+- 17.5k warm-prefix prompt median `35371.61 -> 35714.47 ms` (`+0.97%`),
+  warmed decode median `50.021 -> 50.283 ms/step` (`+0.52%`).
+- Warmed prompt median `397.60 -> 399.83 ms` (`+0.56%`; old spread
+  `392.73-400.86 ms`, new `396.13-401.17 ms`), warmed decode median
+  `50.441 -> 50.611 ms/step` (`+0.34%`).
+The served single-arm result is slightly slower and within the observed
+host/clock drift band; the isolated fixture and exact bitwise checks show the
+targeted code-gen reduction, so this is retained as a verified generic fold.
