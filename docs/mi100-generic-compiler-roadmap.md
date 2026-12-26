@@ -1630,3 +1630,102 @@ throughput, and includes clock/thermal drift (Sclk samples ranged across
   warmed decode median `50.294 -> 49.932 ms/step` (`-0.72%`).
 - Warmed prompt median `401.59 -> 400.14 ms` (`-0.36%`), warmed decode
   median `50.634 -> 50.351 ms/step` (`-0.56%`).
+
+
+## Round 13 — Fold scalar bitcast and conversion lane chains into vector slices
+
+Date: 2026-12-26
+
+### Packed-lane reconstruction folding in `vector.from_elements` combines
+
+- `loom/src/loom/ops/vector/construction.c`: generalized the pre-legalize
+  fold for `vector.from_elements` of contiguous lane extracts. The matcher
+  now recognizes uniform scalar unary lane chains over the extracted lanes,
+  including `scalar.bitcast` as well as the existing conversion, rounding,
+  and index-cast kinds, and resolves constant-dynamic extract indices from
+  facts. A contiguous run folds to `vector.slice` of the source followed by
+  the corresponding vector operations (or a single vector bitcast/collapse
+  when the whole vector is reconstructed). The full-width combine path and
+  the partial-slice path share the same chain validation and construction
+  helpers; mixed chains, non-contiguous lanes, mixed sources, and unproven
+  dynamic indices remain unchanged. This keeps packed register lanes intact
+  instead of splitting them into scalar lanes and repacking them, matching
+  the generic MI100 packed-value practice in `../int8-aiter` and
+  `../int8-vllm`. No model kernel or quantization format is changed.
+- Tests: expanded
+  `loom/src/loom/transforms/vector/test/from_elements_slice.loom-test`
+  from five to ten cases with low/high `f16 -> i16` bitcast slices (static
+  and constant-dynamic indices), a full-width bitcast collapse, a partial
+  `trunci` chain, and a mismatched-chain negative case.
+- Targeted verification:
+  - `//loom/src/loom/transforms/vector/... //loom/src/loom/ops/vector/... //loom/src/loom/target/arch/amdgpu/test/source_low:all`
+    PASS (570 passed, 3 skipped).
+  - `//loom/src/loom/transforms/... //loom/src/loom/ops/... //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/... //loom/src/loom/target:pipeline_test`
+    PASS (1150 passed, 4 skipped).
+  - Hardware bitwise differential (`/tmp/r13_bitcast_fold_check.loom`,
+    gfx908): 16 distinct `i16`/`f16` bit patterns including NaN, infinities,
+    negative values, subnormals, and exponent boundaries. The actual function
+    reconstructs two eight-lane vectors through scalar extracts, scalar
+    bitcasts, and `vector.from_elements`; compare against a direct `i16`
+    vector load/store ref passes bitwise. The compiled adapter folds to two
+    `global_load_dwordx4` plus two `global_store_dwordx4` copies with no
+    per-lane unpack/repack instructions.
+  - Served package compile smoke: `ep4multi10` four-rank package boots
+    `models=4 kernels=712 compile_errors=0 compile_warnings=0`.
+
+Isolated code-generation evidence
+(`/tmp/route_u4/macro64_bench_baseline.loom`,
+`@timing_q8_m512_k4096_n1024`, gfx908, compile report details):
+- Round 12 baseline (`/tmp/macro64_r12`): 693 instructions, 310 vector ALU,
+  48 VGPR (7 alignment overhead units), scheduled peak live 41, 50%
+  occupancy, spills 0; `v_lshrrev_b32` 28, `v_lshlrev_b32` 47,
+  `v_bfe_u32` 16, `v_or_b32` 16, `v_cndmask_b32` 36, `v_mov_b32` 54,
+  `v_pk_add_f16` 16, `v_pk_mul_f16` 16, `ds_write_b128` 5, plus four low
+  and four high SDWA f16 conversions.
+- Round 13 (`/tmp/macro64_r13`): 633 instructions (-60, -8.66%), 230 vector
+  ALU (-80, -25.81%), 40 VGPR (1 overhead unit), scheduled peak live 39,
+  60% occupancy, spills 0; `v_lshrrev_b32` 12 (-16), `v_lshlrev_b32` 31
+  (-16), `v_bfe_u32` 0 (-16), `v_or_b32` 0 (-16), `v_cndmask_b32` 20
+  (-16; the two coalesced vector stores now select only their live
+  register halves), `v_mov_b32` 73 (+19 register-group reorder copies for
+  the contiguous `ds_write_b128` stores), with packed decode and store
+  packets otherwise unchanged. The removed scalar high-half extraction and
+  OR-based repack sequences were the extract/bitcast/coalescing round trip;
+  the register reduction moves the kernel from the 50% to the 60%
+  occupancy tier.
+
+Isolated timing (macro64 fixture, clean-HEAD Round 12 binary
+`/tmp/lb_r12_new` vs Round 13 binary `/tmp/lb_r13_new`, interleaved three
+times):
+- Single-dispatch (`dispatch_complete`, batch 1, warmup 1, one measured
+  iteration): old p50 ns `[420049, 417199, 392859]` median 417199; new p50
+  ns `[388199, 438089, 399599]` median 399599 (-4.22%). Old mean ns
+  `[424332.0, 421758.0, 387327.6]` median 421758.0; new mean ns
+  `[392748.3, 431230.8, 401370.7]` median 401370.7 (-4.83%). Variance is
+  large on the shared 105 W-capped host.
+- Batched (`dispatch_complete`, batch 8, warmup 2, four measured
+  iterations): old p50 ns `[346057, 346792, 348612]` median 346792; new p50
+  ns `[342582, 342256, 343086]` median 342582 (-1.21%). Old mean ns
+  `[345671.6, 346000.6, 347534.9]` median 346000.6; new mean ns
+  `[342065.5, 341945.8, 342833.4]` median 342065.5 (-1.14%). The direct
+  evidence is the smaller instruction body and higher occupancy; the
+  fixture timing is a modest improvement rather than a served-model claim.
+
+##### Generated server diagnostic (Round 13 vs Round 12)
+
+Source committed at `245bbf18fa` before the probe. Four-rank `ep4multi10`
+booted at 04:41:58-04:42:08 UTC; probe ran 04:43:25-04:45:37 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and all
+eight content hashes are identical to `r12probe` (04:29:43-04:31:55 UTC).
+This is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
+1319 MHz in `r12probe` and 1502 MHz in `r13probe`, with 300-1502 MHz seen).
+- W5 cold prompt median `5809.07 -> 5707.55 ms` (`-1.75%`; per-prompt
+  `5776.91/5809.07/5866.89 -> 5676.73/5707.55/5775.46 ms`), decode median
+  `46.831 -> 46.984 ms/step` (`+0.33%`; `46.466/46.831/47.222 ->
+  46.588/46.984/47.413`).
+- 17.5k warm-prefix prompt median `36075.06 -> 35533.23 ms` (`-1.50%`),
+  warmed decode median `49.932 -> 49.966 ms/step` (`+0.07%`).
+- Warmed prompt median `400.14 -> 399.42 ms` (`-0.18%`; the new run has
+  wider spread `394.67-409.99 ms`), warmed decode median
+  `50.351 -> 50.523 ms/step` (`+0.34%`).
