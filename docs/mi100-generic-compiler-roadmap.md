@@ -3229,3 +3229,48 @@ Served verification:
   `5255.65 ms` cold (from `5247.10`), `33012.46 ms` warm-prefix (from
   `32986.53`), and `358.16 ms` warmed (from `358.07`). Headings remain greedy
   diagnostics, not W1-W5 recipe claims.
+
+## Round 34 — Sink narrow vector consumers of scf.if results into branches
+
+Date: 2026-12-26
+
+### `scf-if-sink` pass
+
+- `loom/src/loom/transforms/scf/scf_if_sink.c` (new): when an `scf.if`
+  result is consumed by a closure of pure, shape-preserving vector ops whose
+  results are strictly narrower in register bits, and at least one cloned op
+  matches work already present in an arm, the pass clones the consumer chain
+  into both arms, rebuilds the `scf.if` with kept results plus the narrow
+  boundary results, and erases the wide results. Scalar/reducing consumers
+  (e.g. `vector.reduce`) stay outside, so the result category boundary is
+  preserved (sinking reductions produced scalar if-results and a 2x
+  instruction explosion in an experiment, and is deliberately excluded).
+- Pipeline: runs after `workgroup-fragment-init`, followed by canonicalize +
+  CSE, so the cloned conversion CSEs with the arm-local `vector.fptrunc` and
+  the zero arm folds to a constant predicate vector.
+- `scf_if_sink.loom-test`: positive cast/compare chain and a no-arm-match
+  negative. Broad suite: 1369 passed, 4 skipped.
+- Isolated grouped-dequant fixture (`/tmp/group_model_like.loom`,
+  `@timing_gmodel`): VGPR 83 (unchanged), SGPR 42 -> 100, LDS 12800, 30%
+  occupancy, instructions 1142 -> 1138, `v_swap_b32` 76 -> 0; dispatch mean
+  `2.72 -> 2.46 ms` (`-9.5%`).
+
+Served verification:
+- `ep4multi10` booted from `d9ced259c2` at 18:57:51-18:58:10 UTC with
+  `models=4 kernels=1416 compile_errors=0 compile_warnings=0`; known-answer
+  requests matched on all four ranks (`d085963076de7bb2` / `42`).
+- Greedy diagnostic probe (`/tmp/opt_probe_r34a/results.json`,
+  18:59:27-19:01:11 UTC): all content hashes identical to Round 33a. Clock
+  mean ~927 MHz vs ~934 MHz.
+  - Cold prompt median `5255.65 -> 5179.69 ms`, warm-prefix prompt
+    `33012.46 -> 32555.16 ms`, warmed prompt `358.16 -> 355.27 ms`.
+  - Cold decode median `33.149 -> 32.447 ms/step` (`30.17 -> 30.82 tok/s`),
+    warm-prefix `36.038 -> 35.424 ms/step`, warmed median
+    `36.037 -> 35.270 ms/step` (`27.75 -> 28.35 tok/s`).
+- Profile captures with the same script and prompt: short prompt
+  (`/tmp/prof_r33c` vs `/tmp/prof_r34b`): `grouped_mxfp4_mma_wave64` prefill
+  `148.37 -> 133.55 ms` (`-10.0%`, mean `662 -> 596 us`), decode
+  `23.47 -> 21.55 ms` (`-8.2%`); non-collective totals `694.21 -> 679.63 ms`
+  prefill and `104.08 -> 102.84 ms` decode. Long prompt (`/tmp/prof_r33long`
+  vs `/tmp/prof_r34long`): grouped `1155.2 -> 1107.5 ms` (`-4.1%`); total
+  non-collective device time within noise (`+0.9%`).
