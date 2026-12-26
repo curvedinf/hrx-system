@@ -1919,3 +1919,90 @@ W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
 The served single-arm result is slightly slower and within the observed
 host/clock drift band; the isolated fixture and exact bitwise checks show the
 targeted code-gen reduction, so this is retained as a verified generic fold.
+
+## Round 16 — Fuse scalar add chains into `v_add3_u32`
+
+Date: 2026-12-26
+
+### Contract-level three-input addition fusion
+
+- `loom/py/loom/target/arch/amdgpu/contracts/integer.py`: added
+  `_scalar_add3_rules()`, matching an outer `scalar.addi` whose `lhs` or `rhs`
+  is the exclusive same-block definition of another `scalar.addi` (either
+  operand position), and emitting one `amdgpu.v_add3_u32` with the producer's
+  two operands and the outer addend. The source-node guards require both
+  additions to carry no `nsw`/`nuw` overflow contracts, and the root result
+  must be a VGPR; shared producer results, flagged additions, and scalar
+  chains remain on their existing `s_add_u32`/`v_add_u32` paths.
+- `loom/py/loom/target/arch/amdgpu/descriptors/contracts.py`: registered the
+  existing CDNA/RDNA `amdgpu.v_add3_u32` overlay in the contract descriptor
+  projection (base form without literal operand forms, consistent with CDNA's
+  lack of VOP3 literal packets).
+- Emitted descriptor operations use
+  `DescriptorOperandMaterialization.TARGET`, invoking
+  `loom_amdgpu_legalize_vop3_scalar_sources`. On CDNA's single-scalar-source
+  VOP3 bus this materializes excess SGPR operands to VGPRs before the add3;
+  a two-SGPR-plus-VGPR kernel compiles to `v_mov_b32` plus a one-SGPR
+  `v_add3_u32`.
+- Tests: added `scalar_add3_chain.loom-test` covering VGPR chains in both
+  outer operand orders, an SGPR `32767` addend (emits one `s_mov_b32` and
+  `v_add3_u32`), inner `nuw` and outer `nsw` rejection, and an observable
+  shared partial sum rejection. Updated six existing source-low goldens where
+  independent add pairs now fuse (`cache_policy`,
+  `complete_offset_recurrence`, `conversion_float8`, `divergent_loop_carry`,
+  `memory_scalar_packets`, `workgroup_storage_bank_layout`).
+- Verification: `//loom/py/loom/target/arch/amdgpu/contracts:contracts_test`
+  PASS; `//loom/py/loom/target/arch/amdgpu:descriptor_integration_test` PASS;
+  `//loom/src/loom/target/arch/amdgpu/test/source_low:all` PASS (472 passed,
+  3 skipped); broad
+  `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/py/loom/target/arch/amdgpu/...
+  //loom/src/loom/target:pipeline_test` PASS (1151 passed, 4 skipped).
+- Hardware bitwise differentials on gfx908:
+  `/tmp/add3_check.loom --scenario-correctness=true` PASS for 64 varied i32
+  triples across four chain shapes (variable chain, constant addend, repeated
+  operand, reordered outer operand) with reference partials kept alive;
+  `/tmp/shift_fold_check.loom --scenario-correctness=true` still PASS.
+- Served package compile smoke: four-rank `ep4multi10` booted
+  05:32:07-05:32:17 UTC with `models=4 kernels=712 compile_errors=0
+  compile_warnings=0`.
+
+Isolated code-generation evidence:
+- Scalar-demand fixture `/tmp/gdp_conv.loom` (`/tmp/conv_r15_cur` ->
+  `/tmp/conv_r16_cur`): listed instruction lines 430 -> 423 (-7, -1.63%);
+  `v_add_u32` 17 -> 1 (-16), `v_add3_u32` 0 -> 8 (+8), `s_mov_b32` 24 -> 25
+  (+1); all other instruction counts unchanged. All 16 BF16 encode-chain
+  additions now lower as eight `v_add3_u32` using one SGPR `0x7fff` constant
+  hoisted before the loop.
+- Grouped MXFP4 fixture (`/tmp/group_linked3.loom`, `/tmp/grp_r15_new` ->
+  `/tmp/grp_r16_new`) and macro64 fixture
+  (`/tmp/route_u4/macro64_bench_baseline.loom`, `/tmp/macro64_r15` ->
+  `/tmp/macro64_r16`): generated assembly bytes and SHA-256 are identical.
+
+Isolated timing (clean Round 15 binary `/tmp/lb_r15_new` vs Round 16 binary
+`/tmp/lb_r16_new`, five interleaved pairs on the shared 105 W-capped host):
+- Scalar-demand fixture (`dispatch_complete`, batch 8, warmup 1, eight
+  measured iterations): old p50 ns `[366666, 367214, 366915, 367202,
+  366576]` median 366915; new p50 ns `[364141, 363666, 363412, 363857,
+  363931]` median 363857 (-0.83%). Old mean ns median 366471.286; new mean
+  ns median 363461.457 (-0.82%). Every interleaved pair favored the new
+  binary.
+
+##### Generated server diagnostic (Round 16 vs Round 15)
+
+Source committed at `5097d1442a` before the probe. Four-rank `ep4multi10`
+booted at 05:32:07-05:32:17 UTC; probe ran 05:33:48-05:35:59 UTC. Known-answer
+request correct and identical on all ranks (sha `d085963076de7bb2`), and all
+eight content hashes are identical to `r15probe` (05:20:12-05:22:23 UTC).
+This is a greedy C1 diagnostic on the shared 105 W-capped host, not recipe
+W1-W5 throughput, and includes clock/thermal drift (Sclk samples reached
+1472 MHz in `r16probe` vs 1404 MHz in `r15probe`, with 300-1472 MHz seen).
+- W5 cold prompt median `5734.18 -> 5709.18 ms` (`-0.44%`; per-prompt
+  `5690.79/5734.18/5808.57 -> 5662.65/5709.18/5765.42 ms`), decode median
+  `47.135 -> 46.964 ms/step` (`-0.36%`; `46.728/47.135/47.528 ->
+  46.611/46.964/47.360`).
+- 17.5k warm-prefix prompt median `35714.47 -> 35508.42 ms` (`-0.58%`),
+  warmed decode median `50.283 -> 50.011 ms/step` (`-0.54%`).
+- Warmed prompt median `399.83 -> 395.39 ms` (`-1.11%`; per-trial
+  `396.13/399.83/401.17 -> 394.69/395.39/404.80 ms`), warmed decode median
+  `50.611 -> 50.450 ms/step` (`-0.32%`).
