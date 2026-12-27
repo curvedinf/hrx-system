@@ -3987,3 +3987,128 @@ insert it between polls; no timing was taken, so it stays unlanded.
 - All timings are single-card interleaved A/Bs on the 105 W-capped, idle-clocked
   host under the shared lease; `gdp.output` and routing triple carry 5-9%
   run-to-run spread.
+
+## Round 41 — Library side of items 3, 5 and 6: all-reduce packed; chunked GDN and wave64 GEMV rejected on evidence
+
+Date: 2026-12-27
+
+Scope: the remaining plan items run as four isolated worktrees (three
+loom-port worktrees at `6ca4f4a`, one hrx-system worktree at `a3e9e89b83`),
+each with a private Bazel output base and one GPU lease, because every
+`--device` value of `loom-benchmark` lands on the same physical card here.
+Item 4 (grid-coarsening pass, parametric router kernel) was not attempted.
+
+### Item 5, library: packed decode all-reduce (landed)
+
+loom-port `a88e65b` (merged as `1e9bb40`), `lib/kernels/collective/allreduce.loom`
+only. One 1024-thread workgroup (was 256). When the element count is a
+multiple of four, both data loops move and reduce `vector<4xf32>` packs and
+the rank loop is `unroll(4) schedule(interleaved)`, so the peer packs are
+issued back to back and folded in ascending rank order; the f32 sum is
+bit-identical to the scalar loop, which stays as the fallback. The protocol
+(system-scope fences, arrive and generation words, slot layout) is unchanged
+in source and assembly. Direct peer reads of the input buffers are out of
+scope: the kernel receives only its own buffers and the shared arena.
+
+- Compile report (unspecialized): 212 -> 420 instructions, VGPR 11 -> 28,
+  0 spills, static load width 4 -> 16 bytes.
+- Served own cost, measured as the last-arriving rank of each call (no peer
+  wait): 101.4 -> 64.2 us and 161.9 -> 91.6 us in two of three capture pairs,
+  call floor 75 -> 29 us. The pooled per-call time is dominated by
+  rank-arrival skew and moved -9%, -22% and +76% across those pairs, so it
+  is not the metric this change controls.
+- Round 40 matrix captures, rank 0: mean per call 94.4 -> 77.5 us in the
+  4437-token prompt (-17.9%) and 85.6 -> 71.1 us over a 64-token decode
+  (-16.9%).
+
+### Item 3: chunked GDN (rejected on the stop rule)
+
+`@llm.mistral5.gdp.recurrent_chunk` on loom-port branch `r40-gdn`
+(`1810a8d`, kernel and witness only, not merged; the GDP dispatch is
+unchanged). Same launch signature as `recurrent_register`; a step is a
+(token, update) pair so the recurrence is the standard chunked gated delta
+rule with `K^F = sqrt(lambda) k~`, `V^F = v / sqrt(lambda)`; 64-step chunks
+with token-unaligned edges; per chunk K/V staging, L2-normalized keys,
+log-decay prefix, `T = K~ K~^T`, unit lower-triangular `A = (I + T)^-1` by
+16-row block forward substitution, `A (b (v - e^G K~ S))`, outputs and the
+state carry. The formulas were re-derived and verified in f64 to 1e-8.
+
+- Numerics vs the serial kernel on gfx908 (10 scenarios: kd 128/64/32,
+  updates 3/1, 1..512 tokens, spans not chunk-aligned, three spans with one
+  empty): output max relative error 1e-5 to 3e-5, final state max 1.7e-4.
+  f32 chunking is exact up to summation order.
+- Performance: 0.51x to 0.61x the serial kernel. Served 512-token shape
+  4086 -> 7947 us device, 1024 tokens 8270 -> 15728 us. VGPR 236, LDS
+  64512 bytes, occupancy 10%, 11188 instructions, no MFMA. An LDS
+  microbenchmark shows the row-per-lane design re-streams every key row once
+  per output row (about 3.2 MB per chunk per workgroup at 29 B/cycle): it
+  is LDS-bound, not VALU-bound.
+- What a winner needs: VGPR-resident operands (f16 MFMA with fragment
+  staging, numerics quantified) or 2D register tiles near 1 B/FMA. The
+  serial kernel stays for every span.
+
+### Item 6: wave64-native gemv_q8_0 (rejected, nothing committed)
+
+- Baseline `llm.portable.gemv_q8_0`: VGPR 60, LDS 13824 bytes (staged
+  activation row), occupancy 40%; a serialized 12-step staging loop per
+  wave, then two main-loop iterations with lanes 32-63 idle in the second.
+- Bound (N=3072, K=3072, 10 MB): HBM floor about 13-15 us device at the
+  best measured pattern (0.8-0.9 TB/s); the incumbent takes 29.4 us here and
+  reads the tile at 405 GB/s, so it is not bandwidth-bound, and about 390
+  wave-instructions per wave rule out VALU. It is bound by its memory issue
+  pattern (3.3 KB per-wave streams, ~3x sector-request amplification) and
+  serialized latency chains.
+- Six variants (one wave per workgroup with four channels; unrolled rounds;
+  cooperative step-major reads with an LDS window; balanced half-blocks;
+  the same with the activation row in LDS; quarter-granular assignment)
+  measured 34.6 to 52.6 us against 29.4 us; none was bitwise identical to
+  the incumbent (5.6e-6 rms relative, summation order only).
+- A winner needs step-major weight reads, 16-byte-strided activation reads
+  and a software-pipelined decode without a CU-wide barrier lockstep.
+  Evidence: `/tmp/r38_work/r40/gemv/REPORT.md`.
+
+### Round 40 served matrix
+
+Round 39 final (library `6ca4f4a`, Round 35 `loom-serve`) against Round 40
+(library `1e9bb40`, compiler `cac3243cf0`), quiet machine, sequential
+single-arm boots in A, B, B, A order. Both boot with `models=4 kernels=1486
+compile_errors=0 compile_warnings=0`; the known-answer request is identical
+and correct on every rank, and the greedy content hashes are identical on
+every probe row.
+
+| | A (2 passes) | B (2 passes) |
+| --- | --- | --- |
+| short warm-up prompt / decode | 101.3 / 105.4 ms, 28.3 / 29.2 ms/step | 103.9 / 103.9 ms, 28.5 / 28.8 ms/step |
+| W5 cold prompt / decode | 4855.7 / 5087.5 ms, 32.1 / 33.3 ms/step | 4973.0 / 5046.7 ms, 32.4 / 32.7 ms/step |
+| 17.5k warm-prefix fill / decode | 30401 / 32237 ms, 34.8 / 36.6 ms/step | 31596 / 31995 ms, 35.7 / 35.8 ms/step |
+| warmed prompt / decode | 322.9 / 340.2 ms, 34.7 / 36.1 ms/step | 331.1 / 334.6 ms, 35.1 / 35.4 ms/step |
+
+Wall-clock is neutral: B lies between the two A passes on every metric.
+Per-kernel device time where both captures kept identical record counts:
+
+| capture | kernel | A | B | delta |
+| --- | --- | --- | --- | --- |
+| 4437 tokens | collective.allreduce | 94.4 us | 77.5 us | -17.9% |
+| 4437 tokens | mistral5.add_rows | 18.9 us | 17.9 us | -5.1% |
+| 4437 tokens | every other kernel (convolution, recurrent, sparse attention, topk, macro64, grouped, rms_rows) | | | within 0.6% |
+| 64-token decode | collective.allreduce | 85.6 us | 71.1 us | -16.9% |
+| 64-token decode | mistral5.add_rows (small-row variants) | 9.3 us | 5.3 us | -43% |
+| 64-token decode | ffn.relu2_bf16_rows | 7.6 us | 6.2 us | -17.9% |
+| 64-token decode | mistral5.wide_row (three largest variants) | 22.6 / 22.3 / 21.9 us | 22.9 / 22.4 / 22.4 us | +2.5% (sub-microsecond) |
+
+`gdp.output` is unchanged in the served captures (its long-prompt variants
+236.5 -> 236.9 us); the Round 40 fixture gain did not reproduce here. The
+saved all-reduce time (about 0.4 ms per decode step) reappears as peer wait,
+which is why decode does not move. The short and 62-token captures kept
+different record fractions in the two arms and are not compared.
+
+### Notes
+
+- Pre-existing and untouched: `//loom/src/loom/pass:builtin_registry_test`
+  fails before Round 40 (`pipeline-scf-for` declares 0 options against 1
+  schema), and loom-port `sparse_bc_test_execute_x86_task_hardware_test`
+  fails before Round 40 (the x86 task driver rejects `kernel.barrier` in
+  `mistral5.index_select`).
+- A GPU lease wrapper must close its lock descriptor before exec
+  (`flock -o`): a Bazel server started under the lease inherited the
+  descriptor and held the lease for 2.6 hours with the card idle.
