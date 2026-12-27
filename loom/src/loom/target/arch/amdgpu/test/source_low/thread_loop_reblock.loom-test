@@ -1,0 +1,207 @@
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// A grid-stride copy reblocks into 16-byte groups: the hot loop issues one
+// 128-bit load and one 128-bit store per iteration, and the scalar tail loop
+// keeps 32-bit accesses for a partial final group.
+kernel.def @copy_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: * = global_load_dwordx4_*
+CHECK-COUNT-1: global_store_dwordx4_*
+CHECK-COUNT-4: * = global_load_dword_vaddr *
+CHECK: * = v_cmp_le_u32 *, %elements
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// A load-compute-store body keeps the 128-bit accesses around lane-wise
+// scalar math; the exp2-based logistic path stays scalar per lane.
+kernel.def @scaled_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %scale: f32, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %scaled = scalar.mulf %value, %scale : f32
+    view.store %scaled, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: * = global_load_dwordx4_*
+CHECK-COUNT-1: global_store_dwordx4_*
+CHECK: * = v_mul_f32 *
+CHECK: * = global_load_dword_*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// Two sources coalesce to two 128-bit loads ahead of the 128-bit store.
+kernel.def @two_source_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %x: buffer, %y: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %x[%origin] : buffer -> view<[%elements]xf32>
+  %bias = buffer.view %y[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %a = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %b = view.load %bias[%i] : view<[%elements]xf32> -> f32
+    %value = scalar.addf %a, %b : f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: * = global_load_dwordx4_*
+CHECK-COUNT-1: global_store_dwordx4_*
+CHECK: * = v_add_f32 *
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// Half elements pack eight lanes into the same 128-bit accesses.
+kernel.def @half_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf16>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf16>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf16> -> f16
+    view.store %value, %target[%i] : f16, view<[%elements]xf16>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: * = global_load_dwordx4_*
+CHECK-COUNT-1: global_store_dwordx4_*
+CHECK: * = global_load_d16_b16_*
+CHECK: global_store_short_*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// A loop-carried floating-point accumulator changes its association when
+// lanes are evaluated side by side; the reduction loop stays 32-bit.
+kernel.def @carried_sum_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<256xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %zero = scalar.constant 0.0 : f32
+  %sum = scf.for %i = [%tid to %elements step %size](%acc = %zero : f32) -> (f32) {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %next = scalar.addf %acc, %value : f32
+    scf.yield %next : f32
+  }
+  view.store %sum, %target[%tid] : f32, view<256xf32>
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *global_load_dwordx4*
+CHECK-NOT: *global_store_dwordx4*
+CHECK: * = global_load_dword_*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// A strided address derived from the induction value is not a unit-stride
+// partition of the elements and stays 32-bit.
+kernel.def @strided_index_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<2048xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %stride = index.constant 2 : index
+  %bounded = index.assume %elements [range(%elements, 0, 1024)] : index
+  scf.for %i = [%tid to %bounded step %size] {
+    %column = index.mul %i, %stride : index
+    %value = view.load %source[%column] : view<2048xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *global_load_dwordx4*
+CHECK-NOT: *global_store_dwordx4*
+CHECK: * = global_load_dword_*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// A start at or beyond the workgroup size leaves other threads' elements
+// uncovered once regrouped, so the loop stays 32-bit.
+kernel.def @shifted_start_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %start = index.add %tid, %size : index
+  scf.for %i = [%start to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-NOT: *global_load_dwordx4*
+CHECK-NOT: *global_store_dwordx4*
+CHECK: * = global_load_dword_*

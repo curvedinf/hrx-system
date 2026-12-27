@@ -515,6 +515,28 @@ static iree_status_t loom_target_pipeline_build_source_loop_fusion(
   return loom_target_pipeline_build_cleanup_if_changed(builder);
 }
 
+// Per-thread unit-stride loops become 16-byte element groups before loop
+// scheduling sees them. The lanes of one group are adjacent scalar accesses,
+// so combining lets view-access coalescing merge them into 128-bit vector
+// accesses; canonicalization then folds the grouped bounds.
+static iree_status_t loom_target_pipeline_build_reblocking_cleanup_body(
+    loom_builder_t* builder, void* user_data) {
+  IREE_RETURN_IF_ERROR(
+      loom_target_pipeline_build_combine_body(builder, user_data));
+  return loom_target_pipeline_build_cleanup(builder);
+}
+
+static iree_status_t loom_target_pipeline_build_source_thread_loop_reblocking(
+    loom_builder_t* builder, void* user_data) {
+  (void)user_data;
+  IREE_RETURN_IF_ERROR(
+      loom_target_pipeline_build_run(builder, IREE_SV("reblock-thread-loops")));
+  loom_op_t* if_changed_op = NULL;
+  return loom_pass_ir_build_if_changed(
+      builder, loom_target_pipeline_build_reblocking_cleanup_body, NULL,
+      &if_changed_op);
+}
+
 static iree_status_t loom_target_pipeline_build_source_loop_pipelining(
     loom_builder_t* builder, void* user_data) {
   (void)user_data;
@@ -883,6 +905,8 @@ static iree_status_t loom_target_pipeline_build_worker_body(
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup(builder));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_source_loop_fusion(builder, user_data));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_source_thread_loop_reblocking(
+      builder, user_data));
   IREE_RETURN_IF_ERROR(
       loom_target_pipeline_build_source_loop_pipelining(builder, user_data));
   IREE_RETURN_IF_ERROR(
@@ -1108,8 +1132,12 @@ static iree_status_t loom_target_pipeline_build_source_low_body(
       loom_target_pipeline_build_source_safe_normalization_after_legalize,
       user_data, &for_op));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
+      builder, IREE_SV("source"), loom_target_pipeline_build_source_loop_fusion,
+      user_data, &for_op));
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
       builder, IREE_SV("source"),
-      loom_target_pipeline_build_source_loop_fusion, user_data, &for_op));
+      loom_target_pipeline_build_source_thread_loop_reblocking, user_data,
+      &for_op));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_for_target_functions(
       builder, IREE_SV("source"),
       loom_target_pipeline_build_source_loop_pipelining, user_data, &for_op));

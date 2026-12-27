@@ -1,0 +1,431 @@
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// Each thread copies the elements tid, tid + T, ... of its workgroup. The
+// reblocked loop owns the groups 4*tid + m*4*T, its four scalar lanes merge
+// into one 128-bit access, and a scalar tail loop covers a partial group.
+kernel.def @copy_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %* = index.constant 4 : index
+CHECK: %* = index.mul %tid, %* : index
+CHECK: %* = index.constant 1024 : index
+CHECK: scf.for %i_group = [%* to %elements step %*] {
+CHECK: %* = index.add %i_group, %* : index
+CHECK: %* = index.cmp ule, %*, %elements : index
+CHECK: scf.if %* {
+CHECK: %i_lane1 = index.assume %* [lt(%*, %elements)] : index
+CHECK: %i_lane2 = index.assume %* [lt(%*, %elements)] : index
+CHECK: %i_lane3 = index.assume %* [lt(%*, %elements)] : index
+CHECK-COUNT-3: * = index.assume *
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-1: vector.store %*, %target[%i_group] : vector<4xf32>, view<[%elements]xf32>
+CHECK-COUNT-1: scf.for %i = [%i_group to %elements step %*] {
+CHECK: %value_tail = view.load %source[%i] : view<[%elements]xf32> -> f32
+CHECK: view.store %value_tail, %target[%i] : f32, view<[%elements]xf32>
+CHECK-NOT: *scf.for %i = [%tid*
+CHECK-NOT: *view.load %source[%tid*
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A load-compute-store body keeps every load ahead of the first store. The
+// four lanes of each access coalesce independently and the scalar math runs
+// lane by lane between the vector load and the vector store.
+kernel.def @scaled_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %scale: f32, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %scaled = scalar.mulf %value, %scale : f32
+    view.store %scaled, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: scf.for %i_group = [%* to %elements step %*] {
+CHECK: scf.if %* {
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-4: * = vector.extract %* : vector<4xf32> -> f32
+CHECK: %scaled = scalar.mulf %value, %scale : f32
+CHECK: %scaled_lane1 = scalar.mulf %value_lane1, %scale : f32
+CHECK: %scaled_lane2 = scalar.mulf %value_lane2, %scale : f32
+CHECK: %scaled_lane3 = scalar.mulf %value_lane3, %scale : f32
+CHECK-COUNT-1: * = vector.from_elements %scaled, %scaled_lane1, %scaled_lane2, %scaled_lane3 : vector<4xf32>
+CHECK-COUNT-1: vector.store %*, %target[%i_group] : vector<4xf32>, view<[%elements]xf32>
+CHECK-COUNT-1: scf.for %i = [%i_group to %elements step %*] {
+CHECK: %scaled_tail = scalar.mulf %value_tail, %scale : f32
+CHECK-NOT: *view.load %source[%i_group]*f32
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// Two sources stay separate access runs: every lane of one view loads before
+// the next view so each view coalesces to its own 128-bit load.
+kernel.def @two_source_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %x: buffer, %y: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %x[%origin] : buffer -> view<[%elements]xf32>
+  %bias = buffer.view %y[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %a = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %b = view.load %bias[%i] : view<[%elements]xf32> -> f32
+    %value = scalar.addf %a, %b : f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-2: * = vector.load %*[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-1: * = vector.load %bias[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-1: vector.store %*, %target[%i_group] : vector<4xf32>, view<[%elements]xf32>
+CHECK-COUNT-8: * = vector.extract %* : vector<4xf32> -> f32
+CHECK-COUNT-5: %value* = scalar.addf %a*, %b* : f32
+CHECK-COUNT-1: scf.for %i = [%i_group to %elements step %*] {
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A single-thread workgroup covers every element itself, so its serial row
+// loop reblocks without any participation proof. Leading indices stay
+// loop-invariant and only the trailing axis becomes the vector axis.
+kernel.def @row_groups(%rows: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %row = kernel.workgroup.id<x> : index
+  %source = buffer.view %input[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  scf.for %i = [%zero to %width step %one] {
+    %value = view.load %source[%row, %i] : view<[%rows]x[%width]xf32> -> f32
+    view.store %value, %target[%row, %i] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %* = index.constant 4 : index
+CHECK: scf.for %i_group = [%* to %width step %*] {
+CHECK: %* = index.cmp ule, %*, %width : index
+CHECK-COUNT-1: * = vector.load %source[%row, %i_group] : view<[%rows]x[%width]xf32> -> vector<4xf32>
+CHECK-COUNT-1: vector.store %*, %target[%row, %i_group] : vector<4xf32>, view<[%rows]x[%width]xf32>
+CHECK-COUNT-1: scf.for %i = [%i_group to %width step *] {
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// Half elements fill a 16-byte group with eight lanes.
+kernel.def @half_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf16>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf16>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf16> -> f16
+    view.store %value, %target[%i] : f16, view<[%elements]xf16>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %* = index.constant 8 : index
+CHECK: %* = index.mul %tid, %* : index
+CHECK: %* = index.constant 2048 : index
+CHECK: scf.for %i_group = [%* to %elements step %*] {
+CHECK: %i_lane1 = index.assume %* [lt(%*, %elements)] : index
+CHECK: %i_lane7 = index.assume %* [lt(%*, %elements)] : index
+CHECK-COUNT-7: * = index.assume *
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xf16> -> vector<8xf16>
+CHECK-COUNT-1: vector.store %*, %target[%i_group] : vector<8xf16>, view<[%elements]xf16>
+CHECK-COUNT-1: scf.for %i = [%i_group to %elements step *] {
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// Byte elements fill a 16-byte group with sixteen lanes.
+kernel.def @byte_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xi8>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xi8>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xi8> -> i8
+    view.store %value, %target[%i] : i8, view<[%elements]xi8>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %* = index.constant 16 : index
+CHECK: %* = index.mul %tid, %* : index
+CHECK: %* = index.constant 4096 : index
+CHECK: %i_lane15 = index.assume %* [lt(%*, %elements)] : index
+CHECK-COUNT-15: * = index.assume *
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xi8> -> vector<16xi8>
+CHECK-COUNT-1: vector.store %*, %target[%i_group] : vector<16xi8>, view<[%elements]xi8>
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A constant step still needs a lower bound proven inside [0, T). A grid
+// stride over 64 workgroups of 256 threads has a global thread position in
+// [0, 16384) and a matching stride.
+kernel.def @grid_stride_groups(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 64 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %wg = kernel.workgroup.id<x> : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 64 : index
+  %workers = index.mul %groups, %threads : index
+  %gtid = index.madd %wg, %threads, %tid : index
+  scf.for %i = [%gtid to %elements step %workers] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %* = index.constant 65536 : index
+CHECK: scf.for %i_group = [%* to %elements step %*] {
+CHECK-COUNT-1: * = vector.load %source[%i_group] : view<[%elements]xf32> -> vector<4xf32>
+CHECK-COUNT-1: scf.for %i = [%i_group to %elements step %*] {
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A loop-carried floating-point accumulator changes its association when
+// lanes are evaluated side by side, so the reduction loop stays scalar.
+kernel.def @carried_sum_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<8xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %zero = scalar.constant 0.0 : f32
+  %sum = scf.for %i = [%tid to %elements step %size](%acc = %zero : f32) -> (f32) {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    %next = scalar.addf %acc, %value : f32
+    scf.yield %next : f32
+  }
+  view.store %sum, %target[%tid] : f32, view<8xf32>
+  kernel.return
+}
+
+// ----
+CHECK: %sum = scf.for %i = [%tid to %elements step %size](%acc = %zero : f32) -> (f32) {
+CHECK-NOT: *vector.load*
+CHECK-NOT: *i_group*
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A barrier must keep its participant set and position inside the loop.
+kernel.def @barrier_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: scf.for %i = [%tid to %elements step %size] {
+CHECK: kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+CHECK-NOT: *vector.load*
+CHECK-NOT: *i_group*
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// The induction value may only be the innermost access index. A strided
+// address derived from it is not a unit-stride partition of the elements.
+kernel.def @strided_index_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<2048xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %stride = index.constant 2 : index
+  scf.for %i = [%tid to %elements step %size] {
+    %column = index.mul %i, %stride : index
+    %value = view.load %source[%column] : view<2048xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: scf.for %i = [%tid to %elements step %size] {
+CHECK: %column = index.mul %i, %stride : index
+CHECK-NOT: *vector.load*
+CHECK-NOT: *i_group*
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A start at or beyond the workgroup size leaves the other threads' elements
+// uncovered once the loop is regrouped, so it stays scalar.
+kernel.def @shifted_start_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %start = index.add %tid, %size : index
+  scf.for %i = [%start to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: %start = index.add %tid, %size : index
+CHECK: scf.for %i = [%start to %elements step %size] {
+CHECK-NOT: *vector.load*
+CHECK-NOT: *i_group*
+
+// ====
+// RUN: with-checks pass reblock-thread-loops,combine
+
+// A multi-threaded loop under lane-varying control flow would regroup only
+// the participating threads and leave the rest of the elements unprocessed.
+kernel.def @divergent_branch_stays_scalar(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  %two = index.constant 2 : index
+  %parity = index.rem %tid, %two : index
+  %zero = index.constant 0 : index
+  %even = index.cmp eq, %parity, %zero : index
+  scf.if %even {
+    scf.for %i = [%tid to %elements step %size] {
+      %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+      view.store %value, %target[%i] : f32, view<[%elements]xf32>
+    }
+  }
+  kernel.return
+}
+
+// ----
+CHECK: scf.if %even {
+CHECK: scf.for %i = [%tid to %elements step %size] {
+CHECK-NOT: *vector.load*
+CHECK-NOT: *i_group*
+
+// ====
+// RUN: with-checks pass-report reblock-thread-loops
+
+// Statistics and report rows name each reblocked loop, its group width, the
+// thread count (-1 for kernel.workgroup.size), and the access counts.
+kernel.def @copy_groups_report(%elements: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %groups = index.constant 8 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output[%origin] : buffer -> view<[%elements]xf32>
+  %tid = kernel.workitem.id<x> : index
+  %size = kernel.workgroup.size<x> : index
+  scf.for %i = [%tid to %elements step %size] {
+    %value = view.load %source[%i] : view<[%elements]xf32> -> f32
+    view.store %value, %target[%i] : f32, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-reblocked":1,"lanes-materialized":4}*
+CHECK: *{"category":"thread-loop-reblock","outcome":"reblocked","op":"scf.for","lanes":4,"threads":256,"loads":1,"computes":0,"stores":1,"alignment_log2":0}*

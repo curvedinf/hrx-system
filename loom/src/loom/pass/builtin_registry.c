@@ -56,6 +56,7 @@
 #include "loom/transforms/scf/scf_pipeline.h"
 #include "loom/transforms/scf/scf_to_cfg.h"
 #include "loom/transforms/scf/scf_unroll.h"
+#include "loom/transforms/scf/thread_loop_reblock.h"
 #include "loom/transforms/symbol/inline_callables.h"
 #include "loom/transforms/symbol/refine_boundaries.h"
 #include "loom/transforms/symbol/symbol_dce.h"
@@ -698,6 +699,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("realize-pipeline-workgroup"),
         .info = loom_pipeline_workgroup_pass_info,
         .function_run = loom_pipeline_workgroup_run,
+    },
+    {
+        .key = IREE_SVL("reblock-thread-loops"),
+        .info = loom_thread_loop_reblock_pass_info,
+        .function_run = loom_thread_loop_reblock_run,
     },
     {
         .key = IREE_SVL("refine-boundaries"),

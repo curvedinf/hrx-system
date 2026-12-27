@@ -24,31 +24,31 @@ low.kernel.def target<amdgpu.rdna3.core>(@target) abi_layout({constant_count = 0
   %output = resource<hal_binding> {extent = 4096, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %end = s_mov_b32 1024
   %increment = s_mov_b32 128
-  %54 = s_mov_b32 512
-  %56 = s_mov_b64_exec_read
-  low.br ^_bb1(%thread: reg<amdgpu.vgpr>)
-^_bb1(%item: reg<amdgpu.vgpr>):
-  %55 = v_cmp_lt_i32 %item, %end
-  %57, %58 = s_and_saveexec_b64 %55
-  low.cond_br %58, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+  %73 = v_lshlrev_b32_src0_inline %thread, 2
+  %74 = s_mov_b32 512
+  %76 = s_mov_b64_exec_read
+  low.br ^_bb1(%73: reg<amdgpu.vgpr>)
+^_bb1(%item_group: reg<amdgpu.vgpr>):
+  %75 = v_cmp_lt_i32 %item_group, %end
+  %77, %78 = s_and_saveexec_b64 %75
+  low.cond_br %78, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %59 = v_lshlrev_b32_src0_inline %item, 2
-  %value = global_load_b32_saddr %59, %input
+  %79 = v_lshlrev_b32_src0_inline %item_group, 2
+  %80 = global_load_b128_saddr %79, %input
+  %value = slice %80[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %value_lane1 = slice %80[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %value_lane2 = slice %80[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %value_lane3 = slice %80[3] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
   %result = v_add_u32 %increment, %value
-  global_store_b32_saddr %59, %result, %output
-  %value_1 = global_load_b32_saddr %59, %input {offset = 512}
-  %result_1 = v_add_u32 %increment, %value_1
-  global_store_b32_saddr %59, %result_1, %output {offset = 512}
-  %value_2 = global_load_b32_saddr %59, %input {offset = 1024}
-  %result_2 = v_add_u32 %increment, %value_2
-  global_store_b32_saddr %59, %result_2, %output {offset = 1024}
-  %value_3 = global_load_b32_saddr %59, %input {offset = 1536}
-  %result_3 = v_add_u32 %increment, %value_3
-  global_store_b32_saddr %59, %result_3, %output {offset = 1536}
-  %75 = v_add_u32 %54, %item
-  low.br ^_bb1(%75: reg<amdgpu.vgpr>)
+  %result_lane1 = v_add_u32 %increment, %value_lane1
+  %result_lane2 = v_add_u32 %increment, %value_lane2
+  %result_lane3 = v_add_u32 %increment, %value_lane3
+  %89 = concat(%result, %result_lane1, %result_lane2, %result_lane3) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  global_store_b128_saddr %79, %89, %output
+  %91 = v_add_u32 %74, %item_group
+  low.br ^_bb1(%91: reg<amdgpu.vgpr>)
 ^_bb3:
-  s_mov_b64_exec %56
+  s_mov_b64_exec %76
   return
 }
 

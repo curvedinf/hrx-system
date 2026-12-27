@@ -371,6 +371,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/scf:scf_pipeline",
         "//loom/src/loom/transforms/scf:scf_to_cfg",
         "//loom/src/loom/transforms/scf:scf_unroll",
+        "//loom/src/loom/transforms/scf:thread_loop_reblock",
         "//loom/src/loom/transforms/symbol:inline_callables",
         "//loom/src/loom/transforms/symbol:refine_boundaries",
         "//loom/src/loom/transforms/symbol:symbol_dce",
