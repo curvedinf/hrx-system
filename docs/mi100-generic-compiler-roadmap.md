@@ -3413,3 +3413,100 @@ carrying the base strides plus `{xor_shift = 4 elements, xor_mask = 3,
 xor_source_shift = 2 rows}`, consumed by `linearize_view_accesses` (staging
 stores) and the AMDGPU `fragment_memory` address builder (fragment loads);
 `workgroup-rhs-layout` selects it when the bank-period path would pad.
+
+## Round 38 — Space-free RHS swizzle rejected on hardware; LHS tile conflict measured (no landing)
+
+Date: 2026-12-27
+
+### Real lane map of the padded macro64 lowering (corrects Rounds 36/37)
+
+- `workgroup-rhs-layout`'s bank-period path does not only pad: it emits
+  `encoding.layout.strided [1, 68]`, which also transposes the tile, so the
+  136-byte physical row is one logical N column and consecutive K values are
+  contiguous. The MFMA 16x16x16 f16 RHS fragment is one `ds_read_b64` per
+  fragment (four per K step at `[br,c]`, `[br+16,c]`, `[br,c+16]`,
+  `[br+16,c+16]`), with lane address `(lane & 15) * 136 + ((lane >> 4) & 3) *
+  8 + base`: hardware lane `h` reads four consecutive K values (8 bytes) of
+  physical row `c + (h & 15)` at K offset `br + 4 * ((h >> 4) & 3)`. Lanes
+  0-31 therefore cover 16 physical rows x 16 bytes, not 8 rows x 32 bytes, and
+  the LHS fragment is two `ds_read_b64` (offsets 0 and 32) with the same lane
+  map on 64-byte rows. Staging is one `ds_write_b64` per lane at physical row
+  `2 * (h & 31) + (h >> 5)`.
+
+### LDS layout microbenchmark (GPU 1, HEAD tool, `/tmp/r38_work/swz/lds_micro.loom`)
+
+The read pattern above (4 x `ds_read_b64` per iteration, 4096 iterations, 512
+threads, 120 workgroups, same 8704-byte allocation for every variant) and the
+staging store pattern (1 x `ds_write_b64`, 8192 iterations), with the swizzles
+emulated by index arithmetic on a dense transposed view. Median p50 of three
+interleaved runs (per-variant spread <= 2.4%); engine clock ~1.4-1.5 GHz at the
+105 W cap.
+
+| physical placement of (K, N)              | read us | VALU/iter | write us | VALU/iter |
+|--------------------------------------------|--------:|----------:|---------:|----------:|
+| dense 128-byte rows                         | 6163.6 |      13.5 |   3118.8 |         6 |
+| 4-byte pad (132-byte rows)                  | 6208.6 |      16.0 |   1780.5 |         9 |
+| **8-byte pad (136-byte rows, HEAD)**        |   **901.5** | 16.0 | **860.6** |         8 |
+| 32-byte block `^= (row >> 2) & 3` (Rd 37)   | 2084.6 |      43.2 |   1008.8 |         6 |
+| 32-byte block `^= row & 3`                  | 2050.5 |      41.2 |   1690.9 |         6 |
+| 16-byte unit `^= (row >> 1) & 7`            | 1820.1 |      44.5 |    954.3 |         6 |
+| 8-byte unit `^= (n >> 1) & 15`              | 1477.0 |      34.5 |    873.4 |         6 |
+| 8-byte unit `^= n & 15`                     | 1402.2 |      32.5 |    839.7 |         6 |
+
+Subtracting the address arithmetic (one wave64 VALU op per wave-iteration is
+~23 ns per CU at 1.4 GHz) leaves the HEAD pad with the lowest LDS time for both
+patterns. Relative to it: reads 1.22x (8-byte XOR), 1.48x (16-byte), 2.0x
+(both 32-byte rules), 11x (dense); writes 1.15x, 1.39x, 1.5x / 2.9x, 5.9x.
+The Round 37 formula and the `row & 3` variant are 2x slower reads under the
+real lane map, and no space-free XOR permutation measured beats the pad. A
+4-byte pad is as slow as dense; its odd rows are only 4-byte aligned, which is
+the likely cause (not measured further).
+
+### Residency sensitivity of the macro64 fixtures
+
+Extra written-once workgroup allocations added to `/tmp/route_u4/
+macro64_bench_new.loom` (copies `/tmp/r38_work/swz/macro64_occ*.loom`), HEAD
+tool, median of three interleaved runs:
+
+| LDS bytes/workgroup | resident/CU | `q8_m512_k4096_n1024` (128 wgs) | `q8_m512_k768_n4096` (512 wgs) |
+|--------------------:|------------:|--------------------------------:|-------------------------------:|
+| 16896 (HEAD)        | 3 | 509.2 us | 237.2 us |
+| 20992               | 3 | 507.1 us | 236.0 us |
+| 25088               | 2 | 506.6 us | 258.1 us (+8.8%) |
+| 33280               | 1 | 638.2 us (+25%) | 332.4 us (+40%) |
+
+The 128-workgroup fixture is not residency-limited (128 panels, <= 2
+workgroups per CU), and the 512-workgroup fixture has 4.27 workgroups per CU,
+so four resident workgroups still leaves it two rounds. The 512 bytes the
+swizzle saves therefore cannot shorten either schedule by a round, while the
+swizzle costs LDS time on every K step.
+
+### Decision
+
+No landing. The space-free swizzle is a measured regression in LDS throughput
+for every XOR rule tested, and its only benefit (one more resident workgroup)
+is bounded to at most a few percent on a grid that stays two rounds. The
+representation sketch from Round 37 stays unimplemented; if a future kernel
+needs it, the only candidates worth carrying forward are the 8-byte-unit XORs,
+and the byte-domain form `byte ^ (((byte >> (source_shift + log2(elem_bytes)))
+& mask) << (target_shift + log2(elem_bytes)))` would let the planner apply it
+after the linear byte cursor without element-unit restructuring.
+
+### Adjacent finding: the LHS tile is 4-way conflicted (measured, not landed)
+
+Under the same lane map the two LHS fragment reads on the dense 64-byte-row A
+tile put eight rows of the same parity on each bank pair. Authoring the A tile
+as `encoding.layout.strided [36, 1]` (72-byte rows, +1024 bytes: LDS 17920,
+still 60% occupancy limited by LDS, VGPR 30 unchanged, instructions 478 -> 482
+and VALU 154 -> 157 on `q8_m512_k4096_n1024`) in a copy of the fixture (`/tmp/r38_work/swz/macro64_apad.loom`) gave
+`q8_m512_k4096_n1024` `508.4 -> 462.0 us` (`-9.1%`, spread <= 0.8%) and
+`q8_m512_k768_n4096` `230.7 -> 229.9 us` (noise). This is a timing-only result:
+the fixture's own scenario compares against a no-op oracle and fails at HEAD,
+and the host-side bitwise differential prepared for it did not produce output
+files in this round. Landing it needs that differential, a `workgroup-rhs-
+layout` candidate for half-bank-period LHS tiles, and the standard suites.
+
+Caveats: all timings are from one power-capped card shared with a concurrent
+serving job (one A/B was discarded for 30-60% in-run spread and rerun); the
+`loom-benchmark` device selector picked the same physical card for every
+`--device` value on this host.
