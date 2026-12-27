@@ -3735,3 +3735,240 @@ MHz) went 25.2 -> 25.2 s (29 tokens), 28.1 -> 22.1 s (62 tokens) and
   the same GPU, so interleaving is what makes the fixture A/Bs comparable.
 - Served figures are single-arm greedy C1 diagnostics on the 105 W-capped
   host, not recipe W1-W5 throughput.
+
+## Round 40 — Auto-vectorized per-thread unit-stride loops (reblock-thread-loops)
+
+Date: 2026-12-27
+
+Status: compiler half of plan item 5, implemented on branch `r40-vec`
+(worktree `.tmp/wt/vec` on `a3e9e89b83`, code commit `582b75bad2`). The
+per-thread grid-stride loop `scf.for %i = [%start to %n step %T)` with
+unit-stride accesses `view[%i]` now runs as 16-byte element groups, so the
+existing adjacent-access coalescer emits 128-bit loads and stores. Fixtures,
+differential program and run logs are under `/tmp/r38_work/r40/vec/`.
+
+### Design and pipeline placement
+
+- New function pass `reblock-thread-loops`
+  (`loom/src/loom/transforms/scf/thread_loop_reblock.{c,h}`), registered in
+  `pass/builtin_registry.c` and placed in `target/pipeline.c` after
+  `loop-fusion` and before `pipeline-scf-for` / `unroll-scf-for`, in both the
+  source-low and the worker pipelines. When it changes a function, `combine`
+  (which owns the Rounds 2/4 view-access coalescing), `canonicalize` and
+  `cse` run immediately so the lanes merge before loop scheduling sees them.
+- Admission: a resultless single-block `scf.for` over `index` with no
+  authored `pipeline`/`unroll` contract; step is a positive constant `T` or
+  `kernel.workgroup.size<d>`; the start is `kernel.workitem.id<d>` for a
+  dynamic size, or has facts in `[0, T)` for a constant one (a constant 0
+  with `T == 1` covers serial single-thread row loops); the body is a
+  straight-line sequence of `view.load`/`view.store` whose innermost index is
+  exactly the induction value (other indices and the view defined outside the
+  body, trailing axis dense, no encoding, memory flags limited to
+  `root_in_bounds`/`type_disjoint`), pure region-less value operations, with
+  every load already before the first store; all accesses share one element
+  type. Any other use of the induction value (strided address, `assume` on
+  `i + base`), nested regions, loops, barriers, fences, atomics, collectives
+  or calls keeps the loop rolled. A loop-carried accumulator is a result, so
+  carried floating-point sums are out of scope by construction.
+- Coverage proof: thread `start` originally owns `start + m*T`; after
+  reblocking it owns the groups `V*start + m*V*T + [0, V)`. Since
+  `V*T*m + V*start + k` (`k < V`, `start < T`) is a unique mixed-radix
+  decomposition, the union over the workgroup still covers `[0, n)` exactly
+  once. This needs every thread of the workgroup to reach the loop with the
+  same `%n`: for `T > 1` the bound must be workgroup-uniform by facts and
+  every enclosing region must be an `scf.if` with a workgroup-uniform
+  condition; a single-thread workgroup is exempt (this is what admits
+  `gdp.output`'s row loops under its lane-varying `scf.if %active`).
+- Emitted shape (V = 16 bytes / element size: 2 x 64-bit, 4 x 32-bit,
+  8 x 16/f16/bf16-bit, 16 x 8-bit): `scf.for %i_group = [V*start to n step
+  V*T)` containing `scf.if (i_group + V <= n)` (unsigned, so a wrapped sum
+  only falls back to the tail) with the complete group - lanes cloned
+  access-major so the four lanes of each view load back to back, then the
+  scalar math lane by lane, then the stores - and an `else` scalar tail loop
+  `scf.for %i = [i_group to n step 1)` for a partial final group. Lane
+  indices carry `index.assume [lt(%idx, n)]` refinements; the group induction
+  value keeps the loop-bound divisor `V`, which lets conditioned facts fold
+  the complete-group guard when the bound makes every group full (see the
+  `cooperative_pipeline` golden). Statistics: `loops-reblocked`,
+  `lanes-materialized`; report rows `thread-loop-reblock` with lanes,
+  threads (-1 for `kernel.workgroup.size`), loads/computes/stores and the
+  provable `alignment_log2`.
+- Why a new pass instead of extending `unroll-scf-for`: linear unrolling
+  copies the body lane by lane under per-lane `scf.if` guards, which keeps
+  every access in its own region and in `load, compute, store` order, so the
+  coalescer never sees adjacent lanes; reblocking also changes the loop
+  bounds (`V*start`, `V*T`), which is a different loop rather than an
+  unroll. The plan sketch of one `< n` guard per cloned offset has the same
+  problem, so the group is guarded once and only the partial group takes the
+  scalar tail.
+- Alignment is reported, not gated. Kernel buffer arguments carry no provable
+  alignment (`alignment_log2 = 0` for every production loop below), so a
+  16-byte gate would exclude every kernel; the existing coalescer already
+  merges adjacent scalar accesses at their natural alignment and the
+  pipeline emits `global_load_b128` at byte offsets (see
+  `scalar_memory_alignment.loom-test`). The differential below includes
+  buffers whose origins are 4, 8 and 12 bytes past 16-byte alignment and
+  stays bitwise exact on MI100.
+
+### Targeted verification
+
+- `//loom/src/loom/transforms/scf/test:thread_loop_reblock` (13 cases):
+  copy, two-source load-compute-store (one `vector<4xf32>` load per view),
+  single-thread row loop with invariant leading indices, f16 (8 lanes), i8
+  (16 lanes), constant-stride grid loop over 64x256 threads, and the
+  pass-report shape; negatives that stay scalar: carried f32 accumulator,
+  `kernel.barrier` in the body, index derived from the induction value,
+  start at or beyond the workgroup size, and a multi-threaded loop under
+  lane-varying control flow.
+- `//loom/src/loom/target/arch/amdgpu/test/source_low:thread_loop_reblock`
+  (7 cases, gfx908): `global_load_dwordx4`/`global_store_dwordx4` for the
+  copy, scaled, f16 and two-source loops with 32-bit accesses only in the
+  tail; no 128-bit access for the carried accumulator, the strided index and
+  the shifted start.
+- Updated golden: `cooperative_pipeline.loom-test` now emits
+  `global_load_b128` + `global_store_b128` per iteration with the group guard
+  folded away (bound 1024 and divisor 4 prove every group complete).
+- Suites `//loom/src/loom/transforms/... //loom/src/loom/ops/...
+  //loom/src/loom/target/arch/amdgpu/... //loom/src/loom/codegen/low/...
+  //loom/src/loom/target:pipeline_test
+  //loom/py/loom/target/arch/amdgpu/...`: 1372 pass, 4 skipped, 0 fail (HEAD
+  1370 pass / 4 skipped; the two new targets account for the difference).
+  `//loom/src/loom/pass:builtin_registry_test` fails identically before and
+  after (`pipeline-scf-for` declares one option schema but its pass info
+  declares none), so it is pre-existing.
+
+### Hardware differential (MI100, `--scenario-correctness=true`)
+
+`/tmp/r38_work/r40/vec/diff_reblock.loom`: `out[i] = (x[i] + y[i]) * alpha +
+beta` over a 4 x 256-thread grid-stride loop, compared with
+`check.expect.bitwise` against serial host reference functions, run with
+`loom-benchmark --device=amdgpu://0 --measure=dispatch_complete
+--batch-size=8 --scenario-correctness=true`. 13 of 13 trials bitwise equal:
+`n` in {3072, 3073, 3074, 3075, 1021, 1024, 3, 1, 12289, 16384} (every tail
+shape, including fewer elements than one group and than the workgroup span),
+plus three trials whose input and output buffers are sub-views at element
+offsets 1, 3 and 2, so every 128-bit access is only 4-byte aligned.
+
+### Isolated fixture A/B
+
+`loom-benchmark --measure=dispatch_complete --batch-size=8
+--warmup-iterations=2 --iterations=8 --profile-final-batch=true`, HEAD
+(`lb_base`) vs new (`lb_new`) binaries under the shared GPU lease, three
+repetitions per binary with the order reversed on odd repetitions; median
+host-wall p50 per dispatch, spread over the three runs in parentheses.
+
+| fixture | base | new | delta |
+| --- | --- | --- | --- |
+| grid copy, 3072 x f32 | 13.39 us (0.8%) | 9.70 us (2.8%) | -27.6% |
+| grid copy, 12288 x f32 | 31.16 us (0.4%) | 14.55 us (8.1%) | -53.3% |
+| grid copy, 49152 x f32 | 102.85 us (1.4%) | 32.36 us (2.2%) | -68.5% |
+| grid fma (`x*alpha + y`), 3072 | 13.09 us (0.9%) | 10.56 us (2.1%) | -19.4% |
+| grid fma, 12288 | 33.51 us (2.5%) | 17.26 us (3.5%) | -48.5% |
+| grid fma, 49152 | 110.50 us (2.5%) | 54.79 us (21.4%) | -50.4% |
+| `gdp_out.loom` `@timing_gdp_out` | 314.96 us (8.5%) | 275.28 us (9.3%) | -12.6% |
+| `att_linked.loom` `@timing_att` | 224.82 us (0.8%) | 224.98 us (0.5%) | +0.1% |
+| `route_triple_bench.loom` `@timing_triple_main` | 1193.7 us (5.4%) | 1203.9 us (5.2%) | +0.9% |
+
+The synthetic kernels are 4 workgroups of 256 threads at idle clocks, so they
+are latency-bound loop-overhead measurements rather than bandwidth; the
+`attend_selected` and routing-triple fixtures contain no eligible loop and
+are unchanged within their spread (route triple runs overlap: 1255.9 /
+1193.7 / 1191.2 us base vs 1254.6 / 1203.9 / 1191.7 us new).
+
+Instruction mix before -> after (gfx908, `loom-compile
+--compile-report=text-details`):
+
+- grid copy: 82 -> 117 instructions, VGPR 8 -> 12; hot loop 4 x
+  `global_load_b32` + 4 x `global_store_b32` (4x unrolled scalar) -> 1 x
+  `global_load_b128` + 1 x `global_store_b128`, with the 4 x 32-bit accesses
+  remaining only in the cold tail.
+- grid fma: 115 -> 163 instructions, VGPR 8 -> 16; 2 x 4 `global_load_b32` +
+  4 `global_store_b32` -> 2 x `global_load_b128` + 1 x `global_store_b128`.
+- `llm.mistral5.gdp.output`: 618 -> 747 instructions (+20.9%), VGPR 11 -> 18,
+  occupancy 100%, no spills; global loads 27 x 32-bit -> 3 x 128-bit (+27 x
+  32-bit in the tails), stores 8 x 32-bit -> 2 x 128-bit (+8 x 32-bit), vector
+  ALU 103 -> 135, scalar ALU 359 -> 431.
+- `mistral5.attend_selected`: 1013 -> 1013 instructions, identical packets.
+- `allreduce_large_e4.loom` (`@llm.collective.allreduce_large`): 659 -> 659
+  instructions; 16 x `global_load_b128` + 16 x `global_load_b32`, 5 x
+  `global_store_b128` + 5 x `global_store_b32` before and after. Its hot path
+  is already hand-vectorized, and the scalar fallback loops derive
+  `write_base + i` and nest a rank reduction, so neither matches.
+
+Production kernels affected (standalone roots of
+`/tmp/model_ep4multi10.loom`, `--target=amdgpu:gfx908`, representative
+configs; identical compile status before and after):
+
+- Reblocked: `llm.mistral5.gdp.output` (above), `llm.mistral5.add_rows` 104
+  -> 144 instructions (loads 9 x 32-bit -> 2 x 128-bit, stores 4 -> 1 x
+  128-bit, VGPR 5 -> 12), `llm.mistral5.rms_rows` 312 -> 334 (stores 8 -> 1 x
+  128-bit, VGPR 11), `llm.ffn.relu2_bf16_rows` 108 -> 242 (1 x 128-bit load,
+  1 x 128-bit store, VGPR 13 -> 26), `llm.ffn.grouped_generic.relu2_rows` 59
+  -> 190 (VGPR 13 -> 23), `llm.mistral5.wide_row_serial` 948 -> 1005 (loads
+  37 x 32-bit -> 2 x 128-bit, stores 22 -> 1 x 128-bit, VGPR 17),
+  `llm.embedding.ordinary_f32_kernel` 1804 -> 1831 (one more 128-bit store,
+  VGPR 48).
+- Unchanged: `llm.collective.allreduce` (212), `llm.collective.allreduce_large`
+  (899 in the model module), `llm.mistral5.gdp.decay` (87), `gemv_q4_0` (362),
+  `gemv_q8_0` (304), `head_logits_rows` (1627), `rows_f16`/`rows_bf16` (477),
+  `rows_q4_k` (333), `rows_q5_0` (327), `rows_q5_k` (310), `rows_q6_k` (757),
+  `rows_q8_0` (228), `mistral5.attend_selected` (1013), `mistral5.publish_bf16`
+  (359); the gemv fixture root is likewise 282 -> 282.
+- `llm.mistral5.wide_row`, `llm.mistral5.wide_seed` and
+  `llm.portable.rows_mixed` do not compile standalone with these configs in
+  either compiler (20 / 2 unproven-footprint and one `index.div` divisor
+  diagnostic), so the `wide_row`/`rows_mixed` effect is unmeasured; their
+  per-thread loops have the admitted shape.
+
+### `s_sleep` for spin-loop backoff (plan item 5, not landed)
+
+Tiny HIP assembly probe (`/tmp/r38_work/r40/vec/sleep_probe.cpp`, `hipcc
+--offload-arch=gfx908`, one 64-lane wave, 1000 back-to-back instructions
+between `clock64()` reads, MI100): `s_sleep 0` 4,976 cycles, `s_sleep 16`
+1,023,984 cycles (1,024 cycles each, exactly the documented 64 x SIMM16),
+`s_nop 16` 68,692 cycles; all three launches complete with no error, so
+`s_sleep` is a legal user-mode instruction on gfx908 and really parks the
+wave. `s_sleep_var` is rejected by the assembler for gfx908. Proposal only:
+an `amdgpu.s_sleep` SOPP packet (opcode 14, `0xBF8E0000 | simm16`) behind a
+target-neutral hint op that pauses a wave for an approximate clock count,
+legalized to `s_nop` where unsupported. The existing spin loops
+(`allreduce_large` generation wait, `scf.while` on an atomic load) would
+insert it between polls; no timing was taken, so it stays unlanded.
+
+### Rejected variants
+
+- Lane-major load cloning (first build, `/tmp/r38_work/r40/vec/ab_lanemajor`):
+  cloning `x[i+k], y[i+k], ...` per lane left multi-source loads in separate
+  runs, so only the stores coalesced; fma 12288 improved -9.5% instead of
+  -48.5%, fma 49152 -8.1% instead of -50.4%, and `gdp.output` -4.0% instead
+  of -12.6%. Access-major cloning replaced it and the litmus tests pin it.
+- A 16-byte alignment gate: rejected, because no production buffer argument
+  has a provable alignment (every reblocked loop reports
+  `alignment_log2 = 0`) and the misaligned-origin differential trials pass.
+- A separate tail loop after the main loop fed by a carried exit index (which
+  would keep the main loop auto-unrollable): not attempted; it turns the loop
+  into a carried-recurrence candidate for `pipeline-scf-for` and needs either
+  a division or an extra induction chain to locate the partial group.
+- The `kernel.barrier` negative at source-low: a barrier under lane-varying
+  loop control is rejected by lowering in any form, so that negative stays a
+  pass-level case.
+
+### Caveats
+
+- Static code grows: the complete-group body carries V scalar copies and the
+  scalar tail is auto-unrolled 4x like any other small resultless write loop
+  (`gdp.output` +20.9%, `relu2_bf16_rows` 108 -> 242, `relu2_rows` 59 -> 190
+  instructions). VGPR counts stay small (max 26 on the reblocked production
+  kernels, occupancy 100%, no spills), but instruction cache pressure of the
+  tails was not measured.
+- The reblocked main loop contains the tail loop, so `unroll-scf-for` no
+  longer auto-unrolls it: one 128-bit load and store per iteration. The
+  microbenchmarks show this is already faster than the 4x unrolled scalar
+  loop at idle clocks; a variant that keeps the main loop unrollable is the
+  follow-up above.
+- Timing for `add_rows`, `rms_rows`, the `relu2` rows kernels and the
+  embedding kernel was not measured; only `gdp.output`, `attend_selected`,
+  routing triple and the synthetic loops were timed.
+- All timings are single-card interleaved A/Bs on the 105 W-capped, idle-clocked
+  host under the shared lease; `gdp.output` and routing triple carry 5-9%
+  run-to-run spread.
