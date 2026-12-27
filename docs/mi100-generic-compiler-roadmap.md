@@ -4112,3 +4112,49 @@ different record fractions in the two arms and are not compared.
 - A GPU lease wrapper must close its lock descriptor before exec
   (`flock -o`): a Bazel server started under the lease inherited the
   descriptor and held the lease for 2.6 hours with the card idle.
+
+## Round 42 — Kernel-level profile snapshot and bottleneck ranking (no landing)
+
+Date: 2026-12-27
+
+State: Round 40 deployment (`ep4r40`, compiler `cac3243cf0`). Method: fresh
+profiled captures of a 16-step decode, a 521-token prompt and a 3181-token
+prompt, plus the complete raw Round 35 captures for exact launch counts and
+shapes (the decode path and the per-chunk kernel set are unchanged since;
+kernels changed in Rounds 39-41 take their current per-launch times from
+same-session A/Bs). Every profiled first request includes first-use JIT
+specialization, which appears as peer wait inside the collectives, so
+collective durations and request walls are not evidence; per-launch compute
+durations and shares are. Absolute per-regime totals are within about 10%
+of the unprofiled walls (decode 28.5 ms compute of 32-36 ms/step; 512-token
+chunk 0.83-0.97 s compute of about 0.79-0.93 s wall).
+
+Decode step, rank 0, 1277 launches, 28.5 ms compute: gemv_q8_0 9.5 ms (33%,
+392 x 24 us), grouped_mxfp4_mma_wave64 5.7 ms (20%, 56 x 102 us), then a
+tail of about 1230 launches: wide_row 2.1 ms (141 single-workgroup launches
+x 14.6 us), allreduce 2.0 ms (28 x 71 us, mostly peer wait), gdp.output
+1.4 ms (32 launches of 24 one-thread workgroups, 45 us each), head_logits
+1.4-1.5 ms (one launch, 65536 workgroups), relu2_rows 0.8, wide_singleton
+0.7, prepare_half 0.6, select_wide_singleton 0.6 (one 512-thread workgroup),
+convolution_tiled 0.6, index_layernorm 0.4; 363 launches finish under 8 us
+(2.2 ms). Wall exceeds compute by 4-7 ms per step (launch gaps and skew).
+
+512-token prefill chunk, rank 0, 2378 launches, W5 class 0.83 s / W1 class
+0.97 s compute: macro64 231-235 ms (24-28%, 398 x 0.58-0.59 ms), GDN
+recurrent_register 144 ms (15-17%, 36 x 4.06 ms, serial), grouped experts
+128 ms (13-15%, 56 x 1.65-2.36 ms), attention 166 ms at 3.2k (20%) rising to
+302 ms at 17.5k (31%: sparse_qk 138, attend_selected 64, index_select 50,
+index_scores 44, normalize 6), convolution_tiled 59 ms (6-7%), topk triple
+37 ms (4%, 1.2 ms per launch), stage_f32_f16 5.4 ms. index_select (32
+single-wave workgroups) and index_scores grow linearly with position
+(78 -> 348 us and 78 -> 302 us per launch from the 3.2k to the 17.5k
+average).
+
+64-token prefill chunk: 122 ms compute (174.5 ms before Round 39): grouped
+34.8 ms (28.5%), macro64 25.8 ms (21%), topk triple 15.4 ms (12.6%), GDN
+recurrent 9.9 ms (8%), relu2_rows 8.3 ms, rows_mixed 5.2 ms, head_logits
+4.9 ms (one launch), convolution 4.3 ms, macro32 3.4 ms.
+
+Served weighting (Round 40 probes): a 256-token answer is 63% decode on a
+3.2k prompt and 96% decode on a warmed 17.5k prefix; the 17.5k prefix fill
+itself is 31 s once.
