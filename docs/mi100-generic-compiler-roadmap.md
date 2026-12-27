@@ -3808,7 +3808,8 @@ differential program and run logs are under `/tmp/r38_work/r40/vec/`.
   pipeline emits `global_load_b128` at byte offsets (see
   `scalar_memory_alignment.loom-test`). The differential below includes
   buffers whose origins are 4, 8 and 12 bytes past 16-byte alignment and
-  stays bitwise exact on MI100.
+  stays bitwise exact on MI100, including 16-bit element loops whose 128-bit
+  packs are only 2-byte aligned.
 
 ### Targeted verification
 
@@ -3848,6 +3849,20 @@ beta` over a 4 x 256-thread grid-stride loop, compared with
 shape, including fewer elements than one group and than the workgroup span),
 plus three trials whose input and output buffers are sub-views at element
 offsets 1, 3 and 2, so every 128-bit access is only 4-byte aligned.
+
+16-bit follow-up (`/tmp/r38_work/r40/vec/diff_reblock_16bit.loom`, same
+harness and flags): a grid-stride f16 copy and an i16 `x * 7 + y` loop, both
+regrouped into 8-lane 16-byte groups (`global_load_dwordx4` /
+`global_store_dwordx4`, confirmed with `loom-check emit source-low
+target=amdgpu:gfx908`), over input and output sub-views at element offsets
+0, 1, 2, 3, 4 and 8 of their storage (16-, 2-, 4-, 2-, 8- and 16-byte aligned
+packs) with `n` = 16383, plus offsets 1 and 2 with `n` = 3073 and 1021, all
+non-multiples of 8 so the last group of each thread is partial. 20 of 20
+trials bitwise equal to the serial host references with no device fault:
+gfx908 was observed to serve 2-byte-aligned `dwordx4` loads and stores
+correctly, so the pass is not gated on sub-32-bit alignment. This is a
+hardware observation, not an ISA guarantee; a target that traps on
+misaligned vector accesses needs its own legalization check.
 
 ### Isolated fixture A/B
 
