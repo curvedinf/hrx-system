@@ -3510,3 +3510,228 @@ Caveats: all timings are from one power-capped card shared with a concurrent
 serving job (one A/B was discarded for 30-60% in-run spread and rerun); the
 `loom-benchmark` device selector picked the same physical card for every
 `--device` value on this host.
+## Round 39 — Split-K and f16 activation staging for grid-limited macro projections
+
+Date: 2026-12-27
+
+Status: implemented in the loom-port fork (`hrx-system/.tmp/loom`, branch
+`gfx908`, commits `c7288ec` and `6ca4f4a`); witnesses, fixture A/B and served
+diagnostics below. No compiler change: this is the portable-IR half of plan
+items 1 and 2 (the `launch-ksplit` pass remains the generic follow-up; its
+executable specification is now the `macro.dispatch` template), and it lands
+the LHS tile conflict Round 38 measured.
+
+### What the profile said
+
+- In the Round 35 short-prompt capture every macro launch takes ~200 us
+  whatever its grid: `macro64` 224 us mean over 24-192 groups (1072
+  dispatches), `macro32` 213 us mean over 2-24 groups (368 dispatches), while
+  decode steps do not use the macro kernels at all (gemv_q8_0 8.5 ms,
+  allreduce 5.2 ms, grouped 4.9 ms, head_logits 4.6 ms of a 32.5 ms step).
+- Isolation probe (`macro64_split` launched directly, 64x3072x3072 q8_0, grid
+  48, device time): the launch time does not depend on grid.z - S=1 222.5 us
+  (the direct kernel: 245.7 us), S=2 236.6, S=4 203.1, S=10 185.7-228.0,
+  S=24 238.1 - so a 48-group macro64 launch is not workgroup-starved. A first
+  split budget of 480/960 groups (the plan's `ceil(target/grid)`) gave
+  -41%/-62%/-70% on the 24-group macro64 and 4/24-group macro32 shapes but
+  +9% on 48- and 96-group macro64 shapes.
+- The launches are bound by activation re-reads: every workgroup stages its
+  A panels from the f32 input (8 KB per 64-row panel). Feeding the unchanged
+  kernel f16 activations (the kernel already narrows each f32 panel to f16,
+  so the arithmetic is bit-identical) on the same host:
+  m64 k3072 n3072 235.1 -> 187.0 us (-20.5%), m64 k3072 n1536 210.2 -> 174.0
+  (-17.2%), m128 k3072 n3072 421.4 -> 208.4 (-50.5%), m512 k3072 n3072
+  535.1 -> 489.6 (-8.5%), m512 k4096 n1024 334.6 -> 279.3 (-16.5%). With half
+  the A traffic the small-grid launches become latency-bound again, so the
+  split and the staging compound.
+
+### Changes (loom-port `lib/platforms/portable/mma/macro_tile_wave64.loom`)
+
+- `@llm.portable.mma.macro.consume`: the software-pipelined K loop, lifted
+  out of `macro.body` unchanged and parameterized by the absolute panel range
+  `[%depth_begin, %depth_end)`. `macro.body` calls it with `[0, k)`, so the
+  direct kernels keep their code.
+- `@llm.portable.mma.macro.body_split`: workgroup z reduces the contiguous
+  range `[z * chunk, min((z + 1) * chunk, k))` with `chunk =
+  ceil(panels / splits)` 32-deep panels, then publishes its whole result tile
+  to a workspace laid out `[split][row tile][column tile][tm x 64]` f32.
+  Panel and column tails keep the existing masking; inactive rows publish
+  the zeros the staged A tile already holds.
+- `@llm.portable.mma.macro32_split` / `macro64_split`: the split bodies with
+  `grid.z = splits` as a class parameter; `macro32`/`macro64` are untouched.
+- `@llm.portable.mma.macro_reduce`: one workgroup per output tile adds the
+  partials in ascending split order and applies the direct epilogue's row and
+  column bounds, so the result is run-to-run deterministic. It skips an
+  invalid `%count` exactly like the macro bodies.
+- `@llm.portable.projection.stage_f32_f16`: rounds an `[m x k]` f32
+  activation to f16, one 16-element packet per thread (K is a multiple of 16
+  on this path).
+- A-tile pitch (`6ca4f4a`): the staged A tile keeps 72-byte rows (36 f16,
+  four idle) instead of 64-byte rows. An LHS fragment read is one 8-byte
+  load per lane on four consecutive rows per lane quad, so with 64-byte rows
+  rows 0, 2, 4 and 6 of a half-wave share bank pairs; Round 38 measured the
+  conflict and this lands it as a plain dense row width, with no layout
+  encoding. The extra 1 KB per macro64 workgroup leaves the
+  three-workgroups-per-CU tier intact and the values are unchanged.
+- Selection is shape-keyed, never name-keyed:
+  `@llm.portable.mma.macro_splits` returns `min(ceil(budget / groups), 32,
+  panels)` with budgets of 192 eight-wave groups (macro64) and 384
+  four-wave groups (macro32), measured below; `macro_stages_half` stages f16
+  when the launch re-reads at least 131072 tile-row-panels
+  (`row tiles x column tiles x K panels x tm`) and K is 16-aligned.
+  `@llm.portable.mma.macro.dispatch` holds the split/direct and wide/narrow
+  launch selection for one activation source; the priority(10) wave64
+  provider stages first when worthwhile and otherwise dispatches the raw
+  input. Both decisions fold to constants at call-site specialization.
+
+### Split budget sweep
+
+`macro*_split` plus `macro_reduce` launched directly, host-wall p50 per
+launch, two interleaved repetitions (dispatches 8 per batch):
+
+| shape (q8_0, k3072) | direct | S=2 | S=4 | S=8 | S=20/24 |
+| --- | --- | --- | --- | --- | --- |
+| macro64 m64 n3072 (48 groups) | 244.0-253.1 us | 230.5 | 226.7 | 219.6 | 228.8 |
+| macro64 m64 n1536 (24 groups) | 207-211 us | 122 | 125-137 | 103-104 | 101-102 |
+| macro32 m64 n768 (24 groups) | 172.0 | - | 58.2 | 42.7 | 43.8 |
+| macro32 m64 n72 (4 groups) | 161.6 | - | 53.5 | 35.9 | 29.1 |
+
+A 48-group macro64 launch gains at most 10% from splitting, a 24-group one
+needs S >= 8, and four-wave macro32 launches are best from S=8 on; the
+budgets above reproduce those points (48 groups -> S=4, 24 -> S=8, macro32 24
+groups -> S=16, 4 groups -> S=32).
+
+### Targeted verification
+
+- `//lib/platforms/amdgpu/gfx908/testing:projection_mma_bc_test` PASS with 27
+  scenarios (was 20), built against this fork with
+  `--override_module=hrx=/home/curved/hrx-system`; the same module under
+  `loom-test --sanitizer=access`: 27 trials, 0 failed, 0 planning issues.
+  Seven new witnesses, all against independent goldens: composition-path
+  `matrix_q8_0_64_256_1024` (macro64 split), `matrix_q4_k_63_256_1024`
+  (macro32 split, Q4_K), `matrix_q8_0_63_288_71` (inactive count leaves the
+  output untouched), packed `mma_q8_0_64_272_200` (panel tail inside the
+  last chunk, inactive rows) and `mma_q8_0_20_224_300`, and two staging
+  witnesses `staged_q8_0_512_512_1536` (staging only) and
+  `staged_q8_0_64_4096_1024` (staging + S=12) whose Q8_0 columns keep one
+  nonzero K block each, so a wrong K range or staged tile shows up as a
+  misplaced block while the golden stays one block per output.
+- Two shapes were rejected as witnesses, not as kernels: the composition path
+  only admits K values that are multiples of the codec block, and
+  `matrix_q8_0_64_272_130` / `matrix_q4_k_63_288_1024` leave the output
+  unwritten identically on the pre-change library.
+
+### Isolated fixture A/B
+
+Through `@llm.portable.mma.macro_launch` (so the linked library picks the
+path), HEAD `loom-benchmark`, `--measure=dispatch_complete --batch-size=8
+--warmup-iterations=2 --iterations=8`, base/new interleaved and the order
+reversed on alternate repetitions; median host-wall p50 per launch over three
+independent sessions (3, 3 and 2 repetitions):
+
+Final state against the pre-change library, one idle GPU, three
+repetitions:
+
+| shape (q8_0) | base | new | delta |
+| --- | --- | --- | --- |
+| m64 k3072 n3072 | 238.3 us | 90.0 us | -62.2% |
+| m64 k3072 n1536 | 210.4 us | 60.4 us | -71.3% |
+| m64 k3072 n9216 | 634.6 us | 200.0 us | -68.5% |
+| m64 k3072 n768 (macro32) | 174.5 us | 46.0 us | -73.7% |
+| m64 k3072 n72 (macro32) | 162.6 us | 32.8 us | -79.8% |
+| m128 k3072 n3072 | 427.6 us | 145.4 us | -66.0% |
+| m512 k3072 n3072 (staging + A pitch, no split) | 542.8 us | 477.4 us | -12.1% |
+| m512 k4096 n1024 | 338.8 us | 227.7 us | -32.8% |
+| m512 k768 n4096 | 174.6 us | 158.8 us | -9.1% |
+
+Three earlier sessions of split + staging alone (before the A pitch) gave
+the same small-grid numbers (within two points) and -6.1% to -7.3% on
+m512 k3072 n3072. The A pitch in isolation (`c7288ec` -> `6ca4f4a`): m512
+k3072 n3072 508.5 -> 476.9 us (-6.2%), m512 k4096 n1024 248.7 -> 227.8 us
+(-8.4%), m512 k768 n4096 161.9 -> 159.2 us (-1.6%), and a further 1-6% on
+the split shapes.
+
+Compile reports: `macro64_split` 31 VGPR (32 rounded), 34 SGPR, 16896 B LDS,
+484 instructions; `macro_reduce` 28 VGPR, 224 instructions; no spills.
+
+### Served diagnostics
+
+Package rebuilt from the fork with `loom-port --platform=amdgpu:gfx908
+--context-capacity=400000 --prefill-capacity=512 --serving-world-size=4`; the
+control package was rebuilt the same way from the pre-change library. Both
+boot on the Round 35 `loom-serve` with `models=4` and
+`compile_errors=0 compile_warnings=0` (control 1416 kernels, candidate
+1486), and the known-answer request is identical on all four ranks and
+correct on both (`d085963076de7bb2`).
+
+Greedy C1 probe on the final state, sequential single-arm boots in
+candidate, control, candidate order on an idle machine:
+
+| | control | candidate (2 passes) | delta |
+| --- | --- | --- | --- |
+| short warm-up prompt (22 tokens) | 146.4 ms | 102.6 / 106.7 ms | -28.4% |
+| W5 cold prompt (~3.2k tokens) | 5360.2 ms | 4877.7 / 5254.9 ms | -5.5% |
+| 17.5k warm-prefix fill | 33753.5 ms | 30919.2 / 33322.9 ms | -4.8% |
+| warmed prompt (122 tokens) | 362.9 ms | 325.5 / 346.4 ms | -7.4% |
+| decode, cold / prefix / warmed | 33.3 / 36.4 / 36.1 ms/step | 32.4-33.9 / 35.8-37.2 / 35.2-36.6 ms/step | within 2% |
+
+Two earlier passes of the split + staging state without the A pitch
+(control, control, candidate, candidate, both orders) gave -25.1% on the
+short warm-up prompt (151.1 -> 113.1 ms), -2.7% on the W5 cold prompt
+(5854 -> 5693 ms), -2.3% on the prefix fill (36657 -> 35801 ms) and -4.6%
+on the warmed prompt (386.0 -> 368.3 ms), with unchanged decode. A first
+candidate pass was discarded: a concurrent single-GPU job on the card rank 0
+shares stretched its decode to 99.5 ms/step, which this change cannot cause
+because decode steps do not run the macro kernels. The control reproduces the
+Round 35 content hashes on every probe row. The candidate is run-to-run
+deterministic (five passes over separate boots, identical hashes, and the A
+pitch does not change them) and keeps the Round 35 hash for the 17.5k prefix
+content and the short warm-up; the W5 and warmed-prompt hashes change because
+those prefills take the split path.
+
+Per-launch device time from dispatch-profiled captures (one 8-token request
+sent to all ranks, rank 0, mean per compiled variant; the profiler drops
+about half of the dispatch records, so variants are matched by rank order):
+
+| prompt | kernel | control | final state |
+| --- | --- | --- | --- |
+| 29 tokens | macro32 | 210.0 us | macro32_split 50.3 + macro_reduce 10.4 + stage_f32_f16 5.3 us (split + staging state) |
+| 62 tokens | macro64 | 232.0 us | macro64_split 84.6 us (+12.6 combine, +5.7 staging) |
+| 62 tokens | macro32 | 220.8 us | macro32_split 19.9 us (+12.6 combine) |
+| 4437 tokens | macro64, four largest M=512 variants (no split) | 3076.7 / 3072.6 / 3052.8 / 3049.4 us | 2539.5 / 2523.2 / 2520.7 / 2499.6 us (-17.4% to -18.0%) |
+| 4437 tokens | macro64, next four | 1712.4 / 1710.2 / 1664.2 / 1634.1 us | 1453.6 / 1447.0 / 1366.2 / 1284.6 us (-15.1% to -21.4%) |
+| 4437 tokens | macro64, smaller variants | 1035.5 / 304.1 / 159.4 us | 863.3 / 280.7 / 138.8 us (-16.6% / -7.7% / -12.9%) |
+
+All 20 macro64 variants of the long prompt are 6% to 21% faster (split +
+staging alone: 6% to 14%); the untouched grouped-MXFP4 variants of the same
+captures stay within -2.5% to +2.5% per variant. The single cold request
+walls of the split + staging captures (profiling on, clocks starting at 300
+MHz) went 25.2 -> 25.2 s (29 tokens), 28.1 -> 22.1 s (62 tokens) and
+32.0 -> 27.6 s (4437 tokens).
+
+### Follow-ups this rounds defines
+
+- A generic `launch-ksplit` pass can take `macro.dispatch` as its executable
+  specification: budget the split on launch waves rather than groups, keep the
+  combine fixed-order, and gate on the launch being latency-bound (below about
+  384 waves here), since a traffic-bound launch gains nothing from splitting.
+- `workgroup-rhs-layout` could select the A-tile pitch for half-bank-period
+  LHS tiles the same way it pads bank-period RHS tiles; the library now
+  authors it directly.
+- The macro launches are bound by A-tile re-reads once they are wide enough
+  that splitting no longer applies; wider column tiles per workgroup are the
+  next traffic lever and were not attempted.
+
+### Caveats
+
+- The split changes f32 association for the launches it covers: greedy content
+  hashes differ from earlier rounds for prompts whose prefill takes the split
+  path, while the 17.5k warm-prefix content and the short warm-up (unsplit or
+  identical greedy path) are unchanged. Numerical acceptance rests on the
+  27 golden witnesses (atol 2e-5 / rtol 2e-6 against exact sums) and the
+  known-answer request, not on bitwise hashes.
+- `loom-benchmark --device=amdgpu://N` does not pin a physical card on this
+  host: every single-device run (including explicit device URIs) landed on
+  the same GPU, so interleaving is what makes the fixture A/Bs comparable.
+- Served figures are single-arm greedy C1 diagnostics on the 105 W-capped
+  host, not recipe W1-W5 throughput.
