@@ -6,7 +6,9 @@
 
 load("//build_tools/bazel:python.bzl", "iree_py_test")
 load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
+load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test", "loom_check_test_suite")
+load("//loom/target:execution_profiles.bzl", "GPU_HARDWARE_PROFILES")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -160,4 +162,12 @@ iree_py_test(
         "stress",
     ],
     target_compatible_with = _SPIRV_ARCH_COMPATIBLE_WITH,
+)
+
+
+loom_test(
+    name = "packed_dot_test",
+    srcs = ["packed_dot.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
 )

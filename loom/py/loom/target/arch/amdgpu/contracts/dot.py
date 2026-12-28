@@ -738,6 +738,34 @@ def _integer_dot_rules(bits: int) -> tuple[DescriptorRule, ...]:
             native_key = signed_key
         else:
             native_key = f"{prefix}_u32_u{bits}"
+        # A zero seed fits the inline accumulator field. For mixed Q4/Q8
+        # products whose unsigned bytes fit in seven bits, the native signed
+        # instruction has identical products and needs no bias correction.
+        # Packed nibbles are held in i32, so a word range cannot prove this
+        # property for every nibble.
+        if lhs == rhs == "s" or (bits == 8 and lhs != rhs):
+            signed_guards = guards
+            if lhs != rhs:
+                unsigned = "lhs" if lhs == "u" else "rhs"
+                signed_guards = (*guards, Guard.value_i64_range(unsigned, 0, 127))
+            rules.append(
+                _packed_dot_rule(
+                    source_op=source_op,
+                    descriptor_key=f"{signed_key}.src2_inline",
+                    guards=(*signed_guards, Guard.value_i64_range("acc", 0, 0)),
+                    descriptor_diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC,
+                    zero_accumulator=True,
+                )
+            )
+            if lhs != rhs:
+                rules.append(
+                    _packed_dot_rule(
+                        source_op=source_op,
+                        descriptor_key=signed_key,
+                        guards=signed_guards,
+                        descriptor_diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC,
+                    )
+                )
         rules.append(
             _packed_dot_rule(
                 source_op=source_op,
@@ -787,8 +815,10 @@ def _packed_dot_rule(
     descriptor_key: str,
     guards: tuple[Guard, ...],
     descriptor_diagnostic: GuardDiagnostic,
+    zero_accumulator: bool = False,
 ) -> DescriptorRule:
     descriptor = _descriptor(descriptor_key)
+    inputs = ("lhs", "rhs") if zero_accumulator else ("lhs", "rhs", "acc")
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
@@ -803,16 +833,12 @@ def _packed_dot_rule(
             EmitDescriptorOp(
                 descriptor=descriptor,
                 operands={
-                    "lhs": ValueRef.operand(
-                        "lhs", materializer=REGISTERS_VGPR_MATERIALIZER.name
-                    ),
-                    "rhs": ValueRef.operand(
-                        "rhs", materializer=REGISTERS_VGPR_MATERIALIZER.name
-                    ),
-                    "acc": ValueRef.operand(
-                        "acc", materializer=REGISTERS_VGPR_MATERIALIZER.name
-                    ),
+                    name: ValueRef.operand(
+                        name, materializer=REGISTERS_VGPR_MATERIALIZER.name
+                    )
+                    for name in inputs
                 },
+                immediates={"imm32": 0} if zero_accumulator else {},
                 results={"dst": ValueRef.result("result")},
                 form=DescriptorEmitForm.PER_LANE,
             ),

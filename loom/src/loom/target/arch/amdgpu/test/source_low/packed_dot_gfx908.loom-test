@@ -101,3 +101,77 @@ low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @cdna1_dot2f_modes(%f16_l
   %bf16_fallback = v_fma_f32 %27, %28, %29
   return %f16_zero, %f16_acc_dot, %bf16_fallback
 }
+
+// ====
+
+func.def @weight_blocks(%weights: vector<8xi8>, %activation: vector<8xi8>, %acc: vector<2xi32>) -> (vector<2xi32>, vector<2xi32>, vector<2xi32>) {
+  %mask = vector.splati 15 : vector<8xi8>
+  %low = vector.andi %weights, %mask : vector<8xi8>
+  %zero = vector.splati 0 : vector<2xi32>
+  %first = vector.dot4i<u8s8> %low, %activation, %zero : vector<8xi8>, vector<8xi8>, vector<2xi32>
+  %second = vector.dot4i<s8u8> %activation, %low, %acc : vector<8xi8>, vector<8xi8>, vector<2xi32>
+  %signed = vector.dot4i<s8s8> %weights, %activation, %zero : vector<8xi8>, vector<8xi8>, vector<2xi32>
+  func.return %first, %second, %signed : vector<2xi32>, vector<2xi32>, vector<2xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @weight_blocks(%weights: reg<amdgpu.vgpr x2>, %activation: reg<amdgpu.vgpr x2>, %acc: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %18 = v_mov_b32 252645135
+  %21 = slice %weights[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %23 = v_and_b32 %21, %18
+  %24 = slice %weights[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %26 = v_and_b32 %24, %18
+  %29 = slice %activation[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %30 = v_dot4_i32_i8_src2_inline %23, %29, 0
+  %32 = slice %activation[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %33 = v_dot4_i32_i8_src2_inline %26, %32, 0
+  %first = concat(%30, %33) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %37 = slice %acc[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %38 = v_dot4_i32_i8 %29, %23, %37
+  %41 = slice %acc[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %42 = v_dot4_i32_i8 %32, %26, %41
+  %second = concat(%38, %42) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %46 = v_dot4_i32_i8_src2_inline %21, %29, 0
+  %49 = v_dot4_i32_i8_src2_inline %24, %32, 0
+  %signed = concat(%46, %49) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %first, %second, %signed
+}
+
+// ====
+
+func.def @nibble_seed(%a: vector<1xi32>, %b: vector<1xi32>) -> (vector<1xi32>) {
+  %zero = vector.splati 0 : vector<1xi32>
+  %out = vector.dot8i4<s4s4> %a, %b, %zero : vector<1xi32>
+  func.return %out : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @nibble_seed(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %out = v_dot8_i32_i4_src2_inline %a, %b, 0
+  return %out
+}
+
+// ====
+
+func.def @mixed_boundary(%x: vector<4xi8>, %acc: vector<1xi32>) -> (vector<1xi32>, vector<1xi32>) {
+  %low = vector.splati 127 : vector<4xi8>
+  %high = vector.splati -128 : vector<4xi8>
+  %a = vector.dot4i<s8u8> %x, %low, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %b = vector.dot4i<s8u8> %x, %high, %acc : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  func.return %a, %b : vector<1xi32>, vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @mixed_boundary(%x: reg<amdgpu.vgpr>, %acc: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %low = v_mov_b32 2139062143
+  %high = v_mov_b32 2155905152
+  %a = v_dot4_i32_i8 %x, %low, %acc
+  %15 = copy %x : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %16 = copy %high : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %17 = copy %acc : reg<amdgpu.vgpr> -> reg<amdgpu.vgpr>
+  %19 = v_xor_b32 %16, %high
+  %20 = v_dot4_i32_i8_src2_inline %15, %high, 0
+  %21 = v_dot4_i32_i8 %15, %19, %17
+  %b = v_sub_u32 %21, %20
+  return %a, %b
+}

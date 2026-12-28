@@ -1,0 +1,56 @@
+// The unsigned low and high nibbles fit in signed bytes. The unmasked value
+// has its sign bit set and must keep the mixed signedness correction.
+target.decl @execution
+
+kernel.def target(@execution) @block() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%weights: buffer, %activations: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %i = index.constant 0 : index
+  %j = index.constant 1 : index
+  %w = buffer.view %weights[%base] : buffer -> view<4xi8>
+  %a = buffer.view %activations[%base] : buffer -> view<4xi8>
+  %out = buffer.view %output[%base] : buffer -> view<2xi32>
+  %bytes = vector.load %w[%i] : view<4xi8> -> vector<4xi8>
+  %x = vector.load %a[%i] : view<4xi8> -> vector<4xi8>
+  %mask = vector.splati 15 : vector<4xi8>
+  %shift = vector.splati 4 : vector<4xi8>
+  %lo = vector.andi %bytes, %mask : vector<4xi8>
+  %hi = vector.shrui %bytes, %shift : vector<4xi8>
+  %zero = vector.splati 0 : vector<1xi32>
+  %first = vector.dot4i<u8s8> %lo, %x, %zero : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %packed = vector.dot4i<s8u8> %x, %hi, %first : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  %full = vector.dot4i<u8s8> %bytes, %x, %zero : vector<4xi8>, vector<4xi8>, vector<1xi32>
+  vector.store %packed, %out[%i] : vector<1xi32>, view<2xi32>
+  vector.store %full, %out[%j] : vector<1xi32>, view<2xi32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%weights: buffer, %activations: buffer, %output: buffer) {
+  kernel.launch @block(%weights, %activations, %output) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected(%weights: buffer, %activations: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %out = buffer.view %output[%base] : buffer -> view<2xi32>
+  // 0x8f times -3 across four bytes.
+  %nibbles = scalar.constant -276 : i32
+  %bytes = scalar.constant -1716 : i32
+  view.store %nibbles, %out[0] : i32, view<2xi32>
+  view.store %bytes, %out[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @mixed {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %w = check.generate.fill value(-113) : tensor<4xi8>
+    %x = check.generate.fill value(-3) : tensor<4xi8>
+    %out = check.generate.fill value(0) : tensor<2xi32>
+    check.compare<@run, @expected>(%w, %x, %out) : (tensor<4xi8>, tensor<4xi8>, tensor<2xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<2xi32>
+    }
+  }
+  check.return
+}
