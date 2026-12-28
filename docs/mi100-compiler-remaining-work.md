@@ -86,7 +86,11 @@ Also landed but not sufficient to check an item: vector division and
 remainder by a uniform divisor reduce to a shift, a mask or an identity under
 the scalar rules' guards (`//loom/src/loom/ops/vector/test:integer_division`;
 signed divisors of unknown sign and non-power-of-two divisors still belong to
-the target lowering rules); affine iota-base gather canonicalization and
+the target lowering rules); scalar and static 32-bit vector shifted-mask patterns
+reduce to `bitfield.extractu` (`//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
+`//loom/src/loom/ops/vector/test:bitfield_canonicalize`), while wider carriers
+keep shift and mask because target contracts reject the bitfield form; affine
+iota-base gather canonicalization and
 fact-proven uniform gather sharing (`ops/vector/test:canonicalize`,
 `transforms/vector/test:gather_share`); and `tools/mi100/counter_gate.py`. None
 of these rewrites has a hardware measurement.
