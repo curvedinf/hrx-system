@@ -38,9 +38,13 @@ loom_cc_library(
     srcs = ["combine_patterns.c"],
     hdrs = ["combine_patterns.h"],
     deps = [
+        "//loom/src/loom/ir",
         "//loom/src/loom/ops:elementwise_fold",
-        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/view:op_defs",
         "//loom/src/loom/rewrite:pattern_registry",
+        "//loom/src/loom/rewrite:rewriter",
         "//runtime/src/iree/base",
     ],
 )
@@ -103,7 +107,6 @@ loom_cc_library(
         "//runtime/src/iree/base",
     ],
 )
-
 
 loom_cc_library(
     name = "scf_if_sink",
@@ -230,9 +233,9 @@ loom_cc_library(
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ir:headers",
         "//loom/src/loom/ir:types",
+        "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
-        "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/ops/view",
@@ -272,6 +275,7 @@ loom_cc_library(
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/view:op_defs",
         "//loom/src/loom/pass:options",
         "//loom/src/loom/pass:pipeline",
         "//loom/src/loom/pass:report",
@@ -280,6 +284,7 @@ loom_cc_library(
         "//loom/src/loom/rewrite:materialize",
         "//loom/src/loom/rewrite:remap",
         "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:facts",
         "//loom/src/loom/target:function_version",
         "//loom/src/loom/util:fact_table",
         "//loom/src/loom/util:walk",

@@ -26,6 +26,7 @@ loom_check_test_suite(
         "hoist_region_loads.loom-test",
         "lookup.loom-test",
         "loop_widening.loom-test",
+        "masked_recurrence.loom-test",
         "scf_for_termination.loom-test",
         "scf_forwarding_types.loom-test",
         "scf_if_sink.loom-test",
@@ -74,8 +75,22 @@ loom_test(
 )
 
 loom_test(
+    name = "masked_rows_test",
+    srcs = ["masked_rows.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
+)
+
+loom_test(
     name = "shared_projection_test",
     srcs = ["shared_projection.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
+)
+
+loom_test(
+    name = "masked_prefix_test",
+    srcs = ["masked_prefix.loom"],
     benchmark_smoke = False,
     execution_profiles = GPU_HARDWARE_PROFILES,
 )

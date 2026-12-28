@@ -568,8 +568,17 @@ loom_target_pipeline_build_view_root_selection_decomposition(
 static iree_status_t loom_target_pipeline_build_source_loop_unrolling(
     loom_builder_t* builder, void* user_data) {
   (void)user_data;
-  IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run_with_uint32_option(
-      builder, IREE_SV("unroll-scf-for"), IREE_SV("auto-factor"), 4));
+  loom_named_attr_t options[2] = {0};
+  IREE_RETURN_IF_ERROR(loom_module_intern_string(
+      builder->module, IREE_SV("auto-factor"), &options[0].name_id));
+  options[0].value = loom_attr_i64(4);
+  IREE_RETURN_IF_ERROR(loom_module_intern_string(
+      builder->module, IREE_SV("auto-narrow-factor"), &options[1].name_id));
+  options[1].value = loom_attr_i64(16);
+  loom_op_t* run = NULL;
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_run(
+      builder, LOOM_PASS_RUN_BUILD_FLAG_HAS_OPTIONS, IREE_SV("unroll-scf-for"),
+      loom_make_named_attr_slice(options, IREE_ARRAYSIZE(options)), &run));
   // Expansion exposes source combines across iterations, including complete
   // vector constructions that native lowering must see as one operation.
   loom_op_t* if_changed_op = NULL;

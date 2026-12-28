@@ -21,6 +21,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/pass/options.h"
 #include "loom/pass/pipeline.h"
 #include "loom/pass/report.h"
@@ -28,6 +29,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/target/facts.h"
 #include "loom/target/function_version.h"
 #include "loom/transforms/scf/scf_unroll_bounds.h"
 #include "loom/transforms/scf/scf_unroll_tile.h"
@@ -66,6 +68,8 @@ typedef struct loom_scf_unroll_pass_state_t {
   // Implicit recurrence unroll factor for policy-free read-only loops; zero
   // disables automatic selection.
   uint32_t auto_factor;
+  // Optional alternative for long scalar recurrences inside a branch.
+  uint32_t auto_narrow_factor;
 } loom_scf_unroll_pass_state_t;
 
 static iree_status_t loom_scf_unroll_parse_option(void* user_data,
@@ -73,19 +77,23 @@ static iree_status_t loom_scf_unroll_parse_option(void* user_data,
                                                   iree_string_view_t value) {
   loom_scf_unroll_pass_state_t* state =
       (loom_scf_unroll_pass_state_t*)user_data;
-  if (iree_string_view_equal(name, IREE_SV("auto-factor"))) {
-    if (state->auto_factor != 0) {
+  const bool narrow =
+      iree_string_view_equal(name, IREE_SV("auto-narrow-factor"));
+  if (narrow || iree_string_view_equal(name, IREE_SV("auto-factor"))) {
+    uint32_t* field = narrow ? &state->auto_narrow_factor : &state->auto_factor;
+    if (*field != 0) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "duplicate option 'auto-factor' for pass 'unroll-scf-for'");
+          "duplicate option '%.*s' for pass 'unroll-scf-for'", (int)name.size,
+          name.data);
     }
     IREE_RETURN_IF_ERROR(loom_pass_option_parse_uint32(
-        IREE_SV("unroll-scf-for"), name, value, &state->auto_factor));
-    if (state->auto_factor == 1 || state->auto_factor > 16) {
+        IREE_SV("unroll-scf-for"), name, value, field));
+    if (*field == 1 || *field > 16) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "pass 'unroll-scf-for' option 'auto-factor' must be zero or in "
-          "[2, 16]");
+          "pass 'unroll-scf-for' option '%.*s' must be zero or in [2, 16]",
+          (int)name.size, name.data);
     }
     return iree_ok_status();
   }
@@ -108,14 +116,20 @@ iree_status_t loom_scf_unroll_create(loom_pass_t* pass,
       if (!option->present) {
         continue;
       }
-      if (iree_string_view_equal(option->schema->name,
-                                 IREE_SV("auto-factor"))) {
-        state->auto_factor = option->uint32_value;
-        if (state->auto_factor == 1 || state->auto_factor > 16) {
+      const iree_string_view_t name = option->schema->name;
+      const bool narrow =
+          iree_string_view_equal(name, IREE_SV("auto-narrow-factor"));
+      if (narrow || iree_string_view_equal(name, IREE_SV("auto-factor"))) {
+        if (option->uint32_value == 1 || option->uint32_value > 16) {
           return iree_make_status(
               IREE_STATUS_INVALID_ARGUMENT,
-              "pass 'unroll-scf-for' option 'auto-factor' must be zero or in "
-              "[2, 16]");
+              "pass 'unroll-scf-for' option '%.*s' must be zero or in [2, 16]",
+              (int)name.size, name.data);
+        }
+        if (narrow) {
+          state->auto_narrow_factor = option->uint32_value;
+        } else {
+          state->auto_factor = option->uint32_value;
         }
         continue;
       }
@@ -1916,6 +1930,53 @@ static iree_status_t loom_scf_unroll_body_has_small_induction_assume(
   return iree_ok_status();
 }
 
+// A guarded wave can pay for a vector induction and mask update on every
+// trip, even when the active branch is dense. Consider a larger tile only for
+// long, read-only scalar recurrences with one memory operation. All standard
+// step, induction, pressure and legality checks still run with the new factor.
+static bool loom_scf_unroll_is_narrow_recurrence(
+    const loom_scf_unroll_context_t* context, loom_op_t* op) {
+  if (!op->parent_op || !loom_scf_if_isa(op->parent_op) || !op->result_count ||
+      op->result_count > 2 || loom_scf_unroll_policy_present(op) ||
+      loom_scf_for_pipeline_depth_is_present(op)) {
+    return false;
+  }
+  const loom_target_bundle_t* target =
+      loom_target_facts_bundle(loom_target_function_version_target_facts(
+          context->pass->function_version));
+  if (!target || !target->snapshot || target->snapshot->subgroup_size != 64) {
+    return false;
+  }
+  loom_op_t* yield = NULL;
+  loom_scf_unroll_trip_count_t domain = {0};
+  if (!loom_scf_unroll_shape_is_supported(op, &yield) ||
+      loom_scf_unroll_resolve_trip_count(context, op, &domain) !=
+          LOOM_SCF_UNROLL_TRIP_COUNT_EXACT ||
+      domain.count < 128 || domain.step != 1) {
+    return false;
+  }
+  uint32_t operations = 0;
+  uint32_t reads = 0;
+  for (loom_op_t* it = yield->parent_block->first_op; it != yield;
+       it = it->next_op) {
+    if (++operations > 6 || it->region_count || it->result_count != 1) {
+      return false;
+    }
+    const loom_type_t type =
+        loom_module_value_type(context->module, loom_op_results(it)[0]);
+    if (!loom_type_is_scalar(type)) {
+      return false;
+    }
+    if (loom_view_load_isa(it)) {
+      ++reads;
+    } else if (!iree_all_bits_set(loom_op_effective_traits(context->module, it),
+                                  LOOM_TRAIT_PURE)) {
+      return false;
+    }
+  }
+  return reads == 1;
+}
+
 // Policy-free innermost loops can be scheduled once with the requested auto
 // factor. Read-only loops with carried values use the recurrence tile to
 // amortize memory latency; write-containing loops use linear strip-mining,
@@ -2385,8 +2446,13 @@ static iree_status_t loom_scf_unroll_auto_phase(
       continue;
     }
     loom_scf_unroll_context_t selected = *context;
+    const loom_scf_unroll_pass_state_t* state = context->pass->state;
+    if (state && state->auto_narrow_factor >= 2 &&
+        loom_scf_unroll_is_narrow_recurrence(context, op)) {
+      selected.auto_factor = state->auto_narrow_factor;
+    }
     const loom_scf_for_unroll_schedule_t schedule =
-        loom_scf_unroll_auto_schedule(context, op, arena,
+        loom_scf_unroll_auto_schedule(&selected, op, arena,
                                       &selected.auto_factor);
     if (schedule == LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_) {
       continue;

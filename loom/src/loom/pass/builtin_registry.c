@@ -147,6 +147,12 @@ static const loom_pass_option_schema_t kScfUnrollOptionSchema[] = {
         .minimum_uint32 = 0,
         .maximum_uint32 = 16,
     },
+    {
+        .name = IREE_SVL("auto-narrow-factor"),
+        .kind = LOOM_PASS_OPTION_SCHEMA_UINT32,
+        .minimum_uint32 = 0,
+        .maximum_uint32 = 16,
+    },
 };
 
 static const loom_pass_option_enum_value_t

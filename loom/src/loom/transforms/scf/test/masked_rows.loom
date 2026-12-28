@@ -1,0 +1,95 @@
+// The live prefix is data-dependent. Every other row must retain its seed.
+target.decl @execution
+
+kernel.def target(@execution) @reduce_rows() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %count: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %x = buffer.view %input[%offset] : buffer -> view<512xi32>
+  %length = buffer.view %count[%offset] : buffer -> view<1xi32>
+  %out = buffer.view %output[%offset] : buffer -> view<16384xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 512 : index
+  %one = index.constant 1 : index
+  %row = kernel.workitem.dispatch.id<x> : index
+  %row_i32 = index.cast %row : index to i32
+  %n = view.load %length[0] : view<1xi32> -> i32
+  %active = scalar.cmpi slt, %row_i32, %n : i32
+  %result = scf.for %k = [%start to %end step %one](%sum = %row_i32 : i32) -> (i32) {
+    %value = view.load %x[%k] : view<512xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    %updated = scf.select %active, %next, %sum : i32
+    scf.yield %updated : i32
+  }
+  view.store %result, %out[%row] : i32, view<16384xi32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%input: buffer, %count: buffer, %output: buffer) {
+  kernel.launch @reduce_rows(%input, %count, %output) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected(%input: buffer, %count: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %length = buffer.view %count[%offset] : buffer -> view<1xi32>
+  %out = buffer.view %output[%offset] : buffer -> view<16384xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 16384 : index
+  %one = index.constant 1 : index
+  %delta = scalar.constant 1536 : i32
+  %n = view.load %length[0] : view<1xi32> -> i32
+  scf.for %i = [%start to %end step %one] {
+    %row = index.cast %i : index to i32
+    %active = scalar.cmpi slt, %row, %n : i32
+    %sum = scalar.addi %row, %delta : i32
+    %result = scf.select %active, %sum, %row : i32
+    view.store %result, %out[%i] : i32, view<16384xi32>
+  }
+  func.return
+}
+
+check.scenario @empty {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(3) : tensor<512xi32>
+    %n = check.generate.fill value(0) : tensor<1xi32>
+    %out = check.generate.fill value(-1) : tensor<16384xi32>
+    check.compare<@run, @expected>(%input, %n, %out) : (tensor<512xi32>, tensor<1xi32>, tensor<16384xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<16384xi32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@empty> @time_empty
+
+check.scenario @sparse {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(3) : tensor<512xi32>
+    %n = check.generate.fill value(511) : tensor<1xi32>
+    %out = check.generate.fill value(-1) : tensor<16384xi32>
+    check.compare<@run, @expected>(%input, %n, %out) : (tensor<512xi32>, tensor<1xi32>, tensor<16384xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<16384xi32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@sparse> @time_sparse
+
+check.scenario @dense {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(3) : tensor<512xi32>
+    %n = check.generate.fill value(16384) : tensor<1xi32>
+    %out = check.generate.fill value(-1) : tensor<16384xi32>
+    check.compare<@run, @expected>(%input, %n, %out) : (tensor<512xi32>, tensor<1xi32>, tensor<16384xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<16384xi32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@dense> @time_dense

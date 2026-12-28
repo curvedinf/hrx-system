@@ -1,0 +1,192 @@
+// RUN: pass combine
+
+// A sparse row updates both accumulators or neither.
+func.def public @masked(%live: i1, %start: index, %end: index, %input: view<[%end]xf32>, %init: f32) -> (f32, f32) {
+  %one = index.constant 1 : index
+  %r, %s = scf.for %i = [%start to %end step %one](%a = %init : f32, %b = %init : f32) -> (f32, f32) {
+    %x = view.load %input[%i] : view<[%end]xf32> -> f32
+    %sum = scalar.addf %a, %x : f32
+    %product = scalar.mulf %b, %x : f32
+    %a1 = scf.select %live, %sum, %a : f32
+    %b1 = scf.select %live, %product, %b : f32
+    scf.yield %a1, %b1 : f32, f32
+  }
+  func.return %r, %s : f32, f32
+}
+
+// ----
+func.def public @masked(%live: i1, %start: index, %end: index, %input: view<[%end]xf32>, %init: f32) -> (f32, f32) {
+  %one = index.constant 1 : index
+  %18, %19 = scf.if %live -> (f32, f32) {
+    %r, %s = scf.for %i = [%start to %end step %one](%a = %init : f32, %b = %init : f32) -> (f32, f32) {
+      %x = view.load %input[%i] : view<[%end]xf32> -> f32
+      %sum = scalar.addf %a, %x : f32
+      %product = scalar.mulf %b, %x : f32
+      scf.yield %sum, %product : f32, f32
+    }
+    scf.yield %r, %s : f32, f32
+  } else {
+    scf.yield %init, %init : f32, f32
+  }
+  func.return %18, %19 : f32, f32
+}
+
+// ====
+// RUN: pass combine
+
+func.def public @frozen(%skip: i1, %lo: index, %hi: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ----
+func.def public @frozen(%skip: i1, %lo: index, %hi: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %11 = scf.if %skip -> (i32) {
+    scf.yield %init : i32
+  } else {
+    %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+      %sum = scalar.addi %a, %init : i32
+      scf.yield %sum : i32
+    }
+    scf.yield %r : i32
+  }
+  func.return %11 : i32
+}
+
+// ====
+// RUN: pass combine
+
+// Unsigned ordering and suffix masks need separate proofs.
+func.def public @dynamic(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp ult, %i, %limit : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ----
+func.def public @dynamic(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp ult, %i, %limit : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ====
+// RUN: pass combine
+
+// A masked recurrence does not guard a separate observable effect.
+func.def public @publish(%skip: i1, %lo: index, %hi: index, %init: i32, %out: view<[%hi]xi32>) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %sum = scalar.addi %a, %init : i32
+    view.store %sum, %out[%i] : i32, view<[%hi]xi32>
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ----
+func.def public @publish(%skip: i1, %lo: index, %hi: index, %init: i32, %out: view<[%hi]xi32>) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %sum = scalar.addi %a, %init : i32
+    view.store %sum, %out[%i] : i32, view<[%hi]xi32>
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ====
+// RUN: pass combine
+
+func.def public @prefix(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp slt, %i, %limit : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %sum, %a : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ----
+func.def public @prefix(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %12 = index.min %hi, %limit : index
+  %r = scf.for %i = [%lo to %12 step %one](%a = %init : i32) -> (i32) {
+    %sum = scalar.addi %a, %init : i32
+    scf.yield %sum : i32
+  }
+  func.return %r : i32
+}
+
+// ====
+// RUN: pass combine
+
+func.def public @inverse(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp sle, %limit, %i : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ----
+func.def public @inverse(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %12 = index.min %hi, %limit : index
+  %r = scf.for %i = [%lo to %12 step %one](%a = %init : i32) -> (i32) {
+    %sum = scalar.addi %a, %init : i32
+    scf.yield %sum : i32
+  }
+  func.return %r : i32
+}
+
+// ====
+// RUN: pass combine
+
+func.def public @suffix(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp slt, %i, %limit : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %a, %sum : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
+
+// ====
+// RUN: pass combine
+
+func.def public @unsigned(%lo: index, %hi: index, %limit: index, %init: i32) -> (i32) {
+  %one = index.constant 1 : index
+  %r = scf.for %i = [%lo to %hi step %one](%a = %init : i32) -> (i32) {
+    %skip = index.cmp ult, %i, %limit : index
+    %sum = scalar.addi %a, %init : i32
+    %a1 = scf.select %skip, %sum, %a : i32
+    scf.yield %a1 : i32
+  }
+  func.return %r : i32
+}
