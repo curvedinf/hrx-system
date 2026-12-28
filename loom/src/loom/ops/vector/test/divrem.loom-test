@@ -151,3 +151,55 @@ func.def @signed_multiple_remainders(%input: vector<4xi8>) -> (vector<4xi8>, vec
   %paired = vector.splati 0 : vector<4xi8>
   func.return %positive, %negative, %paired, %quotient : vector<4xi8>, vector<4xi8>, vector<4xi8>, vector<4xi8>
 }
+
+// ====
+
+// Signed power-of-two reductions cover static 8- and 16-bit lanes as well.
+func.def @signed_narrow_power_of_two_divisor(%bytes: vector<4xi8>, %halves: vector<2xi16>) -> (vector<4xi8>, vector<4xi8>, vector<2xi16>, vector<2xi16>) {
+  %byte_divisor = vector.splati -8 : vector<4xi8>
+  %half_divisor = vector.splati 4 : vector<2xi16>
+  %byte_quotient = vector.divsi %bytes, %byte_divisor : vector<4xi8>
+  %byte_remainder = vector.remsi %bytes, %byte_divisor : vector<4xi8>
+  %half_quotient = vector.divsi %halves, %half_divisor : vector<2xi16>
+  %half_remainder = vector.remsi %halves, %half_divisor : vector<2xi16>
+  func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : vector<4xi8>, vector<4xi8>, vector<2xi16>, vector<2xi16>
+}
+
+// ----
+func.def @signed_narrow_power_of_two_divisor(%bytes: vector<4xi8>, %halves: vector<2xi16>) -> (vector<4xi8>, vector<4xi8>, vector<2xi16>, vector<2xi16>) {
+  %37 = vector.splati 7 : vector<4xi8>
+  %38 = vector.shrsi %bytes, %37 : vector<4xi8>
+  %39 = vector.splati 7 : vector<4xi8>
+  %40 = vector.andi %38, %39 : vector<4xi8>
+  %41 = vector.addi %bytes, %40 : vector<4xi8>
+  %42 = vector.splati 3 : vector<4xi8>
+  %43 = vector.shrsi %41, %42 : vector<4xi8>
+  %44 = vector.splati 0 : vector<4xi8>
+  %byte_quotient = vector.subi %44, %43 : vector<4xi8>
+  %28 = vector.splati 7 : vector<4xi8>
+  %29 = vector.shrsi %bytes, %28 : vector<4xi8>
+  %30 = vector.splati 7 : vector<4xi8>
+  %31 = vector.andi %29, %30 : vector<4xi8>
+  %32 = vector.addi %bytes, %31 : vector<4xi8>
+  %33 = vector.splati 3 : vector<4xi8>
+  %34 = vector.shrsi %32, %33 : vector<4xi8>
+  %35 = vector.shli %34, %33 : vector<4xi8>
+  %byte_remainder = vector.subi %bytes, %35 : vector<4xi8>
+  %21 = vector.splati 15 : vector<2xi16>
+  %22 = vector.shrsi %halves, %21 : vector<2xi16>
+  %23 = vector.splati 3 : vector<2xi16>
+  %24 = vector.andi %22, %23 : vector<2xi16>
+  %25 = vector.addi %halves, %24 : vector<2xi16>
+  %26 = vector.splati 2 : vector<2xi16>
+  %half_quotient = vector.shrsi %25, %26 : vector<2xi16>
+  %12 = vector.splati 15 : vector<2xi16>
+  %13 = vector.shrsi %halves, %12 : vector<2xi16>
+  %14 = vector.splati 3 : vector<2xi16>
+  %15 = vector.andi %13, %14 : vector<2xi16>
+  %16 = vector.addi %halves, %15 : vector<2xi16>
+  %17 = vector.splati 2 : vector<2xi16>
+  %18 = vector.shrsi %16, %17 : vector<2xi16>
+  %19 = vector.shli %18, %17 : vector<2xi16>
+  %half_remainder = vector.subi %halves, %19 : vector<2xi16>
+  func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : vector<4xi8>, vector<4xi8>, vector<2xi16>, vector<2xi16>
+}

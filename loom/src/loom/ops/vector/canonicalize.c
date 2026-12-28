@@ -2021,6 +2021,31 @@ static iree_status_t loom_vector_replace_single_result_with_i64_splat(
       op, rewriter, result_type, attr);
 }
 
+// Builds the negation of an integer vector. Narrow lanes use an explicit
+// zero subtraction so the result stays on the supported binary path.
+static iree_status_t loom_vector_build_integer_negation(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_type_t result_type,
+    loom_value_id_t input, loom_value_id_t* out_result) {
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(result_type));
+  if (bit_count >= 32) {
+    loom_op_t* negate_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_negi_build(
+        &rewriter->builder, input, result_type, op->location, &negate_op));
+    *out_result = loom_vector_negi_result(negate_op);
+    return iree_ok_status();
+  }
+  loom_op_t* zero_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, 0, result_type, op->location, &zero_op));
+  loom_op_t* subtract_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_subi_build(
+      &rewriter->builder, /*instance_flags=*/0, loom_vector_splati_result(zero_op),
+      input, result_type, op->location, &subtract_op));
+  *out_result = loom_vector_subi_result(subtract_op);
+  return iree_ok_status();
+}
+
 // Forwards the result of |op| to |replacement|, which was built after
 // |checkpoint|, and moves the result names with it.
 static iree_status_t loom_vector_forward_division_result(
@@ -2038,7 +2063,8 @@ static bool loom_vector_query_signed_power_of_two_divisor(
     bool* out_negate) {
   const int32_t bit_count = loom_scalar_type_bitwidth(
       loom_type_element_type(result_type));
-  if (bit_count != 32 && bit_count != 64) {
+  if (bit_count != 8 && bit_count != 16 && bit_count != 32 &&
+      bit_count != 64) {
     return false;
   }
   int64_t divisor = 0;
@@ -2166,10 +2192,11 @@ static iree_status_t loom_vector_canonicalize_integer_division(
     }
     loom_builder_set_before(&rewriter->builder, op);
     checkpoint = loom_rewriter_value_checkpoint(rewriter);
-    IREE_RETURN_IF_ERROR(loom_vector_negi_build(
-        &rewriter->builder, lhs, result_type, op->location, &replacement_op));
+    loom_value_id_t negated = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_vector_build_integer_negation(
+        op, rewriter, result_type, lhs, &negated));
     IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
-        op, rewriter, loom_vector_negi_result(replacement_op), checkpoint));
+        op, rewriter, negated, checkpoint));
     *out_changed = true;
     return iree_ok_status();
   }
@@ -2232,11 +2259,8 @@ static iree_status_t loom_vector_canonicalize_integer_division(
             &remainder_op));
         replacement = loom_vector_subi_result(remainder_op);
       } else if (negate) {
-        loom_op_t* negate_op = NULL;
-        IREE_RETURN_IF_ERROR(loom_vector_negi_build(
-            &rewriter->builder, quotient, result_type, op->location,
-            &negate_op));
-        replacement = loom_vector_negi_result(negate_op);
+        IREE_RETURN_IF_ERROR(loom_vector_build_integer_negation(
+            op, rewriter, result_type, quotient, &replacement));
       }
       IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
           op, rewriter, replacement, checkpoint));

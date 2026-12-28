@@ -261,3 +261,56 @@ func.def @non_power_of_two_signed_divisor(%value: i32) -> (i32, i32) {
   %r = scalar.remsi %value, %ten : i32
   func.return %q, %r : i32, i32
 }
+
+// ====
+
+// Signed power-of-two reductions cover 8- and 16-bit carriers as well,
+// including their minimum negative divisors.
+func.def @signed_narrow_power_of_two_divisor(%byte: i8, %half: i16) -> (i8, i8, i16, i16) {
+  %byte_four = scalar.constant 4 : i8
+  %byte_negative = scalar.constant -8 : i8
+  %half_two = scalar.constant 2 : i16
+  %half_minimum = scalar.constant -32768 : i16
+  %byte_quotient = scalar.divsi %byte, %byte_four : i8
+  %byte_remainder = scalar.remsi %byte, %byte_negative : i8
+  %half_quotient = scalar.divsi %half, %half_two : i16
+  %half_remainder = scalar.remsi %half, %half_minimum : i16
+  func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : i8, i8, i16, i16
+}
+
+// ----
+func.def @signed_narrow_power_of_two_divisor(%byte: i8, %half: i16) -> (i8, i8, i16, i16) {
+  %39 = scalar.constant 7 : i8
+  %40 = scalar.shrsi %byte, %39 : i8
+  %41 = scalar.constant 3 : i8
+  %42 = scalar.andi %40, %41 : i8
+  %43 = scalar.addi %byte, %42 : i8
+  %44 = scalar.constant 2 : i8
+  %byte_quotient = scalar.shrsi %43, %44 : i8
+  %30 = scalar.constant 7 : i8
+  %31 = scalar.shrsi %byte, %30 : i8
+  %32 = scalar.constant 7 : i8
+  %33 = scalar.andi %31, %32 : i8
+  %34 = scalar.addi %byte, %33 : i8
+  %35 = scalar.constant 3 : i8
+  %36 = scalar.shrsi %34, %35 : i8
+  %37 = scalar.shli %36, %35 : i8
+  %byte_remainder = scalar.subi %byte, %37 : i8
+  %23 = scalar.constant 15 : i16
+  %24 = scalar.shrsi %half, %23 : i16
+  %25 = scalar.constant 1 : i16
+  %26 = scalar.andi %24, %25 : i16
+  %27 = scalar.addi %half, %26 : i16
+  %28 = scalar.constant 1 : i16
+  %half_quotient = scalar.shrsi %27, %28 : i16
+  %14 = scalar.constant 15 : i16
+  %15 = scalar.shrsi %half, %14 : i16
+  %16 = scalar.constant 32767 : i16
+  %17 = scalar.andi %15, %16 : i16
+  %18 = scalar.addi %half, %17 : i16
+  %19 = scalar.constant 15 : i16
+  %20 = scalar.shrsi %18, %19 : i16
+  %21 = scalar.shli %20, %19 : i16
+  %half_remainder = scalar.subi %half, %21 : i16
+  func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : i8, i8, i16, i16
+}

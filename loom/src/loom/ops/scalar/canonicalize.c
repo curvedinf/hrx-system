@@ -863,7 +863,8 @@ static bool loom_scalar_query_signed_power_of_two_divisor(
       loom_module_value_type(rewriter->module, divisor_value);
   const int32_t bit_count =
       loom_scalar_type_bitwidth(loom_type_element_type(type));
-  if (bit_count != 32 && bit_count != 64) {
+  if (bit_count != 8 && bit_count != 16 && bit_count != 32 &&
+      bit_count != 64) {
     return false;
   }
   int64_t divisor = 0;
