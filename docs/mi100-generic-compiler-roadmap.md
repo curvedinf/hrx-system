@@ -4158,3 +4158,242 @@ recurrent 9.9 ms (8%), relu2_rows 8.3 ms, rows_mixed 5.2 ms, head_logits
 Served weighting (Round 40 probes): a 256-token answer is 63% decode on a
 3.2k prompt and 96% decode on a warmed 17.5k prefix; the 17.5k prefix fill
 itself is 31 s once.
+
+## Round 43 — Grouped MXFP4, staged Q8 GEMV, decode tails, sparse attention (landed)
+
+Date: 2026-12-27
+
+Four loom-port commits integrated into main `gfx908` (all gfx908/sparse/aux
+test targets passing before the TP merge):
+
+- `4578c84` grouped MXFP4 GEMV wave64 and 64-row wave64 paths: decode
+  2.16-2.26x, prefill 1.42x on the served shapes; 4 new access-sanitized
+  witnesses. Decode keeps the `grouped_mxfp4_gemv_wave64` shape (56 launches,
+  1.375 ms/step after TP) and prefill uses `grouped_mxfp4_mma_wave64_rows4`
+  (56 launches, 83.9 ms per 512-row chunk before Round 45).
+- `8bce025` staged four-row Q8_0 decode GEMV: four adjacent output channels
+  share one 256-thread workgroup; each 34-byte Q8_0 row is loaded into its own
+  LDS slot and the three per-thread activation quarters are reused across the
+  four rows. Isolated N=3072 1.20x, N=4096 1.23x, N=9216 1.28x; 8 bitwise
+  witnesses (K tails, output tails, inactive rows, guard regions). Practical
+  ceiling ~1.6-1.85x from LDS/issue; rejected variants recorded in
+  `/tmp/r38_work/r43/gemv2/`.
+- `6d10495` decode/prefill tail kernels: `gdp.output` 4.4x decode / 7.7x
+  prefill, `wide_row` 1.5-1.9x plus `wide_row_pair` fusion (-28 launches),
+  `wide_singleton_logits` 1.6x, `select_wide_singleton_logits` 1.17x,
+  `head_logits_rows` rows4 2.05x / rows16 2.12x, `convolution_tiled` 2-4.9x
+  prefill, `index_layernorm` 2.5x. Decode launches 1277 -> 1249.
+- `6f41f2b` sparse attention/indexer: grouped pass 2.15x at 3.2k and 2.42x
+  at 17.5k context (`index_scores` 1.94/2.54x, `index_select` 3.03/6.16x,
+  `sparse_qk` 2.71/2.70x, `attend_selected` 1.49 -> 2.15x via split+reduce);
+  9 new witnesses.
+- Tail-kernel evidence and rejected variants: `/tmp/r38_work/r43/tail/`,
+  `/tmp/r38_work/r43/attn/`, `/tmp/r38_work/r43/experts/`.
+
+## Round 44 — Tensor-parallel dense attention and output head (landed)
+
+Date: 2026-12-28. Commit `1ff313f` on `gfx908`
+(`04e8a3c` on `r44-tp`).
+
+Changes:
+- Shards GDP attention q/k/v/gate/decay/beta/o column projections (and the
+  corresponding convolution/state head ranges), sparse attention to four
+  local query heads per rank (`sparse_qk4`, `normalize_sparse_qk4`,
+  `attend_selected4`, `attend_selected_split4`, `attend_selected_reduce4`
+  witness suite), and the 65536-vocab output head across ranks. Greedy uses
+  a local argmax plus `argmax_exchange`; the sampled fallback gathers logits.
+- Per-layer mixer and MoE routed-latent all-reduces use the shared
+  system-coherent collective arena (`allreduce_rows` for mixer rows and
+  `allreduce_large` for 512-row chunks, `allreduce` for decode).
+- Saves 2,374,046,208 bytes (~2.21 GiB, 13.6%) of replicated dense weights
+  per rank per step. Adds 40 mixer + 28 MoE all-reduces per step (68 launches,
+  1318 dispatches/step) and 348 `allreduce_large` launches per 512-row
+  prefill chunk.
+
+Validation and served result:
+- `//lib/platforms/amdgpu/gfx908/testing:all` 10/10,
+  `//lib/kernels/mistral5/gdp/testing:scalar_test`, and
+  `//lib/kernels/mistral5/testing:gfx908_sparse_witnesses_test` +
+  `gfx908_tp_witnesses_test` pass (12/12 without the GDN chunk test).
+- 4-rank boot (`model.loombc`, world 4, kernels=2155, compile_errors=0,
+  compile_warnings=0) passes the four-rank known-answer and the greedy probe.
+  Quiet A/B against Round 40 (`ep4r40`, `r40B1` vs `ep4r44tp`, `r44tp2`):
+
+  | metric | Round 40 | Round 44 TP | change |
+  |---|---:|---:|---:|
+  | decode W5 cold | 30.9 tok/s (32.4 ms/step) | 56.0 tok/s (17.9 ms/step) | 1.81x |
+  | decode 17.5k prefix | 28.0 tok/s | 52.3 tok/s | 1.87x |
+  | prefill W5 3.2k | 652 tok/s (4973 ms) | 936 tok/s (3461 ms) | 1.44x |
+  | 17.5k prefix fill | 551 tok/s (31.6 s) | 872 tok/s (20.0 s) | 1.58x |
+  | warmed prompt (122 tok) | 331 ms | 213 ms | 1.56x |
+  | short prompt | 104 ms | 90 ms | 1.15x |
+
+- Greedy content is deterministic across boots for identical requests and
+  identical on the short known-answer and 17.5k-prefix rows. Hashes change on
+  some 3.2k prompts because TP changes the f32 summation association of the
+  sharded projections (deterministic across r44tp/r44tp2/r44chk runs).
+- Fresh rank-0 profile of one 512-row prefill chunk: 350.3 ms non-collective
+  compute + 149.0 ms collective arena time (348 `allreduce_large` calls).
+  Components: grouped experts 83.9 ms (23.9%), GDN `recurrent_register`
+  81.5 ms (23.3%), macro64 family 92.4 ms (26.4%), router topk triple
+  27.0 ms (7.7%), `rows_mixed` 14.6 ms, `relu2_rows` 13.1 ms, sparse/indexer
+  group ~12.9 ms, rest ~23 ms. Decode step: 12.83 ms compute + 2.25 ms
+  collective (68 all-reduces) + ~2.7 ms launch/skew gap.
+
+### Rejected in Round 44: f16 MFMA chunked GDP recurrent kernel
+
+Commit `d4e2fd1` on `r44-gdn` (cherry-picked as `246ed96`, then dropped)
+implements a 64-step f16->f32 MFMA chunked GDN kernel with f32 MFMA diagonal
+inverses and block solve, gated by target gfx908 and shape guards. Isolated
+kernel: 512 tokens 4.13 ms serial -> 1.12 ms chunk (3.69x), access-sanitized
+chunk-vs-serial witnesses pass the agent's 5e-2 max / 5e-3 RMS relative gate
+(served_prefill max 3.94e-2, RMS 2.10e-3). Served 512-row chunk
+recurrent_register 81.5 -> 42.2 ms (recurrent_chunk active), but tests with
+the merged package show the chunk path breaks served numerics: any prompt
+whose packed root is >= 64 rows (47-token prompt padded to t64, 119-token,
+W5 3240) produces empty content (8 completion tokens, content "", finish
+length), while forcing serial yields the normal response; gating chunk to
+layer ordinal 0 still fails, so a single GDN layer breaks the model. Fixture
+extensions with high dynamic range show the cause: output error relative to
+serial is ~3-4% RMS for state +/-1e4 (`harsh_state`) and V +/-1500
+(`harsh_v`), while final state stays ~4e-4; f16 staging of the recurrent
+state into `st_phys` and Kn/qn f16 rounding are amplified by the intra-chunk
+triangular solve, and real activation magnitudes collapse the model. Rejected
+for served use; resumed `r44-gdn` to make the chunked path f32/compensated
+precision and re-qualify it. Superseded by the all-f32 chunk in Round 45.
+
+## Round 45 — GDN f32 chunk, narrow/gemv/macro providers, batched routing, expert rows16 (landed)
+
+Date: 2026-12-28. Main `gfx908` commits `cff7bb2` through `4e59454`.
+
+Changes:
+- `bb416d2` allreduce row-block autosizing in `lib/programs/mistral5/ffn.loom`:
+  row blocks are chosen from `collective_bytes` (16 MiB arena -> 128-row
+  blocks, 188 `allreduce_large` calls per 512-row chunk) with a statically
+  unrolled eight-slot loop (`scf.for` around kernel launches is rejected by
+  registration). W5 3328 ms and 17.5k fill 19.2 s vs base 3429 ms / 19.9 s;
+  outputs bitwise identical. Rejected: 64 MiB arena (single 512-row call)
+  3348 ms / 19.3 s (no better); 120-workgroup `allreduce_large` variant
+  3033 ms / 17.5 s vs 64 workgroups 2961 ms / 17.2 s.
+- `cff7bb2` small-batch projection provider (`small_batch.loom`, priority 55):
+  rows 2..16 reuse each weight load across live rows via `gemv_batch` with
+  generic `gemv` fallback. Deterministic; hashes identical to the TP baseline;
+  served probes did not exercise rows < 17 (neutral on the probes).
+- Macro Q8 cut `031c4a9` (re-applied after reverting the earlier unguarded cut
+  `2d87d3e` via `92bf255`), `7e34a4e` split partial-stride fix for partial N
+  tails, and `b303557` clamp for inactive wide A-staging offsets (threads
+  512..639). Isolated 512-row shapes 1.48-1.80x, M64 1.21-1.38x; codec gates
+  no regressions; isolated determinism 51 wide + 24 narrow tuples x 6 outputs
+  single hash; `projection_mma_bc_test` 29 scenarios pass.
+- GDP recurrent chunk landed as all-f32 MFMA (`08181a0`, `8e25780`) instead
+  of the rejected f16 variant (see Round 44 section): initial 26 scenarios
+  with tight gates and deterministic output. `025ecca` fixes zero/underflowed
+  decays: real `ssm_a` values reach -2549 so `exp(retention)` underflows to
+  exact 0 and `logf(0) = -inf` produced NaN in the chunk solve (45696/49152
+  non-finite before the fix, masked by `max(0,nan)`). Decays below 2^-30 use a
+  zero barrier with `zc` prefix count and f64 log prefix `gv`; LDS 64,640 B;
+  test harness now rejects non-finite values. 30 scenarios pass;
+  served_prefill output error vs serial max 3.82e-5, RMS 1.90e-6,
+  deterministic. 512 tokens serial 4.096 ms -> chunk 1.326 ms (3.09x), 1024
+  tokens 3.14x; served 512-row GDN recurrent 81.5 ms -> chunk.
+- `36664f6` router batch-six (`probability_topk_wide_batch6`,
+  `project_f32_token_batch6`, `sigmoid_select_wave`), shape-keyed tokens >= 5,
+  width <= 4096, width % 256 == 0, groups == 0. Isolated 512x512x3072 topk:
+  host 1179.8 -> 583.9 us (2.02x), device 1126 -> 521 us (2.16x); VGPR 76,
+  LDS 61,440 B, occupancy 20%; `routing_bc_test` 11 scenarios pass; ids exact,
+  weights within 2e-4 / 5e-4; determinism passed.
+- `83231b0` narrow-N prefill projection provider (`narrow_rows.loom`,
+  priority 45): tags 0/8, N 1..64, K <= 3072, rows 17..512; a
+  workgroup-per-row kernel spreads K16 packets over 192 threads and reduces
+  four columns per subgroup. Also adds the missing tag-0 case to
+  `decode_weights16`: the previous `rows_mixed` tag-0 path returned zeros for
+  F32 weights, so `indexer.proj` now computes its real F32 projection instead
+  of zero (semantic fix; greedy hashes change vs Round 44). Tag-8 n6
+  6.43x (183.9 -> 28.6 us), n18 4.01x (199.4 -> 49.7 us), tag-0 n4 2.88x
+  (was zero output); modeled 13.4 -> 2.9 ms/chunk; `narrow_bc_test` 56
+  scenarios pass.
+- `b613a8a` Q8_0 decode GEMV providers: retained the coalesced four-row staged
+  kernel for K=3072 at N>256 and K=2048 at N<2048; added a double-buffered
+  1024-element-tile four-row provider for remaining 256-aligned K in
+  [256, 4096] (including previously unstaged 768/1536/4096), and a one-row
+  provider for N<=256. Interleaved 3-rep A/B host/device: K1536 N3072
+  30.44/26.54 -> 21.58/18.06 us (1.41x/1.47x); K768 N3072 21.85/20.56 ->
+  16.69/14.60 us (1.31x/1.41x); K4096 N3072 48.08/46.24 -> 40.26/36.54 us
+  (1.19x/1.27x); K3072 N18 11.53/12.92 -> 10.16/9.12 us (1.13x/1.42x);
+  N6 11.37/12.84 -> 10.08/9.48 us (1.13x/1.35x). Large-N K3072 unchanged.
+  Q8 witnesses 8 -> 31 scenarios. Rejected: pairfix2, head_lin, head_pipe,
+  non-temporal/guarded stores, parity helper (numerically broken), dynamic
+  row-sized LDS slots (rounded to 13312 B, still 4 waves/SIMD), fixed
+  K3072-specialized tiled kernel (correct, 449 instr/36 VGPR/70% but slower
+  host 34.09 vs 32.71 us at N3072).
+- `4e59454` grouped MXFP4 linear MMA widened to 64-column cohorts
+  (`grouped_mxfp4_mma_wave64_rows16` in `mma_wave64.loom`/`mma_body.loom`):
+  four-wave workgroup, one 16x16 MFMA tile per wave, padded 16x128 activation
+  LDS tile, register prefetch of next weight/activation stage, serial scan of
+  the bucket's four 16-row slices so empty slices launch no workgroups; gate-up
+  kind=4 keeps rows4. VGPR 74, LDS 20,736 B, occupancy 30%, 8 MFMA. Realistic
+  fixture (10 rows/expert, occupied=8192), interleaved 5 reps reversed:
+  prefill up host 2046.1 -> 1108.1 us (1.85x), device 987.0 -> 485.2 us
+  (2.03x); prefill down host 1813.0 -> 1037.2 us (1.75x), device 868.1 ->
+  460.3 us (1.89x); decode unchanged (112.2/110.3 -> 112.6/110.2 us).
+  3 access-sanitized witnesses added (multi-slice buckets, sparse slice gaps,
+  tails, clipped dispatch, extreme-exponent replay); expert scenarios 16 -> 19;
+  19/19 repeated determinism trials pass. Risk: synthetic 40 rows/expert
+  legacy fixture activates three slices per bucket (prefill up 0.78x, down
+  1.04x); served routing ~10 rows/expert reads weights once per bucket.
+
+Validation:
+- `//lib/platforms/amdgpu/gfx908/testing:all`,
+  `//lib/kernels/mistral5/gdp/testing:{chunk_gfx908_test,scalar_test}`, and
+  `//lib/kernels/mistral5/testing:all`: 15/15 test targets pass, including
+  `projection_bc_test` 102, `routing_bc_test` 11, `expert_bc_test` 19,
+  `projection_mma_bc_test` 29, `gemv_q8_bc_test` 31, `narrow_bc_test` 56,
+  GDP chunk 30 scenarios.
+- Formatting/access sanitizer checks pass; BUILD files canonicalized
+  (`5964593`).
+
+Served result (round-robin A,B,B,A quiet probe; A = Round44 `ep4r44tp`,
+B = Round45 `ep4r45h`, 4-rank TP4, all four boots compile_errors=0
+compile_warnings=0 and known-answer correct; numbers are means of the two
+boots per arm):
+
+| metric | A Round44 TP | B Round45 | change |
+|---|---:|---:|---:|
+| decode W5 cold | 17.84 ms/step (56.0 tok/s) | 17.33 ms/step (57.7 tok/s) | 1.03x |
+| decode 17.5k prefix | 19.01 ms/step (52.6 tok/s) | 18.44 ms/step (54.2 tok/s) | 1.03x |
+| prefill W5 3.2k | 3390 ms (956 tok/s) | 2669 ms (1214 tok/s) | 1.27x |
+| 17.5k prefix fill | 19.60 s (888 tok/s) | 15.56 s (1119 tok/s) | 1.26x |
+| warmed prompt (122 tok) | 210.9 ms | 175.6 ms | 1.20x |
+| short prompt | 88.0 ms | 73.4 ms | 1.20x |
+
+Both arms produced identical greedy content hashes across their two boots
+(A1=A2, B1=B2 on every slot: warmup_short, three W5 cold prompts, 17.5k warm
+prefix and three warmed prompts); boot manifests had 2155 kernels (A) and
+2161 kernels (B). B hashes differ from A because Round45 changes numeric
+association/fixes: the narrow tag-0 F32 indexer projection fix (previously
+`rows_mixed` returned zero), tiled Q8 GEMV accumulation, macro64 wide tiles,
+GDN f32 chunking and batched routing weights. B content lengths (1148-1310)
+and coherent previews match A qualitatively.
+
+Profile (fresh rank-normalized dispatch capture of `ep4r45h`, same 521-token
+`chunk512` prompt, which splits 512 + 9 rows; the profiler retained its first
+4096 dispatches per rank, covering both prefill chunks plus only 23 decode
+dispatches, so decode is profiled separately. Non-collective compute 332.1 ms,
+collective-adjusted 146.2 ms; first-use JIT max outliers replaced as in
+Round 42): grouped MXFP4 rows16 68.5 ms (20.6%),
+GDN `recurrent_chunk` 57.0 ms (17.2%), small-batch `gemv_batch` (the 9-row
+tail chunk) 43.9 ms (13.2%), macro64 family 53.9 ms (16.2%:
+macro64 42.3 + split 6.7 + stage 3.9 + reduce 1.0), routing batch6 31.6 ms
+(9.5%), `relu2_rows` 20.7 ms (6.2%), generic MXFP4 MMA (tail chunk) 10.7 ms,
+`prepare_half_large` 3.7 ms, narrow Q8 2.4 ms, sparse/indexer kernels
+~15 ms combined. Collectives over the request: 228 `allreduce_large` + 34
+`allreduce` calls, ~146 ms adjusted (still ~PCIe/host-coherent bandwidth
+bound). The rows16 capture shows its up path (~50 ms) much slower than down
+(~21 ms), consistent with real-weight replay/occupied-slice overhead that
+the 10-row fixture does not show; the tail-chunk small-batch cost also stands
+out.
+
+Next bottlenecks: fused MXFP4 relu2 + half preparation (active), macro64
+family another pass (active), GDN `recurrent_chunk` optimization (active),
+collective arena traffic reduction/overlap, tail-chunk small-batch GEMM, and
+decode launch/gemv work (17.3 ms/step is still far from 400 tok/s).
