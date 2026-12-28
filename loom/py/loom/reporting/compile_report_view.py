@@ -90,6 +90,13 @@ from loom.reporting.compile_report_residency import (
     build_residency_show,
     residency_summary,
 )
+from loom.reporting.compile_report_resources import (
+    ResourceAccuracyInventory,
+    append_resource_accuracy_diff_text,
+    append_resource_accuracy_show_text,
+    build_resource_accuracy_diff,
+    build_resource_accuracy_show,
+)
 from loom.reporting.compile_report_scalarization import (
     append_scalarization_show_text,
     build_scalarization_show,
@@ -516,6 +523,7 @@ def build_compile_report_show(
 ) -> dict[str, object]:
     """Builds a deterministic target-neutral report view."""
     wait_reasons = document.wait_reason_inventory
+    resource_accuracy_inventory = document.resource_accuracy_inventory
     report_workload = build_workload_show(
         document.report.get("workload"),
         document.report.get("target_resources"),
@@ -543,6 +551,7 @@ def build_compile_report_show(
                 f"{document.source}.entries.rows[{entry['index']}]",
                 document.residency_constraints_by_function,
                 wait_reasons,
+                resource_accuracy_inventory,
             )
             for entry in document.entries
         ],
@@ -623,6 +632,8 @@ def build_compile_report_diff(
     )
     baseline_wait_reasons = baseline.wait_reason_inventory
     candidate_wait_reasons = candidate.wait_reason_inventory
+    baseline_resource_accuracy = baseline.resource_accuracy_inventory
+    candidate_resource_accuracy = candidate.resource_accuracy_inventory
     entries = []
     unchanged_entry_count = 0
     for pair in match.pairs:
@@ -698,6 +709,18 @@ def build_compile_report_diff(
                 ),
             ),
         )
+        resource_accuracy = build_resource_accuracy_diff(
+            build_resource_accuracy_show(
+                pair.baseline,
+                baseline_resource_accuracy,
+                baseline_entry_source,
+            ),
+            build_resource_accuracy_show(
+                pair.candidate,
+                candidate_resource_accuracy,
+                candidate_entry_source,
+            ),
+        )
         if (
             not _diff_group_has_changes(artifact_facts)
             and not _diff_group_has_changes(compiler_analysis)
@@ -706,6 +729,7 @@ def build_compile_report_diff(
             and not move_cause_diff_has_changes(move_causes)
             and not wait_reason_diff_has_changes(wait_reasons)
             and residency is None
+            and resource_accuracy is None
         ):
             unchanged_entry_count += 1
             continue
@@ -722,6 +746,8 @@ def build_compile_report_diff(
             entry_view["wait_reasons"] = wait_reasons
         if residency is not None:
             entry_view["residency"] = residency
+        if resource_accuracy is not None:
+            entry_view["resource_accuracy"] = resource_accuracy
         if force:
             entry_view["identities"] = {
                 "baseline": pair.baseline_identity.to_json_object(),
@@ -890,6 +916,9 @@ def format_compile_report_show_text(view: dict[str, object]) -> str:
         residency = entry.get("residency")
         if isinstance(residency, dict):
             append_residency_show_text(lines, residency)
+        resource_accuracy = entry.get("resource_accuracy")
+        if isinstance(resource_accuracy, dict):
+            append_resource_accuracy_show_text(lines, resource_accuracy)
     loop_pipelines = view.get("loop_pipelines")
     if isinstance(loop_pipelines, dict):
         append_loop_pipeline_show_text(lines, loop_pipelines)
@@ -1042,6 +1071,9 @@ def format_compile_report_diff_text(view: dict[str, object]) -> str:
         residency = entry.get("residency")
         if isinstance(residency, dict):
             append_residency_diff_text(lines, residency)
+        resource_accuracy = entry.get("resource_accuracy")
+        if isinstance(resource_accuracy, dict):
+            append_resource_accuracy_diff_text(lines, resource_accuracy)
     native_layout = view.get("native_layout")
     if isinstance(native_layout, dict):
         append_native_layout_diff_text(lines, native_layout)
@@ -1066,6 +1098,7 @@ def _show_entry_json(
     source: str,
     residency_constraints_by_function: dict[str, tuple[dict[str, object], ...]],
     wait_reasons: CompileReportWaitReasonInventory | None,
+    resource_accuracy_inventory: ResourceAccuracyInventory,
 ) -> dict[str, object]:
     entry_workload = build_workload_show(
         entry.get("workload", report_workload_value),
@@ -1093,6 +1126,11 @@ def _show_entry_json(
     )
     if residency is not None:
         view["residency"] = residency
+    resource_accuracy = build_resource_accuracy_show(
+        entry, resource_accuracy_inventory, source
+    )
+    if resource_accuracy is not None:
+        view["resource_accuracy"] = resource_accuracy
     return view
 
 

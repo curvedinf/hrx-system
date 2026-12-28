@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from loom.reporting.compile_report_math_relaxations import (
         CompileReportMathRelaxationInventory,
     )
+    from loom.reporting.compile_report_resources import (
+        ResourceAccuracyInventory,
+    )
     from loom.reporting.compile_report_scalarization import (
         CompileReportScalarizationInventory,
     )
@@ -165,6 +168,8 @@ class CompileReportDocument:
     math_relaxation_inventory: CompileReportMathRelaxationInventory
     # Validated wait reasons indexed once at the document input boundary.
     wait_reason_inventory: CompileReportWaitReasonInventory | None
+    # Validated spill rows indexed once by owning function.
+    resource_accuracy_inventory: ResourceAccuracyInventory
 
     @property
     def mode(self) -> str:
@@ -343,6 +348,9 @@ def parse_compile_report(
     from loom.reporting.compile_report_math_relaxations import (
         parse_compile_report_math_relaxations,
     )
+    from loom.reporting.compile_report_resources import (
+        parse_resource_accuracy_inventory,
+    )
     from loom.reporting.compile_report_scalarization import (
         parse_compile_report_scalarization,
     )
@@ -366,6 +374,7 @@ def parse_compile_report(
             report, mode, source
         ),
         wait_reason_inventory=wait_reason_inventory,
+        resource_accuracy_inventory=parse_resource_accuracy_inventory(report, source),
     )
 
 
