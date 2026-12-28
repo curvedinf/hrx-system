@@ -1,0 +1,177 @@
+// RUN: pass combine
+
+kernel.def @advance() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+// ----
+kernel.def @advance() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  %old = view.load %view[%row] : view<16384xi32> -> i32
+  %16 = scf.for %14 = [%start to %end step %step](%15 = %old : i32) -> (i32) {
+    %new = scalar.addi %15, %bias : i32
+    scf.yield %new : i32
+  }
+  view.store %16, %view[%row] : i32, view<16384xi32>
+  kernel.return
+}
+
+// ====
+// RUN: pass combine
+
+kernel.def @zero_trip() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 0 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+// ----
+kernel.def @zero_trip() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  kernel.return
+}
+
+// ====
+// RUN: pass combine
+
+kernel.def @multiple_writers() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %groups, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: pass combine
+
+kernel.def @other_address() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%start] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: pass combine
+
+kernel.def @fenced() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: pass combine
+
+kernel.def @observable_store() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    view.store %bias, %view[%start] : i32, view<16384xi32>
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}

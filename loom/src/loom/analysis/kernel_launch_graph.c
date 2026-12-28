@@ -339,7 +339,7 @@ static void loom_launch_record_structure(const loom_module_t* module,
 
 // Require the formal itself, or a dense zero-offset projection of the
 // formal buffer. Root equality alone cannot prove element correspondence.
-static loom_kernel_lane_access_t loom_launch_lane_access(
+loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
     bool store) {
   loom_kernel_lane_access_t access = {0};
@@ -504,13 +504,13 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         ++summary->scalar_store_count;
         if (block == body_block) {
           summary->output =
-              loom_launch_lane_access(module, body_block, op, true);
+              loom_kernel_launch_lane_access(module, body_block, op, true);
         }
       } else if (loom_view_load_isa(op)) {
         ++summary->scalar_load_count;
         if (block == body_block && !summary->stores) {
           summary->input =
-              loom_launch_lane_access(module, body_block, op, false);
+              loom_kernel_launch_lane_access(module, body_block, op, false);
         }
       }
       loom_launch_record_structure(module, op, summary);

@@ -17,8 +17,12 @@ loom_cc_library(
     srcs = ["combine_patterns.c"],
     hdrs = ["combine_patterns.h"],
     deps = [
+        "//loom/src/loom/analysis:kernel_launch_graph",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/view:op_defs",
         "//loom/src/loom/rewrite:pattern_registry",
         "//loom/src/loom/rewrite:rewriter",
         "//runtime/src/iree/base",

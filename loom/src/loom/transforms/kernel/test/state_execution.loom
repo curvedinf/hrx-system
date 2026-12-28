@@ -1,0 +1,104 @@
+// The f32 case rounds every add back to 2^24. Reassociating it would add 128.
+target.decl @execution
+
+kernel.def target(@execution) @advance_i32() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 3 : i32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xi32> -> i32
+    %new = scalar.addi %old, %bias : i32
+    view.store %new, %view[%row] : i32, view<16384xi32>
+  }
+  kernel.return
+}
+
+command.def target(@execution) @run_i32() launch(%state: buffer) {
+  kernel.launch @advance_i32(%state) : (buffer)
+  command.return
+}
+
+func.def @reference_i32(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xi32>
+  %start = index.constant 0 : index
+  %end = index.constant 16384 : index
+  %step = index.constant 1 : index
+  %answer = scalar.constant 391 : i32
+  scf.for %i = [%start to %end step %step] {
+    view.store %answer, %view[%i] : i32, view<16384xi32>
+  }
+  func.return
+}
+
+check.scenario @state_i32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.fill value(7) : tensor<16384xi32>
+    check.compare<@run_i32, @reference_i32>(%data) : (tensor<16384xi32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<16384xi32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@state_i32> @time_i32
+
+kernel.def target(@execution) @advance_f32() {
+  %one = index.constant 1 : index
+  %groups = index.constant 64 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xf32>
+  %row = kernel.workitem.dispatch.id<x> : index
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 1.0 : f32
+  scf.for %i = [%start to %end step %step] {
+    %old = view.load %view[%row] : view<16384xf32> -> f32
+    %new = scalar.addf %old, %bias : f32
+    view.store %new, %view[%row] : f32, view<16384xf32>
+  }
+  kernel.return
+}
+
+command.def target(@execution) @run_f32() launch(%state: buffer) {
+  kernel.launch @advance_f32(%state) : (buffer)
+  command.return
+}
+
+func.def @reference_f32(%state: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %state[%zero] : buffer -> view<16384xf32>
+  %start = index.constant 0 : index
+  %end = index.constant 16384 : index
+  %step = index.constant 1 : index
+  %answer = scalar.constant 16777216.0 : f32
+  scf.for %i = [%start to %end step %step] {
+    view.store %answer, %view[%i] : f32, view<16384xf32>
+  }
+  func.return
+}
+
+check.scenario @state_f32 {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.fill value(16777216.0) : tensor<16384xf32>
+    check.compare<@run_f32, @reference_f32>(%data) : (tensor<16384xf32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<16384xf32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@state_f32> @time_f32

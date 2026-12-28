@@ -45,6 +45,7 @@ loom_check_test_suite(
         "promote_private_fragments_loops.loom-test",
         "promote_private_storage.loom-test",
         "stage_loop_carried_fragments.loom-test",
+        "state_recurrence.loom-test",
         "subgroup_match.loom-test",
         "upstream_fusion_fixture.loom-test",
         "workgroup_collective_fusion.loom-test",
@@ -73,6 +74,13 @@ loom_py_test(
 loom_test(
     name = "fusion_execution_test",
     srcs = ["fusion_execution.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
+)
+
+loom_test(
+    name = "state_execution_test",
+    srcs = ["state_execution.loom"],
     benchmark_smoke = False,
     execution_profiles = GPU_HARDWARE_PROFILES,
 )

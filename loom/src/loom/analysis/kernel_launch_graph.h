@@ -55,6 +55,12 @@ typedef struct loom_kernel_lane_access_t {
   loom_scalar_type_t element;
 } loom_kernel_lane_access_t;
 
+// Classifies a scalar view.load or view.store relative to the arguments of
+// the given kernel entry block. Unproven layouts return UNKNOWN.
+loom_kernel_lane_access_t loom_kernel_launch_lane_access(
+    const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
+    bool store);
+
 // Storage used for the producer-consumer transfer.
 typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_MEMORY,
