@@ -145,6 +145,13 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:cost_model_test`,
   `//tools/mi100:memory_delta_test`.
+- **Phase 22 fallback explanations:** the compile-report show view aggregates
+  fallback and rejection reasons across fusion, boundary projection, memory,
+  residency, scalarization, economics, suggestions, subgroup access, bank
+  service, native layout, target legalization, target insertion and target
+  capability families. Each row retains the producer's reason and evidence
+  path; wait reasons stay in their dedicated view. Test:
+  `//loom/py/loom/reporting:reporting_test`.
 
 - **Phase 2 pass controls:** every pass in a target pipeline can be omitted by
   key through the pipeline options, the `loomc_disabled_pass_options_t`
@@ -202,7 +209,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **38 of 239 task items checked**, 201
+Checklist status after this revision: **39 of 239 task items checked**, 200
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -651,7 +658,7 @@ schedules remains incomplete.
 - [x] Detailed predicted execution cost breakdown.
 - [x] Estimated versus observed memory savings.
 - [x] Predicted versus actual resource consumption.
-- [ ] Detailed fallback explanations across all optimization families.
+- [x] Detailed fallback explanations across all optimization families.
 - [x] Prediction accuracy tracking.
 
 #### Qualification

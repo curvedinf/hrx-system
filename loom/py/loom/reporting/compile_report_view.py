@@ -56,6 +56,10 @@ from loom.reporting.compile_report_expansions import (
     append_expansion_show_text,
     build_expansion_show,
 )
+from loom.reporting.compile_report_fallbacks import (
+    append_fallback_show_text,
+    build_fallback_show,
+)
 from loom.reporting.compile_report_fusion import (
     build_fusion_show,
     format_fusion_show_text,
@@ -592,6 +596,9 @@ def build_compile_report_show(
     native_layout = build_native_layout_show(document)
     if native_layout is not None:
         view["native_layout"] = native_layout
+    fallbacks = build_fallback_show(document.report)
+    if fallbacks["evidence_count"]:
+        view["fallbacks"] = fallbacks
     if document.envelope_context:
         view["envelope_context"] = dict(document.envelope_context)
     return view
@@ -939,6 +946,9 @@ def format_compile_report_show_text(view: dict[str, object]) -> str:
     bank_service = view.get("bank_service")
     if isinstance(bank_service, dict):
         append_bank_service_show_text(lines, bank_service)
+    fallbacks = view.get("fallbacks")
+    if isinstance(fallbacks, dict):
+        append_fallback_show_text(lines, fallbacks)
     return "\n".join(lines) + "\n"
 
 
