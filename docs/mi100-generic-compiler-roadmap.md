@@ -4397,3 +4397,134 @@ Next bottlenecks: fused MXFP4 relu2 + half preparation (active), macro64
 family another pass (active), GDN `recurrent_chunk` optimization (active),
 collective arena traffic reduction/overlap, tail-chunk small-batch GEMM, and
 decode launch/gemv work (17.3 ms/step is still far from 400 tok/s).
+
+## Round 46 — GDN chunk rewrite, fused ReLU²/half, rows16 replay, decode GEMV, macro scale gather (landed)
+
+Date: 2026-12-28. Main `gfx908` commits `50a4534` (ReLU² fusion),
+`bab6130` (rows16 replay), `3fc9b81` (decode GEMV), `99a3470` (macro scale
+gather/splits), `ffe11d9` (GDN chunk rewrite), and `834e865` (allow fused
+ReLU² provider for sharded expert offsets).
+
+Changes and isolated evidence:
+- `50a4534` fused grouped-MXFP4 ReLU² + scaled-F16 preparation
+  (`lib/platforms/portable/experts/relu2_wave64.loom`): one 256-thread
+  wave64 workgroup per grouped row; live rows apply exact
+  `@llm.experts.relu2_bf16`, reduce `maxnumf`, derive portable
+  `scaled_f16_factors`, write scaled F16 + factors; dead rows write zero F16
+  with unit factors, rows outside the clipped prefix untouched. A priority(10)
+  provider for `@llm.ffn.grouped_generic.relu2_products` (tag 39, shapes)
+  launches up -> fused conversion -> down, removing `relu2_rows` and the
+  down `prepare_half_large` launch. Isolated conversion shape G=13184,
+  M=512/T=10, F=4096, occupied=8192, 1280 live rows: host p50 1060.4 ->
+  240.3 us (**4.41x**), device mean 332.2 -> 85.4 us (**3.89x**); fused
+  kernel 19 VGPR, 18 SGPR, 16 B LDS, 100% occupancy, 421 instr. Rejected:
+  512-thread variant (245.3/80.0 vs 242.6/79.4 us). The provider originally
+  carried `eq(expert_offset, 0)` (copied from gfx11); full TP4 model compile
+  failed template selection on runtime expert offsets, so `834e865` removed
+  the constraint (the body passes `%expert_offset` through the count/pack
+  kernels).
+- `bab6130` fast per-block replay for grouped MXFP4 rows16: out-of-window
+  E8M0 blocks stage as zero in F16 tiles; per-lane-group stage masks shuffle
+  into a per-column replay mask, normal columns remain on the wide MMA path,
+  only flagged columns replay. For K<=4096 replay walks set mask bits with
+  `scalar.cttzi`, decodes each bad block once per lane, shares it across four
+  guarded output rows with `vector.dot2f`, and adds the F32 correction to the
+  MMA accumulator; K>4096 keeps the scan fallback. Isolated mixed fixture
+  (25% flagged columns, one bad block each): up host 2768.2 -> 1088.7 us
+  (**2.54x**), device 1329.1 -> 479.9 us (**2.77x**); down host 3416.3 ->
+  1007.8 us (**3.39x**), device 1669.7 -> 441.9 us (**3.78x**). Normal
+  fixture neutral (0.99-1.01x); replay-heavy all-bad 1.54-1.63x. Final
+  rows16 compile: 1294 instr, VGPR 76, SGPR 56, LDS 20,736 B, 30% occupancy,
+  8 MFMA, 0 spills. Rejected: flat stage/group mask loop, LDS mask scratch
+  view, scalar `dotf`, unconditional 4-row dots, per-column power-of-two
+  rescale.
+- `3fc9b81` decode GEMV: grouped MXFP4 GEMV prefetches map rows one ahead
+  with hole early-exit, decodes E2M1 nibbles directly to exact F16 codebook
+  values, uses `vector.dot2f` against F16 activations and applies block
+  scale once after reduction (shared `mxfp4_aligned_parts`). Long-K Q8_0
+  `gemv_q8_0_longstaged` handles K>4096 <=12288, 1024-aligned shapes with
+  four-row weight blocks staged into four LDS slots and single-pass decode.
+  Isolated grouped served shapes: up host 66.28 -> 56.13 us (1.18x), device
+  26.35 -> 15.80 us (1.67x); down host 61.75 -> 54.77 us (1.13x), device
+  21.66 -> 15.10 us (1.43x); hypergeometric device 1.48x up / 1.47x down.
+  Q8 K=12288 N=3072 host 202.08 -> 149.06 us (1.36x), device 173.95 ->
+  117.66 us (1.48x); edge K=5120/9216 tails 1.05-1.37x; other served Q8
+  shapes unchanged. Compile: grouped up 472 -> 446 instr, 81 -> 64 VGPR,
+  occupancy 30% -> 40%; Q8 longstaged 317 instr, 45 VGPR, 52,288 B LDS,
+  10% occupancy (LDS), no spills. Numeric report: real-GGUF MXFP4 max
+  relative error 7.74e-6 vs f64, new-vs-old 6.52e-6; extreme synthetic
+  exponents 1.17e-6; deterministic repeat hashes. Rejected variants G1-G7,
+  S1, alternate Q8 long/small kernels.
+- `99a3470` macro64 Q8 scale gather + split policy
+  (`lib/platforms/portable/mma/macro_tile_wave64.loom`): `gather_q8_scales`
+  / `macro64_q8s` and `wide.consume_scales`/`body_scales` gather staged Q8
+  scales when weight row stride is 256-byte aligned, rows>=256, grid crowded
+  or K>=8192, and scale table <=1,048,576 entries; split policy uses 3
+  splits for wide Q8 rows>=256, depth>=2048, 61..80 group tiles to fill 120
+  CUs. Isolated q8 M512 K4096 N3072 host 500.0 -> 408.6 us (**1.22x**),
+  device 471.1 -> 406.1 us (1.16x); K3072 N1536 host 192.4 -> 169.4 us
+  (1.14x); all other served shapes neutral within noise, no K12288/M64
+  regression. Compile: macro64 714 instr/38 VGPR/16 AGPR/30 SGPR/30,976 B
+  LDS/50% occupancy; macro64_q8s 717 instr/38/16/32/30,976 B/50%; gather 37
+  instr/2 VGPR/100%; split 623 instr/44 VGPR/50%. Rejected variants include
+  deeper prefetch, unroll(2), non-temporal hints, padded A stride, wider
+  stage_f32_f16 packets, wider split sweep.
+- `ffe11d9` GDN chunk rewrite (`lib/kernels/mistral5/gdp/chunk.loom`):
+  all-f32 MFMA retained with the zero/underflow decay barrier + f64 log
+  prefix; added subgroup-shuffle key norms and register prefix scans, key
+  column rotation, unrolled shared-LHS kd128 T+p and QK+QS with independent
+  accumulator chains/distinct zero-init tiles, fused state update, parallel
+  per-wave DUt partials with 256-thread output, interleaved diagonal inverse,
+  subgroup-scope intra-wave barriers + fewer solve barriers, and wave0 scan
+  overlapped with waves1-3 T/p compute. Isolated 512 tokens: host 1324.8 ->
+  850.0 us (**1.559x**, device 1.541x); 1024 tokens host 2634.1 -> 1692.4 us
+  (**1.556x**, device 1.573x); tail 65 1.488x, offset/tail 1.531x,
+  zero-decay 1.521x, underflow 1.530x. Serial-vs-chunk: 512 tokens 4.797x
+  host / 4.881x device; 1024 tokens 4.902x / 4.935x. Final compile: 4079
+  instr, VGPR 174, SGPR 72, AGPR 20, LDS 64,640 B, 10% occupancy
+  (VGPR-limited), 0 spills, 628 MFMA, 11 exec barriers; baseline 3326
+  instr/128 VGPR/8 AGPR/188 MFMA/31 barriers. Rejected: coalesced vector<4>
+  loads, 256-thread query norm, SSA fragment-init (miscompile),
+  multi-accumulator scf.for (emitter segfault), AGPR add combine, explicit
+  epilogue hoist, 32x32x2/chunk32/vd32/8-wave variants.
+
+Validation:
+- `//lib/platforms/amdgpu/gfx908/testing:all`,
+  `//lib/kernels/mistral5/gdp/testing:{chunk_gfx908_test,scalar_test}`, and
+  `//lib/kernels/mistral5/testing:all`: **15/15 test targets pass**.
+  Scenario totals: `expert_bc_test` **29**, `gemv_q8_bc_test` **37**,
+  `projection_mma_bc_test` **31**, `projection_bc_test` 102,
+  `narrow_bc_test` 56, `routing_bc_test` 11, GDP chunk **30**, plus tail and
+  sparse/TP witnesses. Access sanitizer, determinism, loom-format,
+  buildifier, py_compile checks pass.
+
+Served result (round-robin A,B,B,A quiet probe; A = Round45 `ep4r45h`,
+B = Round46 `ep4r46`, 4-rank TP4; all four boots compile_errors=0,
+compile_warnings=0, known-answer correct; means of two boots per arm):
+
+| metric | A Round45 | B Round46 | change |
+|---|---:|---:|---:|
+| decode W5 cold | 17.35 ms/step (57.6 tok/s) | 15.57 ms/step (64.3 tok/s) | 1.11x |
+| decode 17.5k prefix | 18.52 ms/step (54.0 tok/s) | 16.44 ms/step (60.8 tok/s) | 1.13x |
+| prefill W5 3.2k | 2674 ms (1211 tok/s) | 2312 ms (1401 tok/s) | 1.16x |
+| 17.5k prefix fill | 15.58 s (1117 tok/s) | 13.77 s (1265 tok/s) | 1.13x |
+| warmed prompt (122 tok) | 171.6 ms | 149.8 ms | 1.15x |
+| short prompt | 72.9 ms | 61.9 ms | 1.18x |
+
+Both arms were deterministic across their two boots (all greedy hashes
+identical A1=A2 and B1=B2); boot manifests were 2161 kernels (A) and 2153
+kernels (B). B content hashes differ from A because Round46 changes
+numeric association in the replay/GEMV dot paths, GDN MFMA accumulation and
+related kernels; B content lengths (1211-1398) and previews remain coherent.
+
+Next bottlenecks:
+Following the Round45 profile plus Round46 isolated deltas, the remaining
+hot paths are cross-rank collectives (~120 ms per full chunk, bandwidth-bound
+over the host-coherent arena; active investigation of lower-traffic
+reduce-scatter/allgather protocols), decode launch/skew gap (~2.9 ms of the
+15.6 ms step across ~1280 dispatches) plus the Q8 staged GEMV family
+(~2.4 ms/step), the macro64 family (~50 ms/chunk before scale-gather/split),
+grouped MXFP4 rows16 replay/up overhead in real-weight exponents, GDN chunk
+after the 1.56x rewrite, routing batch6 (~16 ms/chunk), and the small-batch
+tail chunk cost (`gemv_batch` 43.9 ms for the 9-row tail in the Round45
+capture).
