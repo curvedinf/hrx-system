@@ -83,3 +83,95 @@ command.def public target(@target) @lane_pair() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *exchange=3 *
+
+// ====
+
+// RUN: with-checks emit command-program @vector_lane_pair report
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @vector_lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %x = kernel.workitem.dispatch.id<x> : index
+  %value = index.cast %x : index to i32
+  %packed = vector.splat %value : vector<4xi32>
+  %dst = buffer.view %a[%zero] : buffer -> view<64x4xi32>
+  vector.store %packed, %dst[%x, 0] : vector<4xi32>, view<64x4xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @vector_lane_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %x = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %a[%zero] : buffer -> view<64x4xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64x4xi32>
+  %value = vector.load %src[0, 0] : view<64x4xi32> -> vector<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %dst[%x, 0] : vector<4xi32>, view<64x4xi32>
+  kernel.return
+}
+
+command.def public target(@target) @vector_lane_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @vector_lane_write(%left) : (buffer)
+  kernel.launch @vector_lane_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *exchange=2 *
+CHECK: *potential_load_bytes_saved=1024 *
+
+// ====
+
+// RUN: with-checks emit command-program @vector_lane_pair_128 report
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @vector_lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %x = kernel.workitem.dispatch.id<x> : index
+  %value = index.cast %x : index to i32
+  %packed = vector.splat %value : vector<4xi32>
+  %dst = buffer.view %a[%zero] : buffer -> view<128x4xi32>
+  vector.store %packed, %dst[%x, 0] : vector<4xi32>, view<128x4xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @vector_lane_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %x = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %a[%zero] : buffer -> view<128x4xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<128x4xi32>
+  %value = vector.load %src[0, 0] : view<128x4xi32> -> vector<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %dst[%x, 0] : vector<4xi32>, view<128x4xi32>
+  kernel.return
+}
+
+command.def public target(@target) @vector_lane_pair_128() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @vector_lane_write(%left) : (buffer)
+  kernel.launch @vector_lane_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *exchange=3 *
+CHECK: *workgroup_storage_bytes=2048 *

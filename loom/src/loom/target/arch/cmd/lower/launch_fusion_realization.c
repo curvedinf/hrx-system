@@ -883,16 +883,25 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   // write may still be observed elsewhere and is retained by the builder.
   const uint64_t lanes =
       (uint64_t)b.workgroup_size.x * b.workgroup_size.y * b.workgroup_size.z;
-  if (row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index) {
-    const uint64_t groups =
-        (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
-    const uint32_t width = loom_scalar_type_bitwidth(b.body.input.element) / 8;
-    if (width && lanes && groups <= UINT64_MAX / lanes / width) {
-      row->potential_load_bytes_saved = groups * lanes * width;
-    }
+  const uint64_t access_lanes = b.body.input.vector
+                                    ? b.body.input.element_count
+                                    : 1;
+  const uint32_t access_width =
+      loom_scalar_type_bitwidth(b.body.input.element) / 8;
+  const uint64_t second_groups =
+      (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
+  if (row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index &&
+      access_width && access_lanes && lanes &&
+      second_groups <= UINT64_MAX / lanes / access_lanes / access_width) {
+    row->potential_load_bytes_saved =
+        second_groups * lanes * access_lanes * access_width;
   }
   const uint64_t scratch =
-      row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST ? lanes * 4 : 0;
+      row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST &&
+              access_lanes && access_width &&
+              lanes <= UINT64_MAX / access_lanes / access_width
+          ? lanes * access_lanes * access_width
+          : 0;
   if (a.body.valid && b.body.valid && !a.body.has_dynamic_workgroup_storage &&
       !b.body.has_dynamic_workgroup_storage &&
       a.body.workgroup_storage_bytes <= UINT64_MAX - scratch &&

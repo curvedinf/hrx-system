@@ -941,6 +941,16 @@ iree_status_t loom_kernel_fusion_evaluate(
   if (candidate->broadcasts_first && bundle && bundle->snapshot &&
       decision->provider && decision->provider->subgroup_size == 64 &&
       bundle->snapshot->subgroup_size == 64) {
+    const uint64_t broadcast_lanes = first->body.output.vector
+                                         ? first->body.output.element_count
+                                         : 1;
+    const uint32_t element_bytes =
+        loom_scalar_type_bitwidth(first->body.output.element) / 8;
+    const uint64_t broadcast_storage =
+        (element_bytes && broadcast_lanes &&
+         na <= UINT64_MAX / broadcast_lanes / element_bytes)
+            ? na * broadcast_lanes * element_bytes
+            : UINT64_MAX;
     if (na == 64) {
       candidate->exchange = LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST;
     } else if (na > 64 && na <= 256 &&
@@ -948,7 +958,9 @@ iree_status_t loom_kernel_fusion_evaluate(
                !second->body.has_dynamic_workgroup_storage &&
                !first->body.workgroup_storage_bytes &&
                !second->body.workgroup_storage_bytes &&
-               bundle->snapshot->max_workgroup_storage_bytes >= na * 4) {
+               broadcast_storage != UINT64_MAX &&
+               bundle->snapshot->max_workgroup_storage_bytes >=
+                   broadcast_storage) {
       candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
     }
   }

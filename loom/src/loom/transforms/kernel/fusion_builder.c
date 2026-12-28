@@ -403,19 +403,41 @@ static iree_status_t loom_kernel_fusion_broadcast(
     *result = loom_kernel_subgroup_broadcast_result(broadcast);
     return iree_ok_status();
   }
-  const loom_type_t view =
-      loom_type_shaped_1d(LOOM_TYPE_VIEW, loom_type_element_type(type),
-                          loom_dim_pack_static(width), 0);
+  const bool vector = loom_type_is_vector(type);
+  uint64_t lane_element_count = 1;
+  if (vector) {
+    if (!loom_type_static_element_count(type, &lane_element_count) ||
+        lane_element_count == 0 || lane_element_count > UINT32_MAX ||
+        loom_type_rank(type) != 1) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "vector broadcast requires a rank-1 static "
+                              "vector value");
+    }
+  }
+  const uint32_t element_bytes =
+      loom_scalar_type_bitwidth(loom_type_element_type(type)) / 8;
+  if (!element_bytes || width == 0 ||
+      lane_element_count > UINT64_MAX / width ||
+      width * lane_element_count > (uint64_t)INT64_MAX / element_bytes) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "broadcast storage size overflow");
+  }
+  const uint64_t total_element_count = width * lane_element_count;
+  const uint64_t total_bytes = total_element_count * element_bytes;
+  const loom_type_t view = loom_type_shaped_1d(
+      LOOM_TYPE_VIEW, loom_type_element_type(type),
+      loom_dim_pack_static((int64_t)total_element_count), 0);
   const loom_type_t offset_type = loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET);
   loom_op_t *bytes = NULL, *offset = NULL, *buffer = NULL, *storage = NULL;
   IREE_RETURN_IF_ERROR(loom_index_constant_build(
-      builder, loom_attr_i64(4 * width), offset_type, location, &bytes));
+      builder, loom_attr_i64((int64_t)total_bytes), offset_type, location,
+      &bytes));
   IREE_RETURN_IF_ERROR(loom_index_constant_build(
       builder, loom_attr_i64(0), offset_type, location, &offset));
   IREE_RETURN_IF_ERROR(loom_buffer_alloca_build(
       builder, 0, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, LOOM_VALUE_ID_INVALID,
-      4, loom_index_constant_result(bytes), loom_type_buffer(), location,
-      &buffer));
+      element_bytes, loom_index_constant_result(bytes), loom_type_buffer(),
+      location, &buffer));
   IREE_RETURN_IF_ERROR(loom_buffer_view_build(
       builder, loom_buffer_alloca_result(buffer),
       loom_index_constant_result(offset), view, location, &storage));
@@ -426,18 +448,42 @@ static iree_status_t loom_kernel_fusion_broadcast(
   const loom_value_id_t shared = loom_buffer_view_result(storage);
   const int64_t dynamic = INT64_MIN, zero = 0;
   loom_op_t* store = NULL;
-  IREE_RETURN_IF_ERROR(loom_view_store_build(builder, 0, 0, input, shared, &x,
-                                             1, &dynamic, 1, 0, 0, location,
-                                             &store));
+  loom_value_id_t store_origin = x;
+  if (vector && lane_element_count != 1) {
+    loom_value_id_t lane_count = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+        builder, (int64_t)lane_element_count, location, &lane_count));
+    loom_op_t* origin = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_mul_build(builder, x, lane_count,
+                                              location, &origin));
+    store_origin = loom_index_mul_result(origin);
+  }
+  if (vector) {
+    IREE_RETURN_IF_ERROR(loom_vector_store_build(
+        builder, 0, 0, input, shared, &store_origin, 1, &dynamic, 1, 0, 0,
+        location, &store));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_view_store_build(
+        builder, 0, 0, input, shared, &store_origin, 1, &dynamic, 1, 0, 0,
+        location, &store));
+  }
   loom_op_t* barrier = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_barrier_build(
       builder, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
       LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
       &barrier));
   loom_op_t* load = NULL;
-  IREE_RETURN_IF_ERROR(loom_view_load_build(
-      builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location, &load));
-  *result = loom_view_load_result(load);
+  if (vector) {
+    IREE_RETURN_IF_ERROR(loom_vector_load_build(
+        builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location,
+        &load));
+    *result = loom_vector_load_result(load);
+  } else {
+    IREE_RETURN_IF_ERROR(loom_view_load_build(
+        builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location,
+        &load));
+    *result = loom_view_load_result(load);
+  }
   return iree_ok_status();
 }
 
@@ -574,7 +620,8 @@ static iree_status_t loom_kernel_fusion_forward(
             continue;
           }
         }
-      } else if (i == 1 && loom_view_load_isa(op)) {
+      } else if (i == 1 &&
+                 (loom_view_load_isa(op) || loom_vector_load_isa(op))) {
         if (forwarded || value == LOOM_VALUE_ID_INVALID) {
           return iree_make_status(IREE_STATUS_INTERNAL,
                                   "invalid forwarding endpoints");
@@ -584,8 +631,11 @@ static iree_status_t loom_kernel_fusion_forward(
           IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(
               module, builder, exchange, width, op->location, value, &value));
         }
+        const loom_value_id_t load_result =
+            loom_vector_load_isa(op) ? loom_vector_load_result(op)
+                                     : loom_view_load_result(op);
         IREE_RETURN_IF_ERROR(
-            loom_ir_remap_map_value(&remap, loom_view_load_result(op), value));
+            loom_ir_remap_map_value(&remap, load_result, value));
         forwarded = true;
         continue;
       }
@@ -598,6 +648,9 @@ static iree_status_t loom_kernel_fusion_forward(
         } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
                    loom_view_store_isa(op)) {
           value = loom_view_store_value(clone);
+        } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
+                   loom_vector_store_isa(op)) {
+          value = loom_vector_store_value(clone);
         }
       }
     }

@@ -683,14 +683,48 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
     bool store) {
   loom_kernel_lane_access_t access = {0};
-  const loom_value_id_t view =
-      store ? loom_view_store_view(op) : loom_view_load_view(op);
+  const bool vector_store = store && loom_vector_store_isa(op);
+  const bool vector_load = !store && loom_vector_load_isa(op);
+  const bool vector = vector_store || vector_load;
+  loom_value_id_t view = LOOM_VALUE_ID_INVALID;
+  loom_value_slice_t indices = {0};
+  loom_attribute_t static_indices = {0};
+  uint8_t memory_flags = 0;
+  if (store) {
+    if (loom_view_store_isa(op)) {
+      view = loom_view_store_view(op);
+      indices = loom_view_store_indices(op);
+      static_indices = loom_view_store_static_indices(op);
+      memory_flags = loom_view_store_memory_flags(op);
+    } else if (vector_store) {
+      view = loom_vector_store_view(op);
+      indices = loom_vector_store_indices(op);
+      static_indices = loom_vector_store_static_indices(op);
+      memory_flags = loom_vector_store_memory_flags(op);
+    } else {
+      return access;
+    }
+  } else if (loom_view_load_isa(op)) {
+    view = loom_view_load_view(op);
+    indices = loom_view_load_indices(op);
+    static_indices = loom_view_load_static_indices(op);
+    memory_flags = loom_view_load_memory_flags(op);
+  } else if (vector_load) {
+    view = loom_vector_load_view(op);
+    indices = loom_vector_load_indices(op);
+    static_indices = loom_vector_load_static_indices(op);
+    memory_flags = loom_vector_load_memory_flags(op);
+  } else {
+    return access;
+  }
   const loom_type_t type = loom_module_value_type(module, view);
-  if (!loom_type_is_view(type) || loom_type_rank(type) != 1 ||
+  if (!loom_type_is_view(type) || loom_type_rank(type) == 0 ||
       loom_type_has_encoding(type) || loom_type_has_reference_element(type) ||
       loom_scalar_type_bitwidth(loom_type_element_type(type)) < 8 ||
-      (store ? loom_view_store_memory_flags(op)
-             : loom_view_load_memory_flags(op))) {
+      memory_flags) {
+    return access;
+  }
+  if (!vector && loom_type_rank(type) != 1) {
     return access;
   }
   loom_value_id_t argument = view;
@@ -710,25 +744,108 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     return access;
   }
   access.element = loom_type_element_type(type);
-  const loom_value_slice_t indices =
-      store ? loom_view_store_indices(op) : loom_view_load_indices(op);
-  const loom_attribute_t literals = store ? loom_view_store_static_indices(op)
-                                          : loom_view_load_static_indices(op);
-  if (indices.count == 0 && literals.i64_array && literals.i64_array[0] == 0) {
-    access.index = LOOM_KERNEL_LANE_INDEX_ZERO;
-  } else if (indices.count == 1) {
-    const loom_op_t* id =
-        loom_launch_defining_op(loom_module_value(module, indices.values[0]));
-    if (id && loom_kernel_workitem_dispatch_id_isa(id) &&
-        loom_kernel_workitem_dispatch_id_dimension(id) ==
-            LOOM_KERNEL_DIMENSION_X) {
-      access.index = LOOM_KERNEL_LANE_INDEX_GLOBAL_X;
+  access.view_hash = loom_type_hash(type);
+  if (!vector) {
+    access.element_count = 1;
+    access.access_hash =
+        loom_type_hash(loom_type_scalar(access.element));
+    if (indices.count == 0 && static_indices.i64_array &&
+        static_indices.i64_array[0] == 0) {
+      access.index = LOOM_KERNEL_LANE_INDEX_ZERO;
+    } else if (indices.count == 1) {
+      const loom_op_t* id =
+          loom_launch_defining_op(loom_module_value(module, indices.values[0]));
+      if (id && loom_kernel_workitem_dispatch_id_isa(id) &&
+          loom_kernel_workitem_dispatch_id_dimension(id) ==
+              LOOM_KERNEL_DIMENSION_X) {
+        access.index = LOOM_KERNEL_LANE_INDEX_GLOBAL_X;
+      }
+      if (id && loom_kernel_workitem_id_isa(id) &&
+          loom_kernel_workitem_id_dimension(id) == LOOM_KERNEL_DIMENSION_X) {
+        access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+      }
     }
-    if (id && loom_kernel_workitem_id_isa(id) &&
-        loom_kernel_workitem_id_dimension(id) == LOOM_KERNEL_DIMENSION_X) {
-      access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+    return access;
+  }
+
+  const loom_value_id_t access_value =
+      vector_store ? loom_vector_store_value(op)
+                   : loom_vector_load_result(op);
+  const loom_type_t access_type =
+      loom_module_value_type(module, access_value);
+  if (!loom_type_is_vector(access_type) ||
+      loom_type_has_encoding(access_type)) {
+    return access;
+  }
+  const uint8_t view_rank = loom_type_rank(type);
+  const uint8_t vector_rank = loom_type_rank(access_type);
+  if (vector_rank == 0 || vector_rank > view_rank ||
+      static_indices.kind != LOOM_ATTR_I64_ARRAY ||
+      static_indices.count != view_rank || !static_indices.i64_array) {
+    return access;
+  }
+  uint64_t element_count = 0;
+  if (!loom_type_static_element_count(access_type, &element_count) ||
+      element_count == 0 || element_count > UINT32_MAX) {
+    return access;
+  }
+  const uint8_t leading_axes = (uint8_t)(view_rank - vector_rank);
+  uint16_t dynamic_ordinal = 0;
+  bool has_lane = false;
+  loom_kernel_lane_index_t lane = LOOM_KERNEL_LANE_INDEX_UNKNOWN;
+  for (uint8_t axis = 0; axis < view_rank; ++axis) {
+    const int64_t literal = static_indices.i64_array[axis];
+    if (literal != INT64_MIN) {
+      if (literal != 0) {
+        return access;
+      }
+      continue;
+    }
+    if (dynamic_ordinal >= indices.count) {
+      return access;
+    }
+    const loom_value_id_t index_id = indices.values[dynamic_ordinal++];
+    const loom_op_t* index_op =
+        loom_launch_defining_op(loom_module_value(module, index_id));
+    if (axis >= leading_axes) {
+      if (!index_op || !loom_index_constant_isa(index_op) ||
+          loom_attr_as_i64(loom_index_constant_value(index_op)) != 0) {
+        return access;
+      }
+      continue;
+    }
+    loom_kernel_lane_index_t classified = LOOM_KERNEL_LANE_INDEX_UNKNOWN;
+    if (index_op && loom_kernel_workitem_dispatch_id_isa(index_op) &&
+        loom_kernel_workitem_dispatch_id_dimension(index_op) ==
+            LOOM_KERNEL_DIMENSION_X) {
+      classified = LOOM_KERNEL_LANE_INDEX_GLOBAL_X;
+    } else if (index_op && loom_kernel_workitem_id_isa(index_op) &&
+               loom_kernel_workitem_id_dimension(index_op) ==
+                   LOOM_KERNEL_DIMENSION_X) {
+      classified = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+    } else if (index_op && loom_index_constant_isa(index_op) &&
+               loom_attr_as_i64(loom_index_constant_value(index_op)) == 0) {
+      classified = LOOM_KERNEL_LANE_INDEX_ZERO;
+    }
+    if (classified == LOOM_KERNEL_LANE_INDEX_UNKNOWN) {
+      return access;
+    }
+    if (classified != LOOM_KERNEL_LANE_INDEX_ZERO) {
+      if (has_lane) {
+        return access;
+      }
+      has_lane = true;
+      lane = classified;
     }
   }
+  if (dynamic_ordinal != indices.count) {
+    return access;
+  }
+  access.index = has_lane ? lane : LOOM_KERNEL_LANE_INDEX_ZERO;
+  access.vector = true;
+  access.element_count = (uint32_t)element_count;
+  access.vector_rank = vector_rank;
+  access.access_hash = loom_type_hash(access_type);
   return access;
 }
 
@@ -1248,8 +1365,18 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           summary->output =
               loom_kernel_launch_lane_access(module, body_block, op, true);
         }
+      } else if (loom_vector_store_isa(op)) {
+        if (block == body_block) {
+          summary->output =
+              loom_kernel_launch_lane_access(module, body_block, op, true);
+        }
       } else if (loom_view_load_isa(op)) {
         ++summary->scalar_load_count;
+        if (block == body_block && !summary->stores) {
+          summary->input =
+              loom_kernel_launch_lane_access(module, body_block, op, false);
+        }
+      } else if (loom_vector_load_isa(op)) {
         if (block == body_block && !summary->stores) {
           summary->input =
               loom_kernel_launch_lane_access(module, body_block, op, false);
@@ -1833,21 +1960,32 @@ void loom_kernel_launch_classify_pair(
       out->scope = LOOM_KERNEL_DEPENDENCY_GRID;
       return;
     }
+    const bool scalar_broadcast =
+        !producer.vector && !consumer.vector &&
+        (producer.element == LOOM_SCALAR_TYPE_I32 ||
+         producer.element == LOOM_SCALAR_TYPE_F32) &&
+        first->body.scalar_store_count == 1 && first->body.stores == 1 &&
+        second->body.scalar_load_count == 1 && second->body.loads == 1;
+    const bool vector_broadcast =
+        producer.vector && consumer.vector && producer.vector_rank == 1 &&
+        consumer.vector_rank == 1 && producer.element_count != 0 &&
+        producer.element_count == consumer.element_count &&
+        producer.view_hash == consumer.view_hash &&
+        producer.access_hash == consumer.access_hash &&
+        first->body.scalar_store_count == 0 && first->body.stores == 1 &&
+        second->body.scalar_load_count == 0 && second->body.loads == 1;
     out->broadcasts_first =
         conflicts == 1 && threads[0] > 1 && a.y == 1 && a.z == 1 &&
         (producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X ||
          producer.index == LOOM_KERNEL_LANE_INDEX_GLOBAL_X) &&
         consumer.index == LOOM_KERNEL_LANE_INDEX_ZERO &&
         producer.element == consumer.element &&
-        (producer.element == LOOM_SCALAR_TYPE_I32 ||
-         producer.element == LOOM_SCALAR_TYPE_F32) &&
+        (scalar_broadcast || vector_broadcast) &&
         producer.parameter == out->producer_write_argument &&
         consumer.parameter == out->consumer_read_argument &&
         first->arguments.values[producer.parameter] ==
             second->arguments.values[consumer.parameter] &&
-        !first->body.read_parameters[producer.parameter] &&
-        first->body.scalar_store_count == 1 && first->body.stores == 1 &&
-        second->body.scalar_load_count == 1 && second->body.loads == 1;
+        !first->body.read_parameters[producer.parameter];
     out->scope = threads[0] == 1 ? LOOM_KERNEL_DEPENDENCY_WORKITEM
                                  : LOOM_KERNEL_DEPENDENCY_WORKGROUP;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;

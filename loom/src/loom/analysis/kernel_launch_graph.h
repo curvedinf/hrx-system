@@ -59,9 +59,18 @@ typedef struct loom_kernel_lane_access_t {
   loom_kernel_lane_index_t index;
   uint16_t parameter;
   loom_scalar_type_t element;
+  // True when the access is a vector.load/vector.store footprint.
+  bool vector;
+  // Number of elements in the accessed vector footprint, or one for scalar.
+  uint32_t element_count;
+  // Vector footprint rank, or zero for scalar.
+  uint8_t vector_rank;
+  // Type hashes proving the view projection and accessed value agree.
+  uint64_t view_hash;
+  uint64_t access_hash;
 } loom_kernel_lane_access_t;
 
-// Classifies a scalar view.load or view.store relative to the arguments of
+// Classifies a scalar or vector view load/store relative to the arguments of
 // the given kernel entry block. Unproven layouts return UNKNOWN.
 loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
