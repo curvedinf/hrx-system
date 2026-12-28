@@ -1217,3 +1217,94 @@ func.def @nested_access_after_calls(%storage: buffer, %position_raw: index, %len
   }
   func.return
 }
+
+// ====
+
+// RUN: pass vector-memory-footprint
+
+// A fresh guard selects the same row each time around the inner loop. The
+// inactive edge can carry an out of range sentinel, even in a nonempty view.
+func.def @guarded_join_in_loop(%storage: buffer, %base: offset, %raw: index, %count: index, %live: i1, %again: i1) {
+  %rows = index.assume %count [range(%count, 0, 1024)] : index
+  %row = index.assume %raw [range(%raw, 0, 1024)] : index
+  %view = buffer.view %storage[%base] : buffer -> view<[%rows]xi32>
+  cfg.cond_br %live, ^active, ^inactive
+^inactive:
+  cfg.br ^join(%rows: index, %rows: index)
+^active:
+  %safe = index.assume %row [lt(%row, %rows)] : index
+  cfg.br ^join(%rows: index, %safe: index)
+^join(%bad: index, %src: index):
+  cfg.br ^loop
+^loop:
+  cfg.cond_br %live, ^load, ^exit
+^load:
+  %v = vector.load %view[%src] : view<[%rows]xi32> -> vector<1xi32>
+  test.use %v : vector<1xi32>
+  // ERROR@+1: SUBRANGE/024 "view.load" "upper bound"
+  %wrong_result = view.load %view[%bad] : view<[%rows]xi32> -> i32
+  test.use %wrong_result : i32
+  cfg.cond_br %again, ^loop, ^exit
+^exit:
+  func.return
+}
+
+// ====
+
+// RUN: pass vector-memory-footprint
+
+func.def @guarded_join_false_arm(%storage: buffer, %base: offset, %raw: index, %count: index, %skip: i1, %other: i1) {
+  %rows = index.assume %count [range(%count, 0, 1024)] : index
+  %row = index.assume %raw [range(%raw, 0, 1024)] : index
+  %view = buffer.view %storage[%base] : buffer -> view<[%rows]xi32>
+  cfg.cond_br %skip, ^inactive, ^active
+^active:
+  %safe = index.assume %row [lt(%row, %rows)] : index
+  cfg.br ^join(%safe: index)
+^inactive:
+  cfg.br ^join(%rows: index)
+^join(%src: index):
+  scf.if %other {
+    // ERROR@+1: SUBRANGE/024 "view.load" "upper bound"
+    %unknown = view.load %view[%src] : view<[%rows]xi32> -> i32
+    test.use %unknown : i32
+  }
+  cfg.cond_br %skip, ^exit, ^load
+^load:
+  %v = view.load %view[%src] : view<[%rows]xi32> -> i32
+  test.use %v : i32
+  // ERROR@+1: SUBRANGE/010 {op_name="vector.load", vector_extent="4"}
+  %wide = vector.load %view[%src] : view<[%rows]xi32> -> vector<4xi32>
+  test.use %wide : vector<4xi32>
+  cfg.br ^exit
+^exit:
+  func.return
+}
+
+// ====
+
+// RUN: pass vector-memory-footprint
+
+// A bypass edge reaches the inactive arm even when the predicate is true.
+func.def @guarded_join_bypass(%storage: buffer, %base: offset, %raw: index, %count: index, %live: i1, %bypass: i1) {
+  %rows = index.assume %count [range(%count, 0, 1024)] : index
+  %row = index.assume %raw [range(%raw, 0, 1024)] : index
+  %view = buffer.view %storage[%base] : buffer -> view<[%rows]xi32>
+  cfg.cond_br %bypass, ^inactive, ^test
+^test:
+  cfg.cond_br %live, ^active, ^inactive
+^active:
+  %safe = index.assume %row [lt(%row, %rows)] : index
+  cfg.br ^join(%safe: index)
+^inactive:
+  cfg.br ^join(%rows: index)
+^join(%src: index):
+  cfg.cond_br %live, ^load, ^exit
+^load:
+  // ERROR@+1: SUBRANGE/024 "view.load" "upper bound"
+  %v = view.load %view[%src] : view<[%rows]xi32> -> i32
+  test.use %v : i32
+  cfg.br ^exit
+^exit:
+  func.return
+}

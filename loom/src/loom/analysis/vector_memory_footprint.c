@@ -24,6 +24,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
+#include "loom/ops/cfg/ops.h"
 #include "loom/ops/config/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
@@ -794,6 +795,123 @@ static iree_status_t loom_vector_memory_footprint_materialized_relation_expr(
   return iree_ok_status();
 }
 
+// Both structured ifs and their lowered two-arm joins can carry an index
+// with a different bound on each path. These sources are proof witnesses,
+// never replacement SSA values outside the arm that defines them.
+typedef struct loom_guarded_origin_t {
+  loom_value_id_t condition;
+  loom_value_id_t sources[2];  // True, then false.
+} loom_guarded_origin_t;
+
+// Use only indexed edges in the retained graph. Both arms must have a
+// single entry from the same conditional and jump directly to the join.
+// This also rules out a backedge entering an arm without testing the guard.
+static bool loom_vector_memory_footprint_guarded_argument(
+    loom_vector_memory_footprint_state_t* state, const loom_value_t* value,
+    loom_guarded_origin_t* out_origin) {
+  const loom_block_t* join = loom_value_def_block(value);
+  if (join->region_index == 0 ||
+      !iree_any_bit_set(join->parent_region->flags,
+                        LOOM_REGION_INSTANCE_FLAG_CFG)) {
+    return false;
+  }
+  const loom_value_fact_cfg_region_t* region =
+      loom_value_fact_table_lookup_cfg_region(state->fact_table,
+                                              join->parent_region);
+  if (!region || region->graph.malformed) {
+    return false;
+  }
+  const loom_cfg_graph_t* graph = &region->graph;
+  const loom_cfg_edge_index_span_t incoming =
+      loom_cfg_graph_predecessor_edges(graph, join->region_index);
+  if (incoming.count != 2) {
+    return false;
+  }
+  const loom_op_t* branch = NULL;
+  for (uint8_t i = 0; i < 2; ++i) {
+    const loom_cfg_edge_info_t* exit = &graph->edges[incoming.values[i]];
+    if (exit->source_block_index == 0 ||
+        !loom_direct_branch_isa(exit->terminator)) {
+      return false;
+    }
+    const loom_cfg_edge_index_span_t entries =
+        loom_cfg_graph_predecessor_edges(graph, exit->source_block_index);
+    if (entries.count != 1) {
+      return false;
+    }
+    const loom_cfg_edge_info_t* entry = &graph->edges[entries.values[0]];
+    if (!loom_cfg_cond_br_isa(entry->terminator) ||
+        (branch && branch != entry->terminator)) {
+      return false;
+    }
+    branch = entry->terminator;
+    out_origin->sources[entry->successor_index] =
+        loom_direct_branch_args(exit->terminator)
+            .values[loom_value_def_index(value)];
+  }
+  out_origin->condition = loom_cfg_cond_br_condition(branch);
+  return true;
+}
+
+static bool loom_vector_memory_footprint_guarded_origin(
+    loom_vector_memory_footprint_state_t* state, loom_value_id_t origin_value,
+    loom_guarded_origin_t* out_origin) {
+  const loom_value_t* value = loom_module_value(state->module, origin_value);
+  if (loom_value_is_block_arg(value)) {
+    return loom_vector_memory_footprint_guarded_argument(state, value,
+                                                         out_origin);
+  }
+  loom_op_t* op = loom_value_def_op(value);
+  if (!loom_scf_if_isa(op)) {
+    return false;
+  }
+  out_origin->condition = loom_scf_if_condition(op);
+  const loom_region_branch_t branch =
+      loom_region_branch_cast(state->module, op);
+  for (uint8_t i = 0; i < 2; ++i) {
+    const loom_op_t* yield =
+        loom_region_branch_region_terminator(state->module, branch, i);
+    if (!yield) {
+      return false;
+    }
+    out_origin->sources[i] =
+        loom_op_const_operands(yield)[loom_value_def_index(value)];
+  }
+  return true;
+}
+
+// A later access guarded by the same predicate can use the selected
+// source's assumptions. The full requested extent still has to fit.
+static iree_status_t loom_vector_memory_footprint_prove_guarded_origin(
+    loom_vector_memory_footprint_state_t* state, loom_value_id_t origin_value,
+    const loom_symbolic_expr_t* extent, const loom_symbolic_expr_t* bound,
+    bool* out_proven) {
+  *out_proven = false;
+  loom_guarded_origin_t origin = {0};
+  if (!state->expression_context.condition_scope || !state->fact_table ||
+      !loom_vector_memory_footprint_guarded_origin(state, origin_value,
+                                                   &origin)) {
+    return iree_ok_status();
+  }
+  bool condition = false;
+  bool known = false;
+  IREE_RETURN_IF_ERROR(loom_condition_fact_scope_proves_condition(
+      &state->expression_context.condition_query, state->fact_table,
+      state->expression_context.condition_scope, origin.condition, &condition,
+      &known));
+  if (!known) {
+    return iree_ok_status();
+  }
+  loom_symbolic_expr_t selected = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_symbolic_expr_value(&state->expression_context,
+                               origin.sources[condition ? 0 : 1], &selected));
+  loom_symbolic_expr_t end = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_vector_memory_footprint_expr_add(state, &selected, extent, &end));
+  return loom_vector_memory_footprint_prove_le(state, &end, bound, out_proven);
+}
+
 static iree_status_t
 loom_vector_memory_footprint_prove_axis_upper_bound_from_origin_relation(
     loom_vector_memory_footprint_state_t* state,
@@ -829,6 +947,10 @@ loom_vector_memory_footprint_prove_axis_upper_bound_from_origin_relation(
   }
   IREE_RETURN_IF_ERROR(
       loom_vector_memory_footprint_prove_le(state, &end, &bound, out_proven));
+  if (!*out_proven) {
+    IREE_RETURN_IF_ERROR(loom_vector_memory_footprint_prove_guarded_origin(
+        state, origin_value, extent, &bound, out_proven));
+  }
   if (*out_proven) {
     return iree_ok_status();
   }

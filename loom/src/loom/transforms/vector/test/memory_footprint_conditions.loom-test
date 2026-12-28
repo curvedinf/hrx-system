@@ -493,3 +493,59 @@ func.def @guarded_cast_proof_stays_local(%storage: buffer, %raw: index) {
   test.use %joined : i32
   func.return
 }
+
+// ====
+
+// Only the second result of the lookup carries the live row bound.
+func.def @guarded_yielded_row(%buffer: buffer, %base: offset, %raw: index, %count: index, %live: i1, %other: i1) {
+  %rows = index.assume %count [range(%count, 0, 1024)] : index
+  %row = index.assume %raw [range(%raw, 0, 1024)] : index
+  %view = buffer.view %buffer[%base] : buffer -> view<[%rows]x4xi32>
+  %zero = index.constant 0 : index
+  %bad, %src = scf.if %live -> (index, index) {
+    %safe = index.assume %row [lt(%row, %rows)] : index
+    scf.yield %rows, %safe : index, index
+  } else {
+    scf.yield %zero, %rows : index, index
+  }
+  scf.if %live {
+    %v = vector.load %view[%src, %zero] : view<[%rows]x4xi32> -> vector<4xi32>
+    test.use %v : vector<4xi32>
+    // ERROR@+1: SUBRANGE/024 "view.load" "upper bound"
+    %bad_row = view.load %view[%bad, %zero] : view<[%rows]x4xi32> -> i32
+    test.use %bad_row : i32
+  }
+  scf.if %other {
+    // ERROR@+1: SUBRANGE/011 {op_name="vector.load", view_axis="0"}
+    %v = vector.load %view[%src, %zero] : view<[%rows]x4xi32> -> vector<4xi32>
+    test.use %v : vector<4xi32>
+  }
+  func.return
+}
+
+// ====
+
+// A bound on the starting element cannot establish a wider packet.
+func.def @guarded_else_yield(%buffer: buffer, %base: offset, %raw: index, %count: index, %skip: i1) {
+  %length = index.assume %count [range(%count, 0, 1024)] : index
+  %pos = index.assume %raw [range(%raw, 0, 1024)] : index
+  %view = buffer.view %buffer[%base] : buffer -> view<[%length]xi32>
+  %src = scf.if %skip -> (index) {
+    scf.yield %length : index
+  } else {
+    %safe = index.assume %pos [lt(%pos, %length)] : index
+    scf.yield %safe : index
+  }
+  scf.if %skip {
+    // ERROR@+1: SUBRANGE/024 "view.load" "upper bound"
+    %bad = view.load %view[%src] : view<[%length]xi32> -> i32
+    test.use %bad : i32
+  } else {
+    %ok = view.load %view[%src] : view<[%length]xi32> -> i32
+    test.use %ok : i32
+    // ERROR@+1: SUBRANGE/010 {op_name="vector.load", vector_extent="4"}
+    %wide = vector.load %view[%src] : view<[%length]xi32> -> vector<4xi32>
+    test.use %wide : vector<4xi32>
+  }
+  func.return
+}
