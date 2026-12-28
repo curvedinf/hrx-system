@@ -7,7 +7,14 @@
 import json
 import unittest
 
-from tools.mi100.dispatch_delta import Event, align, compare, decisions, summarize
+from tools.mi100.dispatch_delta import (
+    Event,
+    align,
+    compare,
+    decisions,
+    summarize,
+    timing,
+)
 
 
 class DeltaTest(unittest.TestCase):
@@ -17,7 +24,7 @@ class DeltaTest(unittest.TestCase):
         self.f = Event("__launch_fusion_4", (7, 1, 1), (64, 1, 1), 10, 29, 190, 1)
 
     def test_single_capture_preserves_local_clocks_and_asymmetry(self):
-        def record(session, buffer, step, start, name):
+        def record(session, buffer, step, start, name, ticks=10):
             return json.dumps(
                 dict(
                     type="dispatch_event",
@@ -30,22 +37,32 @@ class DeltaTest(unittest.TestCase):
                     workgroup_count=[8, 1, 1],
                     workgroup_size=[64, 1, 1],
                     start_tick=start,
-                    end_tick=start + 10,
-                    duration_ns=400,
+                    end_tick=start + ticks,
+                    duration_ns=40 * ticks,
                     command_index=0,
                 )
             )
 
         rows = [
             record(1, 1, 9, 20, "left"),
-            record(2, 4, 12, 5000, "left"),
+            record(2, 4, 12, 5000, "left", 12),
             record(2, 4, 13, 5050, "right"),
         ]
         paired, single = summarize(rows, 2)["graphs"]
         self.assertTrue(paired["balanced_ranks"])
-        self.assertEqual(paired["mean_span_ns"], 400)
+        self.assertEqual(paired["mean_span_ns"], 440)
+        self.assertEqual(paired["rank_mean_span_range_ns"], 80)
+        self.assertEqual([r["mean_span_ns"] for r in paired["ranks"]], [400, 480])
+        self.assertEqual(paired["kernels"][0]["rank_mean_total_range_ns"], 80)
         self.assertEqual(paired["kernels"][0]["calls_per_submission"], 1)
         self.assertFalse(single["balanced_ranks"])
+        self.assertIsNone(single["rank_mean_span_range_ns"])
+        self.assertIsNone(single["kernels"][0]["rank_mean_total_range_ns"])
+        # Different replay counts cannot qualify for a rank-to-rank spread.
+        replay = summarize(rows + [record(1, 1, 15, 50, "left", 14)], 2)
+        paired = replay["graphs"][0]
+        self.assertEqual(paired["ranks"][0]["mean_span_ns"], 480)
+        self.assertIsNone(paired["rank_mean_span_range_ns"])
         with self.assertRaisesRegex(ValueError, "ranks"):
             summarize(rows, 4)
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -74,6 +91,33 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual(report["pairs"][0]["delta_ns_per_rank_step"], -10)
         self.assertEqual(report["baseline"]["gap_minus_overlap_ns"], 40)
         self.assertEqual(report["candidate"]["span_ns"], 190)
+
+    def test_intervals_with_idle_time_and_three_way_overlap(self):
+        def interval(begin, end):
+            return self.a._replace(start=begin, end=end, ns=40 * (end - begin))
+
+        stats = timing(
+            [
+                interval(8, 13),
+                interval(10, 11),
+                interval(0, 4),
+                interval(9, 12),
+                interval(13, 14),
+            ]
+        )
+        # The gap [4, 8) cancels out the extra busy ticks, even though
+        # three distinct ticks have concurrent dispatches.
+        self.assertEqual(stats["gap_minus_overlap_ns"], 0)
+        self.assertEqual(stats["idle_ns"], 160)
+        self.assertEqual(stats["extra_busy_ns"], 160)
+        self.assertEqual(stats["concurrent_ns"], 120)
+        self.assertEqual(stats["covered_ns"], 400)
+        self.assertEqual(stats["span_ns"], 560)
+        self.assertEqual(stats["busy_ns"], 560)
+        with self.assertRaisesRegex(ValueError, "clock"):
+            timing([self.a._replace(start=float("nan"))])
+        with self.assertRaisesRegex(ValueError, "missing submissions"):
+            compare({1: []}, {1: []})
 
     def report(self, first, second, kind, exchange):
         row = {

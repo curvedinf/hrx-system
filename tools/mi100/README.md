@@ -339,3 +339,33 @@ To recompute each comparison from its two raw JSONL captures, run
 python3 -m tools.mi100.dispatch_delta control.jsonl candidate.jsonl \
   --steps 26 --minimum-dispatches 500
 ```
+
+## Accounting for device activity
+
+`dispatch_delta --summarize` now includes a [per-rank breakdown](results/2026-12-28-ranks.csv).
+For each submission, it takes the union of dispatch intervals on the
+same device clock. The span extends from the first start to the last end.
+Coverage plus idle time equals this span. Coverage plus extra busy time
+equals the sum of dispatch durations. Concurrent time counts each interval
+with at least two dispatches active once, regardless of overlap depth.
+The spread of rank means measures duration differences across devices.
+It is available only for graphs with equal numbers of submissions on
+every rank. It cannot measure the difference in absolute start times
+without synchronized clocks.
+
+The original arms use the baseline build with fusion enabled. Round 40
+has a single full prefill observation per rank for each arm. Pre-calibration,
+the intermediate policy, and calibration have identical 2,041-dispatch
+prefill sequences. Spans were 632.57, 681.20 and 825.92 ms respectively.
+Large all-reduce time alone rose from 44.44 to 150.20 ms between the first
+and last captures. Single captures can vary substantially, so we retain
+all observations and use separate interleaved served runs for qualification.
+
+The Round 46 deployment profile recorded 0.923 ms of idle intervals and
+12.405 ms of covered dispatches per decode submission, with zero concurrent
+time. Even eliminating every such idle interval leaves 12.405 ms of device
+work against a 2.50 ms budget if dispatch durations stay fixed. These
+intervals exclude host work outside the command buffer. Device execution
+can include waiting inside collective kernels. For full prefill, the
+range across ranks of total large all-reduce duration was 13.97 ms on
+the original build and 35.86 ms in the deployment capture.

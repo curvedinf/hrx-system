@@ -250,17 +250,39 @@ def align(before, after, selected=None, distance=3):
 
 
 def timing(events):
+    """Sweep one device clock. Concurrent intervals count once in coverage."""
     if any(e.ns <= 0 or not math.isfinite(e.ns) or e.end <= e.start for e in events):
         raise ValueError("invalid dispatch duration")
     ticks = sum(e.end - e.start for e in events)
     busy = sum(e.ns for e in events)
-    if ticks <= 0 or busy <= 0:
+    if ticks <= 0 or busy <= 0 or not math.isfinite(ticks + busy):
         raise ValueError("invalid sample clock")
-    span = (max(e.end for e in events) - min(e.start for e in events)) * busy / ticks
+    # A workgroup schedule can start out of command order. A three-way
+    # overlap contributes one tick of concurrent wall time and two extra
+    # ticks to the sum of dispatch durations.
+    boundaries = [(e.start, 1) for e in events]
+    boundaries.extend((e.end, -1) for e in events)
+    boundaries.sort()
+    last = boundaries[0][0]
+    active = idle = concurrent = 0
+    for tick, delta in boundaries:
+        if not active:
+            idle += tick - last
+        elif active > 1:
+            concurrent += tick - last
+        active += delta
+        last = tick
+    span_ticks = last - boundaries[0][0]
+    covered = span_ticks - idle
+    span = span_ticks * busy / ticks
     return {
         "dispatches": len(events),
         "busy_ns": busy,
         "span_ns": span,
+        "covered_ns": covered * busy / ticks,
+        "idle_ns": idle * busy / ticks,
+        "concurrent_ns": concurrent * busy / ticks,
+        "extra_busy_ns": (ticks - covered) * busy / ticks,
         "gap_minus_overlap_ns": span - busy,
     }
 
@@ -286,6 +308,8 @@ def compare(a, b, selected=None, distance=3, *, same_graph=False):
                 total.append(timing(events))
     rows = []
     count = len(totals[0])
+    if not count:
+        raise ValueError("missing submissions")
     for key, pairs in groups.items():
         x, y = map(sum, zip(*pairs))
         rows.append(
@@ -366,32 +390,64 @@ def summarize(lines, ranks):
         complete = set(per_rank) == sessions and len(set(per_rank.values())) == 1
         totals = collections.Counter()
         calls = collections.Counter()
+        kernel_times = collections.defaultdict(collections.Counter)
+        by_rank = collections.defaultdict(list)
         details = []
         for session, buffer, submission, events in runs:
+            stats = timing(events)
+            by_rank[session].append(stats)
             details.append(
                 {
                     "session": session,
                     "buffer": buffer,
                     "submission": submission,
-                    **timing(events),
+                    **stats,
                 }
             )
             for e in events:
                 totals[e.name] += e.ns
+                kernel_times[e.name][session] += e.ns
                 calls[e.name] += 1
+
+        # No cross-device timestamp differences. A spread of mean durations
+        # reveals imbalance, without needing host clock fits or pairing
+        # submission IDs between devices.
+        def means(samples):
+            return {
+                f"mean_{key}": statistics.mean(row[key] for row in samples)
+                for key in samples[0]
+                if key.endswith("_ns")
+            }
+
+        def spread(values):
+            return max(values) - min(values) if complete else None
+
+        ranks_summary = [
+            {"session": rank, "submissions": len(samples), **means(samples)}
+            for rank, samples in sorted(by_rank.items())
+        ]
         graphs.append(
             {
                 "dispatches": len(signature),
                 "rank_submissions": len(runs),
                 "balanced_ranks": complete,
-                "mean_span_ns": statistics.mean(row["span_ns"] for row in details),
-                "mean_busy_ns": statistics.mean(row["busy_ns"] for row in details),
+                **means(details),
+                "ranks": ranks_summary,
+                "rank_mean_span_range_ns": spread(
+                    [row["mean_span_ns"] for row in ranks_summary]
+                ),
                 "kernels": [
                     {
                         "name": name,
                         "calls_per_submission": calls[name] // len(runs),
                         "mean_total_ns": ns / len(runs),
                         "mean_per_call_ns": ns / calls[name],
+                        "rank_mean_total_range_ns": spread(
+                            [
+                                total / per_rank[rank]
+                                for rank, total in kernel_times[name].items()
+                            ]
+                        ),
                     }
                     for name, ns in totals.most_common()
                 ],
