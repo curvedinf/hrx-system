@@ -101,3 +101,40 @@ func.def @explicit_conversion_policy(%byte: i8, %bytes: vector<3xi8>) -> (f16, v
   %bfloat = vector.fptrunc<daz> %vector_wide : vector<3xf32> to vector<3xbf16>
   func.return %half, %bfloat : f16, vector<3xbf16>
 }
+
+// ====
+
+// An integer round trip through a float format that represents every source
+// value exactly returns the original value. Inexact intermediate formats keep
+// the conversion chain.
+// RUN: pass combine
+func.def @exact_roundtrips(%signed_byte: i8, %signed_half: i16, %bounded_word: i32, %unsigned_bounded: i32, %unbounded_word: i32, %bytes: vector<5xi8>, %words: vector<3xi32>) -> (i8, i16, i32, i32, i32, vector<5xi8>, vector<3xi32>) {
+  %byte_float = scalar.sitofp %signed_byte : i8 to f32
+  %byte_roundtrip = scalar.fptosi %byte_float : f32 to i8
+  %half_float = scalar.sitofp %signed_half : i16 to f32
+  %half_roundtrip = scalar.fptosi %half_float : f32 to i16
+  %bounded = scalar.assume %bounded_word [range(%bounded_word, -16777216, 16777216)] : i32
+  %word_float = scalar.sitofp %bounded : i32 to f32
+  %word_roundtrip = scalar.fptosi %word_float : f32 to i32
+  %ubounded = scalar.assume %unsigned_bounded [range(%unsigned_bounded, 0, 16777216)] : i32
+  %uword_float = scalar.uitofp %ubounded : i32 to f32
+  %uword_roundtrip = scalar.fptoui %uword_float : f32 to i32
+  %nonexact_float = scalar.sitofp %unbounded_word : i32 to f32
+  %nonexact_roundtrip = scalar.fptosi %nonexact_float : f32 to i32
+  %vector_byte_float = vector.sitofp %bytes : vector<5xi8> to vector<5xf32>
+  %vector_byte_roundtrip = vector.fptosi %vector_byte_float : vector<5xf32> to vector<5xi8>
+  %vector_word_float = vector.sitofp %words : vector<3xi32> to vector<3xf32>
+  %vector_word_roundtrip = vector.fptosi %vector_word_float : vector<3xf32> to vector<3xi32>
+  func.return %byte_roundtrip, %half_roundtrip, %word_roundtrip, %uword_roundtrip, %nonexact_roundtrip, %vector_byte_roundtrip, %vector_word_roundtrip : i8, i16, i32, i32, i32, vector<5xi8>, vector<3xi32>
+}
+
+// ----
+func.def @exact_roundtrips(%signed_byte: i8, %signed_half: i16, %bounded_word: i32, %unsigned_bounded: i32, %unbounded_word: i32, %bytes: vector<5xi8>, %words: vector<3xi32>) -> (i8, i16, i32, i32, i32, vector<5xi8>, vector<3xi32>) {
+  %bounded = scalar.assume %bounded_word [range(%bounded_word, -16777216, 16777216)] : i32
+  %ubounded = scalar.assume %unsigned_bounded [range(%unsigned_bounded, 0, 16777216)] : i32
+  %nonexact_float = scalar.sitofp %unbounded_word : i32 to f32
+  %nonexact_roundtrip = scalar.fptosi %nonexact_float : f32 to i32
+  %vector_word_float = vector.sitofp %words : vector<3xi32> to vector<3xf32>
+  %vector_word_roundtrip = vector.fptosi %vector_word_float : vector<3xf32> to vector<3xi32>
+  func.return %signed_byte, %signed_half, %bounded, %ubounded, %nonexact_roundtrip, %bytes, %vector_word_roundtrip : i8, i16, i32, i32, i32, vector<5xi8>, vector<3xi32>
+}

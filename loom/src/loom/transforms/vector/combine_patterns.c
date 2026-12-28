@@ -259,6 +259,47 @@ static iree_status_t loom_vector_combine_sink_conversion_through_splat(
   return loom_vector_combine_replace_with_value(rewriter, op, replacement);
 }
 
+// Recognizes an integer -> float -> integer round trip whose intermediate
+// element format represents every source lane exactly.
+static bool loom_vector_combine_match_exact_float_roundtrip(
+    loom_op_t* op, loom_op_t* defining_op, loom_rewriter_t* rewriter,
+    loom_value_id_t* out_source) {
+  const bool signed_integer = loom_vector_fptosi_isa(op);
+  if (!signed_integer && !loom_vector_fptoui_isa(op)) {
+    return false;
+  }
+  if (signed_integer ? !loom_vector_sitofp_isa(defining_op)
+                     : !loom_vector_uitofp_isa(defining_op)) {
+    return false;
+  }
+  const loom_value_id_t source = signed_integer
+                                     ? loom_vector_sitofp_input(defining_op)
+                                     : loom_vector_uitofp_input(defining_op);
+  const loom_type_t source_type =
+      loom_module_value_type(rewriter->module, source);
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_op_const_results(op)[0]);
+  if (!loom_type_equal(source_type, result_type)) {
+    return false;
+  }
+  const loom_type_t intermediate_type = loom_module_value_type(
+      rewriter->module, loom_op_const_results(defining_op)[0]);
+  const loom_float_integer_conversion_kind_t kind =
+      signed_integer ? LOOM_FLOAT_INTEGER_CONVERSION_SIGNED
+                     : LOOM_FLOAT_INTEGER_CONVERSION_UNSIGNED;
+  const loom_scalar_type_set_t exact_types =
+      loom_value_facts_integer_exact_float_types(
+          (loom_scalar_type_t)loom_type_element_type(source_type), kind,
+          loom_rewriter_value_facts(rewriter, source));
+  if (!loom_scalar_type_set_contains(
+          exact_types,
+          (loom_scalar_type_t)loom_type_element_type(intermediate_type))) {
+    return false;
+  }
+  *out_source = source;
+  return true;
+}
+
 iree_status_t loom_vector_combine_conversion(loom_op_t* op,
                                              loom_rewriter_t* rewriter,
                                              bool allow_bitfield,
@@ -271,6 +312,14 @@ iree_status_t loom_vector_combine_conversion(loom_op_t* op,
   loom_op_t* defining_op =
       loom_rewriter_value_defining_op(rewriter, outer_input);
   if (defining_op == NULL) {
+    return iree_ok_status();
+  }
+  loom_value_id_t exact_roundtrip_source = LOOM_VALUE_ID_INVALID;
+  if (loom_vector_combine_match_exact_float_roundtrip(
+          op, defining_op, rewriter, &exact_roundtrip_source)) {
+    IREE_RETURN_IF_ERROR(loom_vector_combine_replace_with_value(
+        rewriter, op, exact_roundtrip_source));
+    *out_changed = true;
     return iree_ok_status();
   }
   if (loom_vector_splat_isa(defining_op)) {
@@ -837,6 +886,14 @@ static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_TRUNCI,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FPTOSI,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FPTOUI,
         .match_and_rewrite = loom_vector_conversion_chain_pattern,
     },
     {
