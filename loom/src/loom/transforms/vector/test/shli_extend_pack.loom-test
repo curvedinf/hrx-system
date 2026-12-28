@@ -63,3 +63,50 @@ func.def @keep_i8_shift(%source: vector<4xi8>) -> (vector<4xi32>) {
   %result = vector.shli %wide, %shift : vector<4xi32>
   func.return %result : vector<4xi32>
 }
+
+// ====
+
+func.def @bytes(%lo: vector<4xi8>, %hi: vector<4xi8>) -> (vector<4xi16>) {
+  %lower = vector.extui %lo : vector<4xi8> to vector<4xi16>
+  %widen = vector.extsi %hi : vector<4xi8> to vector<4xi16>
+  %bits = vector.splati 8 : vector<4xi16>
+  %upper = vector.shli %widen, %bits : vector<4xi16>
+  %result = vector.ori %upper, %lower : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ----
+func.def @bytes(%lo: vector<4xi8>, %hi: vector<4xi8>) -> (vector<4xi16>) {
+  %8 = vector.interleave<0> %lo, %hi : vector<4xi8>, vector<4xi8> -> vector<8xi8>
+  %result = vector.bitcast %8 : vector<8xi8> to vector<4xi16>
+  func.return %result : vector<4xi16>
+}
+
+// ====
+
+func.def @halves(%lo: vector<4xi16>, %hi: vector<4xi16>) -> (vector<4xi32>) {
+  %lower = vector.extui %lo : vector<4xi16> to vector<4xi32>
+  %widen = vector.extui %hi : vector<4xi16> to vector<4xi32>
+  %bits = vector.splati 16 : vector<4xi32>
+  %upper = vector.shli %widen, %bits : vector<4xi32>
+  %result = vector.ori %lower, %upper : vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ----
+func.def @halves(%lo: vector<4xi16>, %hi: vector<4xi16>) -> (vector<4xi32>) {
+  %8 = vector.interleave<0> %lo, %hi : vector<4xi16>, vector<4xi16> -> vector<8xi16>
+  %result = vector.bitcast %8 : vector<8xi16> to vector<4xi32>
+  func.return %result : vector<4xi32>
+}
+
+// ====
+
+func.def @signed_low(%lo: vector<4xi8>, %hi: vector<4xi8>) -> (vector<4xi16>) {
+  %lower = vector.extsi %lo : vector<4xi8> to vector<4xi16>
+  %widen = vector.extsi %hi : vector<4xi8> to vector<4xi16>
+  %bits = vector.splati 8 : vector<4xi16>
+  %upper = vector.shli %widen, %bits : vector<4xi16>
+  %result = vector.ori %lower, %upper : vector<4xi16>
+  func.return %result : vector<4xi16>
+}
