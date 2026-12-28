@@ -66,6 +66,23 @@ test. No end-to-end performance claim is made in this revision.
   the single `combine` pass have no separate control, and `loom-benchmark` and
   `loom-serve` do not expose the flag.
 
+- **Phase 12 vector division (partial):** `vector.divsi`, `divui`, `remsi` and
+  `remui` reduce a uniform divisor with the scalar rules' guards. An unsigned
+  power-of-two divisor becomes a shift and its remainder a mask, one and minus
+  one fold to identities or a negation, a value proven nonzero divides itself,
+  and non-negative signed operands take their unsigned form. Still open: a
+  signed power-of-two divisor of unknown sign, and non-power-of-two divisors,
+  which only the target lowering rules own today. Test:
+  `//loom/src/loom/ops/vector/test:integer_division`.
+- **Phase 12 dot-product recognition (investigated, unchanged):** the
+  `vector.dotf` formation is restricted to f32 because that is the only
+  operand type every target lowers. Allowing f64 forms a dot that the MI100
+  target rejects (`amdgpu.dotf.lhs_type`), and f16 and bf16 do not form on
+  gfx908 because the policy query uses the scalar result's lane domain. Widening
+  the recognition needs a target capability contract for dot operand types.
+  `vector.dot2f` is not formed from source because its result does not promise
+  ordered f32 fused multiply-adds.
+
 Also landed but not sufficient to check an item: float and integer
 conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
 iota-base gather canonicalization and fact-proven uniform gather sharing
