@@ -769,13 +769,23 @@ ROCR_VISIBLE_DEVICES=0 "$out/max" > "$out/max.csv"
 ## Offline attribution, counters and tuning tables
 
 The compiler pass-report artifact now records `duration_ns`,
-`arena_used_bytes`, and `arena_reserved_bytes` for every invocation. Use
-`tools.mi100.compiler_attribution.summarize_pass_report` to aggregate time and
-arena use per pass, `check_budget` to enforce compilation-time and memory
+`arena_used_bytes`, and `arena_reserved_bytes` for every invocation.
+`loom-opt --pass-report=json` writes it to stderr, and
+`loom-compile --pass-report=json --pass-report-output=path` collects it from
+the complete artifact pipeline, including target specialization and lowering.
+Use `tools.mi100.compiler_attribution.summarize_pass_report` to aggregate time
+and arena use per pass, `check_budget` to enforce compilation-time and memory
 thresholds, and `summarize_instruction_mix` to combine static and dynamic
 instruction counts from a compile report. `bootstrap_confidence_interval`
 provides a deterministic mean interval for repeated measurements; it is a
 stability diagnostic, not a replacement for matched hardware experiments.
+
+`//tools/mi100:compile_budget_test` runs in the CPU presubmit gate. It compiles
+four gfx908 fixtures with `loom-compile` and enforces the arena ceilings with
+`check_budget`. The arena ceilings are deterministic and leave about twice the
+current high-water mark for intentional growth; the duration ceilings are
+deliberately loose because they only need to catch runaway passes and hangs,
+not machine-speed variation.
 
 `tools.mi100.counter_gate.summarize_counters` classifies numeric
 `profile_counter` payload fields by counter-name families: DRAM/HBM traffic,

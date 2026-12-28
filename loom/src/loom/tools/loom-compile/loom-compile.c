@@ -84,6 +84,13 @@ IREE_FLAG_NAMED(string, compile_report_output, "compile-report-output",
                 "stderr",
                 "Output path for --compile-report. Use 'stderr', 'stdout'/'-', "
                 "or a file path.");
+IREE_FLAG_NAMED(string, pass_report, "pass-report", "",
+                "Optional pass execution report format. Use 'json' or "
+                "empty/'none'. Reports include per-pass timing and arena "
+                "utilization.");
+IREE_FLAG_NAMED(string, pass_report_output, "pass-report-output", "stderr",
+                "Output path for --pass-report. Use 'stderr', 'stdout'/'-', "
+                "or a file path.");
 IREE_FLAG_LIST_NAMED(
     string, source_prefix_map, "source-prefix-map",
     "Remap source paths in diagnostics and serialized locations. Repeat as\n"
@@ -232,6 +239,29 @@ static iree_status_t loom_compile_make_artifact_manifest_path(
   return status;
 }
 
+static iree_status_t loom_compile_parse_pass_report_options(
+    loomc_pass_report_options_t* out_options, bool* out_enabled) {
+  *out_options = (loomc_pass_report_options_t){
+      .type = LOOMC_STRUCTURE_TYPE_PASS_REPORT_OPTIONS,
+      .structure_size = sizeof(*out_options),
+      .flags = LOOMC_PASS_REPORT_FLAG_TIMING,
+  };
+  const iree_string_view_t value =
+      iree_string_view_trim(iree_make_cstring_view(FLAG_pass_report));
+  if (iree_string_view_is_empty(value) ||
+      iree_string_view_equal(value, IREE_SV("none"))) {
+    *out_enabled = false;
+    return iree_ok_status();
+  }
+  if (iree_string_view_equal(value, IREE_SV("json"))) {
+    *out_enabled = true;
+    return iree_ok_status();
+  }
+  return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                          "unsupported --pass-report mode '%.*s'",
+                          (int)value.size, value.data);
+}
+
 static iree_status_t loom_compile_parse_manifest_options(
     iree_allocator_t allocator, loomc_artifact_manifest_options_t* out_options,
     bool* out_enabled, iree_string_view_t* out_output_path,
@@ -349,6 +379,8 @@ typedef struct loom_compile_artifacts_t {
   const loomc_artifact_t* manifest;
   // Optional compile report sidecar.
   const loomc_artifact_t* report;
+  // Optional pass report sidecar.
+  const loomc_artifact_t* pass_report;
 } loom_compile_artifacts_t;
 
 static iree_status_t loom_compile_select_artifacts(
@@ -366,11 +398,16 @@ static iree_status_t loom_compile_select_artifacts(
         loomc_string_view_equal(
             artifact->format,
             loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_COMPILE_REPORT_TEXT));
+    const bool is_pass_report = loomc_string_view_equal(
+        artifact->format,
+        loomc_make_cstring_view(LOOMC_ARTIFACT_FORMAT_PASS_REPORT_JSON));
     const loomc_artifact_t** slot = NULL;
     if (is_manifest) {
       slot = &out_artifacts->manifest;
     } else if (is_report) {
       slot = &out_artifacts->report;
+    } else if (is_pass_report) {
+      slot = &out_artifacts->pass_report;
     } else if (artifact->kind == LOOMC_ARTIFACT_KIND_EXECUTABLE) {
       slot = &out_artifacts->primary;
     }
@@ -437,6 +474,9 @@ static void loom_compile_print_agents_markdown(FILE* stream) {
       "  --artifact-manifest=summary \\",
       "  --emit-artifact-manifest=manifest.json \\",
       "  --compile-report=summary --compile-report-output=report.json",
+      "loom-compile program.loom --target=amdgpu:gfx908 \\",
+      "  --output=program.hsaco --pass-report=json \\",
+      "  --pass-report-output=pass-report.json",
       "loom-compile-report show report.json",
       "loom-compile-report diff baseline.json report.json",
       "loom-compile-report suggest report.json",
@@ -535,13 +575,19 @@ int main(int argc, char** argv) {
   loom_tooling_loomc_pass_trace_t pass_trace = {0};
 
   loomc_compile_report_options_t report_options = {0};
+  loomc_pass_report_options_t pass_report_options = {0};
   loomc_artifact_manifest_options_t manifest_options = {0};
   bool report_enabled = false;
+  bool pass_report_enabled = false;
   bool manifest_enabled = false;
 
   if (iree_status_is_ok(status)) {
     status =
         loom_compile_parse_report_options(&report_options, &report_enabled);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_compile_parse_pass_report_options(&pass_report_options,
+                                                    &pass_report_enabled);
   }
   if (iree_status_is_ok(status)) {
     status = loom_compile_parse_manifest_options(
@@ -578,6 +624,11 @@ int main(int argc, char** argv) {
             .active = report_enabled,
             .flag_name = IREE_SV("--compile-report-output"),
             .path = iree_make_cstring_view(FLAG_compile_report_output),
+        },
+        {
+            .active = pass_report_enabled,
+            .flag_name = IREE_SV("--pass-report-output"),
+            .path = iree_make_cstring_view(FLAG_pass_report_output),
         },
         loom_tooling_pass_trace_output_path_from_flags(),
     };
@@ -689,6 +740,15 @@ int main(int argc, char** argv) {
           loomc_string_view_from_iree(report_output_path);
     }
   }
+  if (pass_report_enabled) {
+    const iree_string_view_t pass_report_output_path =
+        iree_make_cstring_view(FLAG_pass_report_output);
+    if (!loom_tooling_output_path_is_stdout(pass_report_output_path) &&
+        !iree_string_view_equal(pass_report_output_path, IREE_SV("stderr"))) {
+      pass_report_options.identifier =
+          loomc_string_view_from_iree(pass_report_output_path);
+    }
+  }
   manifest_options.next = report_enabled ? &report_options : NULL;
   loomc_emit_options_t emit_options = {
       .type = LOOMC_STRUCTURE_TYPE_EMIT_OPTIONS,
@@ -703,12 +763,15 @@ int main(int argc, char** argv) {
   if (!loom_tooling_output_path_is_stdout(output_path)) {
     emit_options.identifier = loomc_string_view_from_iree(output_path);
   }
-  pass_trace.options.next = sanitizer;
+  pass_report_options.next = sanitizer;
+  pass_trace.options.next =
+      pass_report_enabled ? (const void*)&pass_report_options : sanitizer;
   loomc_compile_artifact_options_t compile_options = {
       .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
       .structure_size = sizeof(compile_options),
-      .next = pass_trace.output.enabled ? (const void*)&pass_trace.options
-                                        : sanitizer,
+      .next = pass_trace.output.enabled  ? (const void*)&pass_trace.options
+              : pass_report_enabled      ? (const void*)&pass_report_options
+                                         : sanitizer,
       .roots = roots,
       .root_count = root_list.count,
       .excluded_roots = excluded_roots,
@@ -737,6 +800,12 @@ int main(int argc, char** argv) {
       status = loom_compile_write_artifact(
           artifacts.report, iree_make_cstring_view(FLAG_compile_report_output),
           allocator);
+    }
+    if (iree_status_is_ok(status) && pass_report_enabled &&
+        artifacts.pass_report) {
+      status = loom_compile_write_artifact(
+          artifacts.pass_report,
+          iree_make_cstring_view(FLAG_pass_report_output), allocator);
     }
     if (iree_status_is_ok(status) && compile_succeeded) {
       status = loom_compile_write_artifact(artifacts.primary, output_path,

@@ -24,6 +24,13 @@ test. No end-to-end performance claim is made in this revision.
   Tests:
   `//loom/src/loom/pass:report_test`,
   `//tools/mi100:compiler_attribution_test`.
+- **Phase 22 compile budgets:** `loom-compile --pass-report=json` now emits
+  the timed, per-pass-arena pass report artifact, matching `loom-opt`. The new
+  `//tools/mi100:compile_budget_test` compiles four gfx908 fixtures and
+  enforces memory and time ceilings through
+  `compiler_attribution.check_budget`; it is part of the CPU presubmit gate.
+  Test: `//tools/mi100:compile_budget_test`,
+  `//loom/src/loom/tools/loom-compile:execution_test`.
 - **Phase 3 specialization growth:** a regression test builds command-program
   products with up to 64 programs that each launch the same 16 kernels through
   one shared helper, and asserts that kernel requests follow the distinct
@@ -103,7 +110,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **21 of 239 task items checked**, 218
+Checklist status after this revision: **22 of 239 task items checked**, 217
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -565,7 +572,7 @@ schedules remains incomplete.
 - [ ] Production-scale numerical validation beyond generated output digests.
 - [ ] Additional unmodified upstream models.
 - [ ] Cross-target portability qualification.
-- [ ] Continuous compilation-time and memory regression enforcement.
+- [x] Continuous compilation-time and memory regression enforcement.
 - [ ] Reach the 400 decode and 4,000 prefill tok/s performance objectives.
 
 ## Remaining work prioritized by actual measurements

@@ -308,6 +308,27 @@ iree_py_test(
 )
 
 iree_py_test(
+    name = "compile_budget_test",
+    srcs = ["compile_budget_test.py"],
+    args = [
+        "$(rootpath //loom/src/loom/tools/loom-compile:loom-compile)",
+        "$(rootpath //loom/src/loom/transforms/kernel/test:state_execution.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:shared_projection.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:masked_rows.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:masked_prefix.loom)",
+    ],
+    data = [
+        "//loom/src/loom/tools/loom-compile",
+        "//loom/src/loom/transforms/kernel/test:state_execution.loom",
+        "//loom/src/loom/transforms/scf/test:masked_prefix.loom",
+        "//loom/src/loom/transforms/scf/test:masked_rows.loom",
+        "//loom/src/loom/transforms/scf/test:shared_projection.loom",
+    ],
+    main = "compile_budget_test.py",
+    deps = [":compiler_attribution"],
+)
+
+iree_py_test(
     name = "kernel_resource_test",
     srcs = ["kernel_resource_test.py"],
     args = [
@@ -334,6 +355,7 @@ test_suite(
     name = "compiler_gate_tests",
     tests = [
         ":c1_timings_test",
+        ":compile_budget_test",
         ":compiler_attribution_test",
         ":counter_gate_test",
         ":dispatch_delta_test",

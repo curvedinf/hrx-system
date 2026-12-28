@@ -199,6 +199,56 @@
           "exists": false
         }
       ]
+    },
+    {
+      "name": "rejects unknown pass report mode",
+      "run": {
+        "tool": "loom-compile",
+        "args": ["--pass-report=xml"]
+      },
+      "exit": 1,
+      "stderr": {
+        "contains": ["unsupported --pass-report mode 'xml'"]
+      }
+    },
+    {
+      "name": "rejects artifact and pass report output sharing stdout",
+      "run": {
+        "tool": "loom-compile",
+        "args": [
+          "--output=-",
+          "--target=amdgpu:gfx908",
+          "--pass-report=json",
+          "--pass-report-output=stdout"
+        ]
+      },
+      "exit": 1,
+      "stderr": {"contains": ["--output and --pass-report-output cannot both write to stdout"]}
+    },
+    {
+      "name": "writes a timed pass report beside the artifact",
+      "run": {
+        "tool": "loom-compile",
+        "args": [
+          "--target=amdgpu:gfx908",
+          "--output={tmp}/kernel.hsaco",
+          "--pass-report=json",
+          "--pass-report-output={tmp}/pass-report.json"
+        ],
+        "stdin": {
+          "text": "kernel.def @kernel() {\n  %one = index.constant 1 : index\n  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index\n} launch() {\n  kernel.return\n}\n"
+        }
+      },
+      "exit": 0,
+      "stdout": {"empty": true},
+      "stderr": {"empty": true},
+      "files": [
+        {"path": "{tmp}/kernel.hsaco", "non_empty": true},
+        {
+          "path": "{tmp}/pass-report.json",
+          "contains": ["\"invocations\"", "\"duration_ns\"", "\"arena_used_bytes\""]
+        }
+      ]
     }
   ]
 }
