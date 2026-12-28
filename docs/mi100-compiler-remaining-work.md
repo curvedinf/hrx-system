@@ -35,6 +35,10 @@ test. No end-to-end performance claim is made in this revision.
   the capture command and the 32/64-byte request caveat are in
   `tools/mi100/README.md#hardware-counter-capture`. Test:
   `//tools/mi100:hardware_counters_test`.
+- **Phase 2 dispatch geometry:** `tools/mi100/dispatch_delta.py` preserves
+  profiler event metadata, resolves native aliases and direct and indirect
+  dispatches, classifies dynamic launch geometry and summarizes repeated
+  launches. Test: `//tools/mi100:dispatch_delta_test`.
 - **Phase 22 compile budgets:** `loom-compile --pass-report=json` now emits
   the timed, per-pass-arena pass report artifact, matching `loom-opt`. The new
   `//tools/mi100:compile_budget_test` compiles four gfx908 fixtures and
@@ -89,18 +93,34 @@ test. No end-to-end performance claim is made in this revision.
   a load before the loop and a store after it, report the `recurrent` idiom,
   and keep the row-like fusion match class for those bodies. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_match`.
+- **Phase 4 activation and normalization:** kernel body facts classify an
+  additive activation residual and a reduction flowing through subtraction,
+  multiplication, division, FMA, epsilon and inverse square root as distinct
+  idioms without relying on symbol names; the fusion policy prioritizes the
+  normalization idiom when an affine epilogue is present. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_match`.
 - **Phase 12 CSE:** common-subexpression elimination hashes and compares the
   two operands of a commutative binary operation as an unordered pair, so
   identical expressions from inlined calls with swapped operands share one
   result while noncommutative swaps remain distinct. Test:
   `//loom/src/loom/transforms/cleanup:cse_test`,
   `//loom/src/loom/transforms/cleanup/test:commutative_cse`.
+- **Phase 12 LICM:** entry-path PURE leaf operations hoist out of loops proven
+  nonempty without speculation, preserving loop-carried semantics. Tests:
+  `//loom/src/loom/transforms/loop/test:licm`,
+  `//loom/src/loom/transforms/loop/test:licm_fact_identity`.
 - **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
   forwarding, multiple forwarded values, redundant-load elimination and dead
   producer-store elimination for intermediates proven private to a launch
   pair, in the command-plan fusion path. Tests:
   `launch_fusion_forward_multi.loom-test`,
   `launch_fusion_forward_private.loom-test`.
+- **Phase 7 vector broadcasts:** lane-access and vector-footprint recognition
+  covers rank-1 vector loads and stores with one global or local x lane axis
+  and zero trailing origins. Subgroup broadcasts emit directly; wider launches
+  use a workgroup scalar-element staging view, with load-byte and storage
+  estimates. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_broadcast`.
 - **Phase 21 tuning framework:** `tools/mi100/kernel_tuning.py` extracts
   features from compile reports, generates a bounded deterministic schedule
   space (threads, vector width, unroll, pipeline depth, prefetch, split-K,
@@ -115,6 +135,16 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/target/reporting:format_test`,
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:dispatch_delta_test`.
+- **Phase 22 predicted resources, cost and memory:**
+  `loom/py/loom/reporting/compile_report_resources.py` compares scheduled
+  pressure peaks with final register counts and overhead and planned spills
+  with materialized storage, stores and reloads. `tools/mi100/cost_model.py`
+  reports calibrated predicted execution-cost breakdowns and identifies missing
+  evidence. `tools/mi100/memory_delta.py` joins compile-report byte estimates
+  with recorded counter deltas without conflating their bases. Tests:
+  `//loom/py/loom/reporting:reporting_test`,
+  `//tools/mi100:cost_model_test`,
+  `//tools/mi100:memory_delta_test`.
 
 - **Phase 2 pass controls:** every pass in a target pipeline can be omitted by
   key through the pipeline options, the `loomc_disabled_pass_options_t`
@@ -172,7 +202,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **30 of 239 task items checked**, 209
+Checklist status after this revision: **38 of 239 task items checked**, 201
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -227,7 +257,7 @@ analysis remains conservative on more complicated programs.
 - [x] Per-pass compilation time and memory attribution.
 - [x] Comprehensive generated-instruction breakdowns.
 - [x] Actual DRAM traffic and cache-hit measurements using hardware counters.
-- [ ] Accurate dynamic dispatch geometry attribution.
+- [x] Accurate dynamic dispatch geometry attribution.
 - [ ] Comparable external references for every major computational family.
 - [ ] Automated qualification against both deployment tracks.
 - [x] Larger sample sizes and statistical confidence reporting.
@@ -256,8 +286,8 @@ The current matcher recognizes several structural patterns. Much of the
 planned computational provider architecture remains open.
 
 - [ ] Full computational expression canonicalization.
-- [ ] General activation and residual recognition.
-- [ ] General normalization recognition.
+- [x] General activation and residual recognition.
+- [x] General normalization recognition.
 - [ ] Complete GEMV and GEMM structural recognition.
 - [ ] Quantization and dequantization pipeline recognition.
 - [ ] Shared-input projection recognition across differing geometry.
@@ -313,7 +343,7 @@ The implemented broadcast cases cover a limited subset of possible exchanges.
 - [ ] Arbitrary lane-to-lane exchange recognition.
 - [ ] Shuffle and permutation selection.
 - [ ] General reduction-result forwarding.
-- [ ] Vector-valued subgroup exchanges.
+- [x] Vector-valued subgroup exchanges.
 - [ ] Workgroup-local intermediate allocation.
 - [ ] LDS lifetime sharing between fused operations.
 - [ ] Bank-conflict-aware intermediate placement.
@@ -389,7 +419,7 @@ hardware-qualifying those capabilities.
 **Status — Partial**
 
 - [x] Broader common-subexpression elimination across inlined regions.
-- [ ] Further loop-invariant code motion.
+- [x] Further loop-invariant code motion.
 - [ ] Symbolic address simplification.
 - [x] Remaining integer division and remainder reductions.
 - [ ] Expanded packed integer and FP16 arithmetic selection.
@@ -618,9 +648,9 @@ schedules remains incomplete.
 #### Diagnostics
 
 - [ ] Complete implementation alternatives for every candidate.
-- [ ] Detailed predicted execution cost breakdown.
-- [ ] Estimated versus observed memory savings.
-- [ ] Predicted versus actual resource consumption.
+- [x] Detailed predicted execution cost breakdown.
+- [x] Estimated versus observed memory savings.
+- [x] Predicted versus actual resource consumption.
 - [ ] Detailed fallback explanations across all optimization families.
 - [x] Prediction accuracy tracking.
 
