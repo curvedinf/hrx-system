@@ -148,6 +148,13 @@ IREE_API_EXPORT iree_status_t iree_hal_pool_resolve_binding(
     iree_hal_buffer_interface_t type,
     iree_hal_buffer_native_binding_slot_t* out_slot);
 
+// Resolves a slot against the buffer's own contract. Virtual reservations can
+// have a different binding layout from any of their physical backing pools.
+IREE_API_EXPORT iree_status_t iree_hal_buffer_resolve_binding(
+    const iree_hal_buffer_t* buffer, iree_hal_memory_scope_t scope,
+    iree_hal_buffer_interface_t type,
+    iree_hal_buffer_native_binding_slot_t* out_slot);
+
 // Returns captured public host access without traversing parent pools/topology.
 IREE_API_EXPORT iree_hal_pool_host_access_t
 iree_hal_pool_query_host_access(const iree_hal_pool_t* pool);
@@ -283,6 +290,10 @@ typedef struct iree_hal_memory_contract_t {
   struct {
     // Schema of prepared descriptors; meaningful only with nonzero granularity.
     iree_hal_memory_backend_type_t type;
+    // Set for sources whose device aliases preserve uncached access on
+    // every participating device. On a reservation this is a requirement
+    // checked both for declared sources and for replacement mappings.
+    bool device_uncached;
     // Captured geometry independent of payload allocation or installed aliases.
     iree_hal_pool_mapping_requirements_t requirements;
     // Backend-defined allocation classes that may back this source. A target

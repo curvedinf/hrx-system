@@ -89,6 +89,29 @@ class MemoryScopeTest : public ::testing::Test {
   iree_hal_memory_contract_t* contract_ = nullptr;
 };
 
+TEST_F(MemoryScopeTest, ResolvesBufferBindingsFromItsOwnContract) {
+  iree_hal_buffer_t buffer = {};
+  buffer.memory.contract = contract_;
+  contract_->scopes[2].bindings[IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS] = 3;
+  iree_hal_buffer_native_binding_slot_t slot = {};
+  IREE_ASSERT_OK(iree_hal_buffer_resolve_binding(
+      &buffer, scope(2), IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS, &slot));
+  EXPECT_EQ(slot.index, 3);
+  EXPECT_EQ(slot.type, IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS);
+  for (auto invalid : {scope(IREE_HAL_MEMORY_SCOPE_ANY), scope(8)}) {
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        iree_hal_buffer_resolve_binding(
+            &buffer, invalid, IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS, &slot));
+    EXPECT_EQ(slot.index, IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE);
+  }
+  buffer.memory.contract = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_buffer_resolve_binding(
+          &buffer, scope(2), IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS, &slot));
+}
+
 TEST_F(MemoryScopeTest, CapturesIndependentAtomicSitesAndWildcardIntersection) {
   const iree_hal_atomic_operation_capabilities_t host = {
       .device_scope_32 = IREE_HAL_ATOMIC_OPERATION_FLAG_STORE,

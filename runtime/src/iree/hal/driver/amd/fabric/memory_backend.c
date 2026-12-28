@@ -878,6 +878,12 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
     }
     contract->mapping_source.requirements.recommended_granularity =
         contract->mapping_source.requirements.minimum_granularity;
+    // KFD carries the uncached mapping type from qualified physical
+    // allocations into GPU reservation PTEs. Require that qualification on
+    // every family rather than inferring it from placement.
+    contract->mapping_source.device_uncached =
+        query->scope.family_count &&
+        contract->mapping_source.requirements.minimum_granularity;
     if (host.access) {
       contract->scopes[1].interfaces |= 1u << IREE_HAL_BUFFER_INTERFACE_HOST;
       contract->scopes[1].bindings[IREE_HAL_BUFFER_INTERFACE_HOST] = 0;
@@ -886,6 +892,11 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_emit_plan(
       const uint32_t queue_scope_id =
           query->scope.families[i].family->memory.queue_scope_id;
       iree_hal_memory_scope_access_t bindings = query->family_bindings[i];
+      contract->mapping_source.device_uncached &=
+          iree_any_bit_set(query->scope.families[i].requirements,
+                           IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED) &&
+          iree_any_bit_set(bindings.interfaces,
+                           1u << IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS);
       for (uint32_t type = 0; type < IREE_HAL_BUFFER_INTERFACE_COUNT; ++type) {
         if (iree_any_bit_set(bindings.interfaces, 1u << type)) {
           bindings.bindings[type] -= binding_offset;

@@ -344,14 +344,13 @@ iree_hal_buffer_query_zero_compute_atomic_operations(
       buffer->memory.contract, scope);
 }
 
-IREE_API_EXPORT iree_status_t iree_hal_pool_resolve_binding(
-    const iree_hal_pool_t* pool, iree_hal_memory_scope_t scope,
+static iree_status_t iree_hal_memory_contract_resolve_binding(
+    const iree_hal_memory_contract_t* contract, iree_hal_memory_scope_t scope,
     iree_hal_buffer_interface_t type,
     iree_hal_buffer_native_binding_slot_t* out_slot) {
   *out_slot = (iree_hal_buffer_native_binding_slot_t){
       .index = IREE_HAL_BUFFER_NATIVE_BINDING_INDEX_NONE,
   };
-  const iree_hal_memory_contract_t* contract = pool->memory_contract;
   if (!contract || scope.domain != contract->domain ||
       scope.id == IREE_HAL_MEMORY_SCOPE_ANY ||
       scope.id >= contract->scope_count) {
@@ -372,6 +371,22 @@ IREE_API_EXPORT iree_status_t iree_hal_pool_resolve_binding(
       .type = (uint16_t)type,
   };
   return iree_ok_status();
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_pool_resolve_binding(
+    const iree_hal_pool_t* pool, iree_hal_memory_scope_t scope,
+    iree_hal_buffer_interface_t type,
+    iree_hal_buffer_native_binding_slot_t* out_slot) {
+  return iree_hal_memory_contract_resolve_binding(pool->memory_contract, scope,
+                                                  type, out_slot);
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_buffer_resolve_binding(
+    const iree_hal_buffer_t* buffer, iree_hal_memory_scope_t scope,
+    iree_hal_buffer_interface_t type,
+    iree_hal_buffer_native_binding_slot_t* out_slot) {
+  return iree_hal_memory_contract_resolve_binding(buffer->memory.contract,
+                                                  scope, type, out_slot);
 }
 
 IREE_API_EXPORT iree_hal_pool_host_access_t

@@ -281,6 +281,43 @@ TEST_F(VirtualBufferContractTest, AtomicsIntersectSourcesAtEachExecutionSite) {
   iree_hal_buffer_release(target);
 }
 
+TEST_F(VirtualBufferContractTest, UncachedAliasesRejectCachedReplacement) {
+  native_.host_source_enabled = false;
+  native_.required_flags = 0;
+  iree_hal_pool_family_access_t family = {
+      .family = families_[0],
+      .usage = IREE_HAL_BUFFER_USAGE_STORAGE,
+      .interfaces = UINT64_C(1) << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE,
+  };
+  const iree_hal_pool_scope_t scope = {1, &family, {}};
+  iree_hal_pool_t* cached = nullptr;
+  iree_hal_pool_t* uncached = nullptr;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &pool_options_,
+                                           allocator_, &cached));
+  native_.access_flags[0] = AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
+  family.requirements = IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED;
+  IREE_ASSERT_OK(iree_hal_slab_pool_create(group_, scope, &pool_options_,
+                                           allocator_, &uncached));
+  family.interfaces = 0;
+  iree_hal_pool_t* sources[] = {uncached, cached};
+  iree_hal_virtual_buffer_capabilities_t caps;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_query_capabilities(
+      group_, scope, {2, sources}, allocator_, &caps));
+  EXPECT_EQ(caps.max_byte_length, 0u);
+  const iree_hal_virtual_buffer_options_t options = {.byte_length = 4096};
+  iree_hal_buffer_t* target = nullptr;
+  IREE_ASSERT_OK(iree_hal_virtual_buffer_create(group_, scope, {1, sources},
+                                                &options, allocator_, &target));
+  const auto gpu = ResolveScope(IREE_HAL_MEMORY_SITE_PROGRAM, family.family);
+  EXPECT_TRUE(
+      iree_hal_virtual_buffer_query_pool_compatibility(target, gpu, uncached));
+  EXPECT_FALSE(
+      iree_hal_virtual_buffer_query_pool_compatibility(target, gpu, cached));
+  iree_hal_buffer_release(target);
+  iree_hal_pool_release(cached);
+  iree_hal_pool_release(uncached);
+}
+
 TEST_F(VirtualBufferContractTest, PartialSourceMapsOnlyItsNativeProjection) {
   native_.alias_projections = false;
   iree_hal_pool_t* shared_source = nullptr;

@@ -352,16 +352,17 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
       const iree_hal_memory_backend_t* participant =
           iree_hal_device_memory_backend(
               iree_hal_queue_family_device(requested->family));
-      if (!participant ||
-          iree_any_bit_set(requested->requirements,
-                           IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED)) {
+      const bool uncached = iree_any_bit_set(
+          requested->requirements, IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED);
+      if (!participant) {
         supported = false;
         break;
       }
       permissions = iree_hal_buffer_usage_access(requested->usage);
       usage |= requested->usage;
       if (participant->type == IREE_HAL_MEMORY_BACKEND_HOST) {
-        supported = iree_all_bits_set(
+        supported = !uncached &&
+                    iree_all_bits_set(
                         iree_hal_queue_family_spec(requested->family)->flags,
                         IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_HOST_MEMORY_BARRIERS) &&
                     !(requested->interfaces &
@@ -388,11 +389,13 @@ static iree_status_t iree_hal_amd_fabric_virtual_buffer_prepare(
             execution_address = true;
           }
         }
-        supported = backend->native.api == owner->native.api &&
-                    backend->native.instance == owner->native.instance &&
-                    execution_address &&
-                    !(requested->usage & ~family->supported_usage) &&
-                    !(requested->interfaces & ~(UINT64_C(1) << type));
+        supported =
+            backend->native.api == owner->native.api &&
+            backend->native.instance == owner->native.instance &&
+            execution_address &&
+            (!uncached || type == IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS) &&
+            !(requested->usage & ~family->supported_usage) &&
+            !(requested->interfaces & ~(UINT64_C(1) << type));
         host_permissions |=
             iree_hal_buffer_usage_access(requested->usage & family->host_usage);
         device = backend->native.device;

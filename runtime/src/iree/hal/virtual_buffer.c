@@ -160,6 +160,8 @@ static bool iree_hal_virtual_buffer_source_matches_schema(
   if (!source || source->domain != target->domain ||
       !source->mapping_source.requirements.minimum_granularity ||
       source->mapping_source.type != source_type ||
+      (target->mapping_source.device_uncached &&
+       !source->mapping_source.device_uncached) ||
       (source->mapping_source.native_type_mask & ~native_type_mask)) {
     return false;
   }
@@ -261,6 +263,10 @@ IREE_API_EXPORT iree_status_t iree_hal_virtual_buffer_initialize_contract(
     uint64_t source_native_type_mask, iree_hal_memory_contract_t* contract,
     iree_hal_virtual_buffer_capabilities_t* capabilities) {
   bool supported = true;
+  for (iree_host_size_t i = 0; i < scope.family_count; ++i) {
+    contract->mapping_source.device_uncached |= iree_any_bit_set(
+        scope.families[i].requirements, IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED);
+  }
   for (iree_host_size_t i = 0; i < sources.pool_count && supported; ++i) {
     const iree_hal_memory_contract_t* source =
         sources.pools[i]->memory_contract;
