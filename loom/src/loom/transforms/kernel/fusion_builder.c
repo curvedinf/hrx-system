@@ -14,6 +14,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/view/ops.h"
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
@@ -376,12 +377,59 @@ static iree_status_t loom_kernel_fusion_clone_branch(
   return status;
 }
 
+// Clone in program order. Keep the observable store but bind the consumer
+// load result to the stored SSA value. Proofs apply to this exact class pair.
+static iree_status_t loom_kernel_fusion_forward(
+    loom_module_t* module, loom_builder_t* builder, const loom_op_t* producer,
+    const loom_op_t* consumer, const loom_value_id_t* arguments,
+    iree_arena_allocator_t* arena) {
+  const loom_op_t* kernels[] = {producer, consumer};
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  bool forwarded = false;
+  for (unsigned i = 0; i < 2; ++i) {
+    const loom_block_t* entry =
+        loom_region_const_entry_block(loom_kernel_def_body(kernels[i]));
+    loom_ir_remap_t remap = {0};
+    IREE_RETURN_IF_ERROR(
+        loom_ir_remap_initialize(module, module, arena, NULL, &remap));
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(&remap, entry->arg_ids,
+                                                  arguments, entry->arg_count));
+    arguments += entry->arg_count;
+    loom_op_t* op = NULL;
+    loom_block_for_each_op(entry, op) {
+      if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+          loom_kernel_return_isa(op)) {
+        continue;
+      }
+      if (i == 1 && loom_view_load_isa(op)) {
+        if (forwarded || value == LOOM_VALUE_ID_INVALID) {
+          return iree_make_status(IREE_STATUS_INTERNAL,
+                                  "invalid forwarding endpoints");
+        }
+        IREE_RETURN_IF_ERROR(
+            loom_ir_remap_map_value(&remap, loom_view_load_result(op), value));
+        forwarded = true;
+      } else {
+        loom_op_t* clone = NULL;
+        IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));
+        if (!i && loom_view_store_isa(op)) {
+          value = loom_view_store_value(clone);
+        }
+      }
+    }
+  }
+  if (!forwarded) {
+    return iree_make_status(IREE_STATUS_INTERNAL, "missing forwarded load");
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_module_t* source_module_a, loom_op_t* kernel_op_a,
     loom_module_t* source_module_b, loom_op_t* kernel_op_b,
     loom_op_t* fused_kernel_op, const loom_block_t* fused_entry,
-    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_counts[3],
-    const uint32_t second_counts[3],
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    const uint32_t first_counts[3], const uint32_t second_counts[3],
     const loom_target_workgroup_size_t* first_size,
     const loom_target_workgroup_size_t* second_size,
     const loom_target_workgroup_size_t* host_size, loom_module_t* target_module,
@@ -393,7 +441,11 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   loom_builder_ip_t saved = loom_builder_enter_region(
       builder, fused_kernel_op, loom_kernel_def_body(fused_kernel_op));
   iree_status_t status = iree_ok_status();
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+  if (exchange == LOOM_KERNEL_EXCHANGE_REGISTER) {
+    status =
+        loom_kernel_fusion_forward(target_module, builder, kernel_op_a,
+                                   kernel_op_b, fused_entry->arg_ids, arena);
+  } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     status = loom_kernel_fusion_clone_body(source_module_a, kernel_op_a,
                                            target_module, builder,
                                            fused_entry->arg_ids, 0, arena);
@@ -652,6 +704,7 @@ iree_status_t loom_kernel_fusion_build(loom_module_t* module,
                                        const loom_kernel_launch_site_t* first,
                                        const loom_kernel_launch_site_t* second,
                                        loom_kernel_launch_fusion_kind_t kind,
+                                       loom_kernel_exchange_t exchange,
                                        loom_symbol_ref_t fused_ref,
                                        iree_arena_allocator_t* arena) {
   loom_op_t* a = first->kernel_def_op;
@@ -726,6 +779,6 @@ iree_status_t loom_kernel_fusion_build(loom_module_t* module,
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_set_kernel_predicates(
       module, kernel, pa, na, pb, nb, arena));
   return loom_kernel_fusion_build_fused_kernel_body(
-      module, a, module, b, kernel, entry, kind, grid_a, grid_b, &sa, &sb,
-      &host, module, &builder, arena);
+      module, a, module, b, kernel, entry, kind, exchange, grid_a, grid_b, &sa,
+      &sb, &host, module, &builder, arena);
 }

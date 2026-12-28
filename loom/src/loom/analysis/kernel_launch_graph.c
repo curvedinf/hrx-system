@@ -20,6 +20,11 @@
 
 #define LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH 12
 
+static const loom_op_t* loom_launch_defining_op(const loom_value_t* value) {
+  return value && !loom_value_is_block_arg(value) ? loom_value_def_op(value)
+                                                  : NULL;
+}
+
 static bool loom_kernel_launch_graph_value_in_block(
     const loom_block_t* block, loom_value_id_t value_id,
     uint16_t* out_argument_index) {
@@ -54,7 +59,7 @@ static bool loom_kernel_launch_graph_trace_view_root(
   if (loom_value_is_block_arg(value)) {
     return false;
   }
-  const loom_op_t* defining_op = loom_value_def_op(value);
+  const loom_op_t* defining_op = loom_launch_defining_op(value);
   if (!defining_op) {
     return false;
   }
@@ -287,7 +292,8 @@ static bool loom_launch_has_input(const loom_module_t* module,
     if (id == LOOM_VALUE_ID_INVALID) {
       continue;
     }
-    const loom_op_t* def = loom_value_def_op(loom_module_value(module, id));
+    const loom_op_t* def =
+        loom_launch_defining_op(loom_module_value(module, id));
     if (!def) {
       continue;
     }
@@ -328,6 +334,61 @@ static void loom_launch_record_structure(const loom_module_t* module,
              op->kind == LOOM_OP_VECTOR_GATHER_MASK) {
     ++summary->gathers;
   }
+}
+
+// Require the formal itself, or a dense zero-offset projection of the
+// formal buffer. Root equality alone cannot prove element correspondence.
+static loom_kernel_lane_access_t loom_launch_lane_access(
+    const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
+    bool store) {
+  loom_kernel_lane_access_t access = {0};
+  const loom_value_id_t view =
+      store ? loom_view_store_view(op) : loom_view_load_view(op);
+  const loom_type_t type = loom_module_value_type(module, view);
+  if (!loom_type_is_view(type) || loom_type_rank(type) != 1 ||
+      loom_type_has_encoding(type) || loom_type_has_reference_element(type) ||
+      loom_scalar_type_bitwidth(loom_type_element_type(type)) < 8 ||
+      (store ? loom_view_store_memory_flags(op)
+             : loom_view_load_memory_flags(op))) {
+    return access;
+  }
+  loom_value_id_t argument = view;
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, view));
+  if (def && loom_buffer_view_isa(def)) {
+    const loom_op_t* offset = loom_launch_defining_op(
+        loom_module_value(module, loom_buffer_view_byte_offset(def)));
+    if (!offset || !loom_index_constant_isa(offset) ||
+        loom_attr_as_i64(loom_index_constant_value(offset)) != 0) {
+      return access;
+    }
+    argument = loom_buffer_view_buffer(def);
+  }
+  if (!loom_kernel_launch_graph_value_in_block(entry, argument,
+                                               &access.parameter)) {
+    return access;
+  }
+  access.element = loom_type_element_type(type);
+  const loom_value_slice_t indices =
+      store ? loom_view_store_indices(op) : loom_view_load_indices(op);
+  const loom_attribute_t literals = store ? loom_view_store_static_indices(op)
+                                          : loom_view_load_static_indices(op);
+  if (indices.count == 0 && literals.i64_array && literals.i64_array[0] == 0) {
+    access.index = LOOM_KERNEL_LANE_INDEX_ZERO;
+  } else if (indices.count == 1) {
+    const loom_op_t* id =
+        loom_launch_defining_op(loom_module_value(module, indices.values[0]));
+    if (id && loom_kernel_workitem_dispatch_id_isa(id) &&
+        loom_kernel_workitem_dispatch_id_dimension(id) ==
+            LOOM_KERNEL_DIMENSION_X) {
+      access.index = LOOM_KERNEL_LANE_INDEX_GLOBAL_X;
+    }
+    if (id && loom_kernel_workitem_id_isa(id) &&
+        loom_kernel_workitem_id_dimension(id) == LOOM_KERNEL_DIMENSION_X) {
+      access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+    }
+  }
+  return access;
 }
 
 static iree_status_t loom_kernel_launch_graph_summarize_region(
@@ -392,7 +453,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         const loom_value_id_t length_value = loom_buffer_alloca_byte_length(op);
         const loom_value_t* length = loom_module_value(module, length_value);
         const loom_op_t* length_def =
-            length != NULL ? loom_value_def_op(length) : NULL;
+            length != NULL ? loom_launch_defining_op(length) : NULL;
         if (length_def != NULL && length_def->kind == LOOM_OP_INDEX_CONSTANT) {
           const loom_attribute_t length_attr =
               loom_index_constant_value(length_def);
@@ -414,6 +475,19 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         summary->has_vector_memory = true;
       }
 
+      if (loom_view_store_isa(op)) {
+        ++summary->scalar_store_count;
+        if (block == body_block) {
+          summary->output =
+              loom_launch_lane_access(module, body_block, op, true);
+        }
+      } else if (loom_view_load_isa(op)) {
+        ++summary->scalar_load_count;
+        if (block == body_block && !summary->stores) {
+          summary->input =
+              loom_launch_lane_access(module, body_block, op, false);
+        }
+      }
       loom_launch_record_structure(module, op, summary);
       ++summary->operation_count;
       uint64_t hash = summary->structural_hash;
@@ -690,7 +764,7 @@ void loom_kernel_launch_classify_pair(
     out->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_REPLACEMENT_LIMIT;
     return;
   }
-  bool conflict = false;
+  uint32_t conflicts = 0;
   for (uint16_t i = 0; i < first->arguments.count; ++i) {
     const bool write_a = first->body.write_parameters[i];
     if (!write_a && !first->body.read_parameters[i]) {
@@ -711,7 +785,7 @@ void loom_kernel_launch_classify_pair(
                lhs.restrict_access, rhs.restrict_access))) {
         continue;
       }
-      conflict = true;
+      ++conflicts;
       if (write_a && second->body.read_parameters[j] && !write_b &&
           lhs.root_value_id == rhs.root_value_id) {
         out->producer_write_argument = i;
@@ -723,6 +797,34 @@ void loom_kernel_launch_classify_pair(
   if (out->intermediate_value != LOOM_VALUE_ID_INVALID) {
     const loom_target_workgroup_size_t a = first->workgroup_size,
                                        b = second->workgroup_size;
+    const loom_kernel_lane_access_t producer = first->body.output;
+    const loom_kernel_lane_access_t consumer = second->body.input;
+    const bool single = grids[0] == 1 && threads[0] == 1;
+    // Identical dispatch-x addressing is injective for a dense 1-D view.
+    // Local IDs repeat across workgroups. Any other conflicting access
+    // still requires the original synchronization boundary.
+    if (producer.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN &&
+        producer.index == consumer.index &&
+        producer.element == consumer.element &&
+        producer.parameter == out->producer_write_argument &&
+        consumer.parameter == out->consumer_read_argument &&
+        first->arguments.values[producer.parameter] ==
+            second->arguments.values[consumer.parameter] &&
+        first->body.scalar_store_count == 1 && first->body.stores == 1 &&
+        second->body.scalar_load_count == 1 && second->body.loads == 1 &&
+        (single || (conflicts == 1 &&
+                    !first->body.read_parameters[producer.parameter])) &&
+        a.x == b.x && a.y == 1 && b.y == 1 && a.z == 1 && b.z == 1 &&
+        first->workgroup_count.x == grids[0] &&
+        second->workgroup_count.x == grids[1] && grids[0] == grids[1] &&
+        (single || producer.index == LOOM_KERNEL_LANE_INDEX_GLOBAL_X ||
+         (grids[0] == 1 && producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X))) {
+      out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
+      out->scope = LOOM_KERNEL_DEPENDENCY_WORKITEM;
+      out->exchange = LOOM_KERNEL_EXCHANGE_REGISTER;
+      out->legal = true;
+      return;
+    }
     if (grids[0] != 1 || grids[1] != 1 || a.x != b.x || a.y != b.y ||
         a.z != b.z) {
       out->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT;
@@ -733,7 +835,7 @@ void loom_kernel_launch_classify_pair(
                                  : LOOM_KERNEL_DEPENDENCY_WORKGROUP;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
   } else {
-    if (conflict) {
+    if (conflicts) {
       out->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_ALIAS_CONFLICT;
       return;
     }

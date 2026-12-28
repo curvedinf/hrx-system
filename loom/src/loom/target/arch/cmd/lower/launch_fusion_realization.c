@@ -46,7 +46,7 @@ typedef struct loom_cmd_fusion_group_t {
 // One slot per unique ordered class pair and launch geometry. Exact keys
 // disambiguate collisions. Indices remain valid across product array growth.
 typedef struct loom_cmd_fusion_pair_slot_t {
-  uint32_t key[11];
+  uint32_t key[12];
   iree_host_size_t kernel_plus_one;
 } loom_cmd_fusion_pair_slot_t;
 
@@ -329,7 +329,7 @@ static iree_status_t loom_cmd_fusion_ensure_site_product(
 static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
     loom_cmd_fusion_cache_t* cache, const loom_cmd_fusion_site_t* a,
     const loom_cmd_fusion_site_t* b, loom_kernel_launch_fusion_kind_t kind,
-    const uint32_t x[3], const uint32_t y[3]) {
+    loom_kernel_exchange_t exchange, const uint32_t x[3], const uint32_t y[3]) {
   // Class identity includes the bound target, all scalar and layout facts,
   // predicates and the static workgroup size. No hash is used as identity.
   const uint32_t key[] = {a->entry_ref.symbol_id,
@@ -337,6 +337,7 @@ static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
                           b->entry_ref.symbol_id,
                           b->class_id,
                           kind,
+                          exchange,
                           x[0],
                           x[1],
                           x[2],
@@ -453,11 +454,12 @@ static iree_status_t loom_cmd_fusion_lookup_kernel_op(
 
 static iree_status_t loom_cmd_fusion_build_linked_kernel(
     loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
-    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_counts[3],
-    const uint32_t second_counts[3], loom_module_t* plan_module,
-    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
-    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
-    uint32_t* next_rename_ordinal, loom_kernel_class_product_t* out_product) {
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    const uint32_t first_counts[3], const uint32_t second_counts[3],
+    loom_module_t* plan_module, iree_arena_block_pool_t* block_pool,
+    iree_arena_allocator_t* arena, iree_allocator_t host_allocator,
+    uint32_t* next_fusion_name, uint32_t* next_rename_ordinal,
+    loom_kernel_class_product_t* out_product) {
   *out_product = (loom_kernel_class_product_t){0};
   loom_module_t* module_a = first->instance->product.module;
   loom_module_t* module_b = second->instance->product.module;
@@ -570,7 +572,7 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
                             second_counts[2]},
     };
     status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
-                                      fused_ref, arena);
+                                      exchange, fused_ref, arena);
   }
 
   // Project just the fused kernel closure into a standalone product module.
@@ -838,6 +840,7 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   const loom_kernel_launch_fusion_kind_t kind = candidate.kind;
   row->kind = kind;
   row->scope = candidate.scope;
+  row->exchange = candidate.exchange;
   row->structural_hash = policy_decision.structural_hash;
   if ((kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
        source->fusion.disable_vertical) ||
@@ -878,15 +881,15 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   const uint32_t second_counts[] = {row->second_grid_x, row->second_grid_y,
                                     row->second_grid_z};
   loom_cmd_fusion_pair_slot_t* slot = loom_cmd_fusion_cache_slot(
-      cache, first, second, kind, first_counts, second_counts);
+      cache, first, second, kind, row->exchange, first_counts, second_counts);
   loom_cmd_launch_fusion_kernel_t* reuse =
       slot->kernel_plus_one ? &out->kernels[slot->kernel_plus_one - 1] : NULL;
   loom_kernel_class_product_t fused_product = {0};
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
-        first, second, kind, first_counts, second_counts, module, block_pool,
-        arena, host_allocator, next_fusion_name, next_rename_ordinal,
-        &fused_product);
+        first, second, kind, row->exchange, first_counts, second_counts, module,
+        block_pool, arena, host_allocator, next_fusion_name,
+        next_rename_ordinal, &fused_product);
     if (!iree_status_is_ok(link_status)) {
       loom_kernel_class_product_deinitialize(&fused_product);
       row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;

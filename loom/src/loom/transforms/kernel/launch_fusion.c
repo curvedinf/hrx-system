@@ -139,8 +139,9 @@ static iree_status_t loom_launch_fusion_fuse_candidate(
   loom_symbol_ref_t fused_ref = loom_symbol_ref_null();
   IREE_RETURN_IF_ERROR(loom_launch_fusion_reserve_symbol(
       module, &first->callee, &second->callee, next_name, &fused_ref));
-  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build(
-      module, first, second, candidate->kind, fused_ref, pass->arena));
+  IREE_RETURN_IF_ERROR(
+      loom_kernel_fusion_build(module, first, second, candidate->kind,
+                               candidate->exchange, fused_ref, pass->arena));
   IREE_RETURN_IF_ERROR(loom_launch_fusion_replace_launches(
       pass, rewriter, first, second, fused_ref));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, first->launch_op));

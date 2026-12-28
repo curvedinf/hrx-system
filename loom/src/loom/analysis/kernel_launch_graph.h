@@ -41,6 +41,26 @@ typedef enum loom_kernel_body_idiom_e {
   LOOM_KERNEL_BODY_IDIOM_GATHER,
 } loom_kernel_body_idiom_t;
 
+// Dense scalar addressing patterns with a known work-item correspondence.
+typedef enum loom_kernel_lane_index_e {
+  LOOM_KERNEL_LANE_INDEX_UNKNOWN,
+  LOOM_KERNEL_LANE_INDEX_ZERO,
+  LOOM_KERNEL_LANE_INDEX_LOCAL_X,
+  LOOM_KERNEL_LANE_INDEX_GLOBAL_X,
+} loom_kernel_lane_index_t;
+
+typedef struct loom_kernel_lane_access_t {
+  loom_kernel_lane_index_t index;
+  uint16_t parameter;
+  loom_scalar_type_t element;
+} loom_kernel_lane_access_t;
+
+// Storage used for the producer-consumer transfer.
+typedef enum loom_kernel_exchange_e {
+  LOOM_KERNEL_EXCHANGE_MEMORY,
+  LOOM_KERNEL_EXCHANGE_REGISTER,
+} loom_kernel_exchange_t;
+
 // Body-structure facts inferred from one kernel definition.
 typedef struct loom_kernel_body_summary_t {
   // True when |kernel_op| is a kernel.def whose body was analyzed.
@@ -68,6 +88,12 @@ typedef struct loom_kernel_body_summary_t {
   // True when the body contains matrix fragment/MMA operations.
   bool has_matrix_operations;
   // Structural evidence retained independently of the dominant idiom.
+  // Direct, unconditional accesses only. A second scalar operation or
+  // ambiguous address disqualifies the corresponding forwarding endpoint.
+  loom_kernel_lane_access_t input;
+  loom_kernel_lane_access_t output;
+  uint32_t scalar_load_count;
+  uint32_t scalar_store_count;
   uint32_t loads;
   uint32_t stores;
   uint32_t reductions;
@@ -171,6 +197,7 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   // Classification when legal, or NONE for a rejected pair.
   loom_kernel_launch_fusion_kind_t kind;
   loom_kernel_dependency_scope_t scope;
+  loom_kernel_exchange_t exchange;
   // Legal to rewrite.
   bool legal;
   // Reason classification when not legal.

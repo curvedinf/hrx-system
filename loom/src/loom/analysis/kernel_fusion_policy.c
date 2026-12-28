@@ -864,6 +864,16 @@ iree_status_t loom_kernel_fusion_evaluate(
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_policy_decide(
       target_facts, &first->body, &second->body, candidate->kind, grid_a,
       grid_b, size_a, size_b, shape, na != nb, false, decision));
+  // Register exchange removes both the reload and the workgroup barrier.
+  // It can rescue a costly synchronization estimate, never a legality veto.
+  if (candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER &&
+      (decision->allowed ||
+       decision->reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE)) {
+    decision->allowed = true;
+    decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
+    decision->launches_saved = 1;
+    decision->expected_savings_ns = 1500;
+  }
   if (!decision->allowed) {
     candidate->legal = false;
     candidate->reason = decision->reason;

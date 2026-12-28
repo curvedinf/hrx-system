@@ -1985,6 +1985,7 @@ typedef struct loom_target_compile_report_fusion_row_t {
   // Canonical structural pair hash.
   uint64_t structural_hash;
   // Stable ordinals within the normalized plan and static dispatch grids.
+  uint32_t exchange;
   uint32_t expected_savings_ns;
   uint32_t first_site;
   uint32_t second_site;

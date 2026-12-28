@@ -60,6 +60,7 @@ static iree_status_t loom_cmd_program_artifact_set_record_fusion(
           .fused = source->fused,
           .launches_saved = source->launches_saved,
           .structural_hash = source->structural_hash,
+          .exchange = source->exchange,
           .expected_savings_ns = source->expected_savings_ns,
           .first_site = source->first_site,
           .second_site = source->second_site,

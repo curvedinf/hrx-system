@@ -29,6 +29,7 @@ loom_check_test_suite(
         "kernel_synchronization_legality.loom-test",
         "launch_fusion.loom-test",
         "launch_fusion_cache.loom-test",
+        "launch_fusion_forward.loom-test",
         "launch_fusion_match.loom-test",
         "predicate_storage.loom-test",
         "private_storage_copies.loom-test",
