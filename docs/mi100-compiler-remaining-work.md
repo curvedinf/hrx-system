@@ -98,7 +98,9 @@ division/remainder by power-of-two constants now expands to sign-bias shifts);
 scalar and static 32-bit vector shifted-mask patterns
 reduce to `bitfield.extractu` (`//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
 `//loom/src/loom/ops/vector/test:bitfield_canonicalize`), while wider carriers
-keep shift and mask because target contracts reject the bitfield form; affine
+keep shift and mask because target contracts reject the bitfield form;
+consecutive vector shuffles compose into one map and inverse maps cancel
+(`//loom/src/loom/ops/vector/test:shuffle_canonicalize`); affine
 iota-base gather canonicalization and
 fact-proven uniform gather sharing (`ops/vector/test:canonicalize`,
 `transforms/vector/test:gather_share`); and `tools/mi100/counter_gate.py`. None
