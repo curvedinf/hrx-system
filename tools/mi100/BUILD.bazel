@@ -292,6 +292,25 @@ iree_py_test(
     deps = [":hardware_counters"],
 )
 
+iree_py_library(
+    name = "device_qualification",
+    srcs = ["device_qualification.py"],
+)
+
+iree_py_binary(
+    name = "device_qualification_tool",
+    srcs = ["device_qualification.py"],
+    main = "device_qualification.py",
+    deps = [":device_qualification"],
+)
+
+iree_py_test(
+    name = "device_qualification_test",
+    srcs = ["device_qualification_test.py"],
+    main = "device_qualification_test.py",
+    deps = [":device_qualification"],
+)
+
 iree_py_test(
     name = "compiler_attribution_test",
     srcs = ["compiler_attribution_test.py"],
@@ -419,6 +438,7 @@ test_suite(
         ":compiler_attribution_test",
         ":cost_model_test",
         ":counter_gate_test",
+        ":device_qualification_test",
         ":dispatch_delta_test",
         ":final_acceptance_test",
         ":fusion_gate_test",

@@ -109,6 +109,13 @@ test. No end-to-end performance claim is made in this revision.
   nonempty without speculation, preserving loop-carried semantics. Tests:
   `//loom/src/loom/transforms/loop/test:licm`,
   `//loom/src/loom/transforms/loop/test:licm_fact_identity`.
+- **Phase 12 device differential qualification:**
+  `tools/mi100/device_qualification.py` runs the eight gfx908 differential
+  fixtures through `loom-test`, records fixture and binary hashes, and fails on
+  any failed trial, expectation, skip, planning issue or xfail. A fresh MI100
+  run passed all eight fixtures and 38 bitwise trials; the report is recorded
+  in `tools/mi100/results/2026-12-28-device-qualification.json`. Test:
+  `//tools/mi100:device_qualification_test`.
 - **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
   forwarding, multiple forwarded values, redundant-load elimination and dead
   producer-store elimination for intermediates proven private to a launch
@@ -209,7 +216,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **39 of 239 task items checked**, 200
+Checklist status after this revision: **40 of 239 task items checked**, 199
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -433,7 +440,7 @@ hardware-qualifying those capabilities.
 - [ ] More complete native dot-product recognition.
 - [x] Additional bitfield, permutation and fused arithmetic idioms.
 - [ ] Redundant conversion elimination across computational regions.
-- [ ] Precision-sensitive differential qualification.
+- [x] Precision-sensitive differential qualification.
 
 ### Phase 13. Matrix and contraction optimization
 

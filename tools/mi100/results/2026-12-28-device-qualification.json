@@ -1,0 +1,138 @@
+{
+  "device": "amdgpu",
+  "fixtures": [
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/kernel/test/fusion_execution.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 23,
+      "path": "loom/src/loom/transforms/kernel/test/fusion_execution.loom",
+      "returncode": 0,
+      "sha256": "0f1b83ef3b49520cc20e8c30033ace52b5a2068237eab12bcf13447cb74d6c0d",
+      "trials": 23
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/kernel/test/state_execution.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 2,
+      "path": "loom/src/loom/transforms/kernel/test/state_execution.loom",
+      "returncode": 0,
+      "sha256": "6aa4f7380141cf9f43e92b069d7fc0cd3451dd68728f4273a53731bf8e5dd656",
+      "trials": 2
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/scf/test/masked_prefix.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 3,
+      "path": "loom/src/loom/transforms/scf/test/masked_prefix.loom",
+      "returncode": 0,
+      "sha256": "ed4c24098d3bc6edc517813675e41ee349326cdc5e682ecbedcfa954271aa651",
+      "trials": 3
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/scf/test/masked_rows.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 3,
+      "path": "loom/src/loom/transforms/scf/test/masked_rows.loom",
+      "returncode": 0,
+      "sha256": "60963d40ef54f1b6e652345a9cb3f5642932a3eb38c0f8e9ceb35e36b1c7f5df",
+      "trials": 3
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/scf/test/read_ahead.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 2,
+      "path": "loom/src/loom/transforms/scf/test/read_ahead.loom",
+      "returncode": 0,
+      "sha256": "6fa71fd9b77149585511153b36eadb65e76bb7a3e4cdec2801d9532623abace0",
+      "trials": 2
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/scf/test/shared_projection.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 1,
+      "path": "loom/src/loom/transforms/scf/test/shared_projection.loom",
+      "returncode": 0,
+      "sha256": "096105198859dd085eddb2ec7ed0bedffc682d265f3279e18162c752fe21ed60",
+      "trials": 1
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/vector/test/packed_dot.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 2,
+      "path": "loom/src/loom/transforms/vector/test/packed_dot.loom",
+      "returncode": 0,
+      "sha256": "92d202adeda81b73ba47ad2146e192812309984472b819d12af3fb0fcc58fc2e",
+      "trials": 2
+    },
+    {
+      "command": [
+        "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+        "loom/src/loom/transforms/view/test/publication.loom",
+        "--device=amdgpu",
+        "--target=amdgpu:gfx908"
+      ],
+      "failures": [],
+      "passed": true,
+      "passed_trials": 2,
+      "path": "loom/src/loom/transforms/view/test/publication.loom",
+      "returncode": 0,
+      "sha256": "474967b32b686eed8a246063292abbbd70c45810fd06e659a33b26b841079f26",
+      "trials": 2
+    }
+  ],
+  "format": "loom.mi100.device_qualification.v0",
+  "loom_test": {
+    "path": "bazel-bin/loom/src/loom/tools/loom-test/loom-test",
+    "sha256": "fe0e35e487a07b3b4745f215621f247f4e1d39a5e470bb6cecc866fbfeec56f4"
+  },
+  "passed": true,
+  "summary": {
+    "fixture_count": 8,
+    "passed_fixture_count": 8,
+    "passed_trial_count": 38,
+    "trial_count": 38
+  },
+  "target": "amdgpu:gfx908"
+}

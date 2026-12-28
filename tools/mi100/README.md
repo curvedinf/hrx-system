@@ -25,6 +25,27 @@ do
 done
 ```
 
+## Device differential qualification
+
+`tools/mi100/device_qualification.py` runs the gfx908 differential fixture
+set through `loom-test`, records fixture and binary hashes, and fails on any
+failed trial, expectation, skip, planning issue or xfail. Host-only
+command-plan fixtures are excluded because their authored target records are
+incompatible with a gfx908 specialization.
+
+```bash
+python3 -m tools.mi100.device_qualification \
+  --loom-test bazel-bin/loom/src/loom/tools/loom-test/loom-test \
+  --device=amdgpu --target=amdgpu:gfx908 \
+  --output tools/mi100/results/2026-12-28-device-qualification.json
+```
+
+The [recorded run](results/2026-12-28-device-qualification.json) passed all
+eight fixtures and 38 bitwise trials: launch-fusion execution and exchanges,
+state execution, masked rows and prefixes, read-ahead, shared projection,
+packed dot and view publication. The report is replayable with
+`--loom-test` and retains each fixture and tool SHA-256.
+
 ## Single-stream calibration
 
 Set `DEVICES` to the four-rank device JSON and `PACKAGE` to the rank directory
@@ -60,6 +81,26 @@ A changed cache key selects `off`. Keep the profile with the inputs and
 raw run directories. The key covers program, tokenizer, probe and binary
 hashes, GPU IDs and caps. Weight shards use local filesystem identity,
 size and change timestamps to avoid streaming the entire model before a run.
+
+### Fusion recheck on the current compiler
+
+A fresh `tune_fusion.py --modes both` run on the unmodified `ep4r46`
+package used the compiler at `3342d60ba3` and selected `off`. The
+[raw observations](results/2026-12-28-fusion-recheck.csv) show the
+candidate improving decode and shared-prefix decode while regressing
+both prefill rates:
+
+| Mode | W5 decode | W5 prefill | W1 warmed decode | Prefix prefill | Prefix decode |
+|---|---:|---:|---:|---:|---:|
+| Off | 64.40 / 64.15 | 1,426.68 / 1,422.27 | 61.66 / 60.60 | 1,310.48 / 1,300.95 | 61.67 / 60.81 |
+| Both | 65.78 / 65.63 | 1,424.56 / 1,416.66 | 62.61 / 62.61 | 1,306.17 / 1,297.66 | 62.23 / 62.21 |
+
+The candidate's median ratios were 1.0223 decode, 1.0242 warmed decode,
+1.0160 prefix decode, 0.9973 prefill and 0.9971 prefix prefill. The
+geometric-mean score was 1.0089, but the tuner correctly rejected the
+mode because both prefill rates fell below control. This is current
+evidence for the open repeatable-fusion-gain item; it does not establish a
+fusion win on every metric.
 
 ## Regression checks
 
