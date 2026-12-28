@@ -133,6 +133,33 @@ participating devices. Zero selects the first device.
 with fusion off. `both-overlap` also enables both kinds of fusion. The
 default is `both`. Neither the placement nor overlap experiments change it.
 
+### Selecting collective placement offline
+
+Use a coherent control arm and a peer candidate for each crossover.
+Supply one or more completed directories from the same server binary,
+device configuration, package, probe and launch mode. Use only layouts
+that satisfy the control-word contract above.
+
+```bash
+python3 -m tools.mi100.served_gate --select-placement "$RUN" \
+  --server "$SERVER" --package "$PACKAGE" --devices "$DEVICES" \
+  --probe tools/mi100/c1_probe.py > "$RUN-placement.json"
+```
+
+The selector checks each ABBA or BAAB block against its own control.
+Every rate in every block must pass. It gives decode and prefill equal
+weight and takes the geometric mean of the block scores for each layout.
+The best qualifying layout needs at least 0.5% gain. The report records
+the input fingerprint and the exact flags. An empty `selected_flags`
+list and exit 1 retain coherent storage. Exit 2 indicates invalid evidence.
+This offline command makes no changes to the running service.
+
+Replaying the two placement-only Round 46 comparisons separately on
+their respective binaries retained coherent storage for both. Aggregate
+scores were 1.0400 and 1.0667, but all three decode rates regressed
+in both experiments. The combined deployment measurements changed
+the compiler as well and cannot be used to select placement in isolation.
+
 ## Kernel schedule measurements
 
 Under the GPU lease, provide one or more builds with matching tool prefixes.

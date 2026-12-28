@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -317,22 +318,74 @@ class TuningTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing verification clock"):
             verified_decode.report(data)
 
-    def test_placement_comparison_keeps_fusion_constant(self):
-        directory = self.crossover("both", 7)
+    def placement(self, name="both", gain=7, control=256, mode="both"):
+        directory = self.crossover(name, gain)
         manifest = json.loads((directory / "manifest.json").read_text())
         manifest["arms"] = {
-            a: {"server": self.key["server"], "mode": "both", "control_bytes": v}
-            for a, v in (("A", 0), ("B", 256))
+            a: {"server": self.key["server"], "mode": mode, "control_bytes": v}
+            for a, v in (("A", 0), ("B", control))
         }
         write(directory / "manifest.json", manifest)
         for i, label in enumerate("ABBA"):
             path = directory / f"{i:03d}-{label}" / "run.json"
             run = json.loads(path.read_text())
-            run["mode"] = "both"
-            run["command"][3] = "--launch_fusion=both"
+            run["mode"] = mode
+            run["command"][3] = "--launch_fusion=" + mode
             if label == "B":
-                run["command"].insert(4, "--collective_control_bytes=256")
+                run["command"].insert(4, f"--collective_control_bytes={control}")
             write(path, run)
+        return directory
+
+    def test_placement_selection_checks_every_block(self):
+        a = self.placement()
+        b = self.placement("wider", 5, 8192)
+        choose = served_gate.select_placement
+        report = choose([b, a], self.key)
+        self.assertEqual(report, choose([a, b], self.key))
+        self.assertEqual(report["selected_flags"], ["--collective_control_bytes=256"])
+        self.assertFalse(choose([b], self.key, 0.06)["passed"])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            choose([a, a], self.key)
+        c = self.placement("other", 12, 4096, mode="vertical")
+        with self.assertRaisesRegex(ValueError, "mode changed"):
+            choose([b, c], self.key)
+
+        # A small second-block loss would disappear if all four rates
+        # were pooled before comparing the slower arm to its own control.
+        f = a / "manifest.json"
+        manifest = json.loads(f.read_text())
+        manifest["order"] += "BAAB"
+        write(f, manifest)
+        for i, arm in enumerate("BAAB", 4):
+            leg = a / f"{i:03d}-{arm}"
+            shutil.copytree(a / ("000-A" if arm == "A" else "001-B"), leg)
+            if arm == "B":
+                write(leg / "results.json", results(99))
+        report = choose([a], self.key)
+        self.assertGreater(report["trials"][0]["score"], 1.005)
+        self.assertEqual(report["selected_flags"], [])
+        self.assertEqual(
+            choose([a, b], self.key)["selected_flags"],
+            ["--collective_control_bytes=8192"],
+        )
+
+    def test_placement_gate_replays_relative_probe_paths(self):
+        directory = self.placement()
+        f = directory / "manifest.json"
+        manifest = json.loads(f.read_text())
+        path = Path("tools/mi100/c1_probe.py")
+        manifest["sha256"][str(path)] = DIGEST
+        self.key["sha256"][str(path.resolve())] = DIGEST
+        write(f, manifest)
+        self.assertTrue(served_gate.select_placement([directory], self.key)["passed"])
+        manifest["sha256"][str(path.resolve())] = DIGEST
+        write(f, manifest)
+        with self.assertRaisesRegex(ValueError, "crossover"):
+            served_gate.select_placement([directory], self.key)
+
+    def test_placement_comparison_keeps_fusion_constant(self):
+        directory = self.placement()
+        manifest = json.loads((directory / "manifest.json").read_text())
         report = served_gate.compare_arms(directory, self.key)
         self.assertTrue(report["passed"])
         self.assertEqual(report["control"]["runs"], 2)

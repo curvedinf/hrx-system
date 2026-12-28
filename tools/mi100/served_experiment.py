@@ -270,7 +270,7 @@ def input_hashes(devices_path, models, servers, probe):
             ]
         )
     if probe:
-        paths.append(probe)
+        paths.append(probe.resolve())
     return {str(p): digest(p) for p in dict.fromkeys(paths)}
 
 

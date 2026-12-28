@@ -181,24 +181,28 @@ def median_metrics(runs):
     }
 
 
+def score_comparison(comparison):
+    ratios = comparison["ratios"]
+    require(all(positive(v) for v in ratios.values()), "invalid throughput")
+    # Give decode and prefill equal weight regardless of the number of prompts
+    # in their respective categories. Each individual median must also pass.
+    return statistics.geometric_mean(
+        statistics.geometric_mean(v for k, v in ratios.items() if metric in k)
+        for metric in ("decode", "prefill")
+    )
+
+
 def evaluate(runs, min_gain):
     control = [r for r in runs if r["mode"] == "off"]
     trial = [r for r in runs if r["mode"] != "off"]
     base, candidate = median_metrics(control), median_metrics(trial)
     comparison = fusion_gate.compare_metrics(candidate, base)
-    ratios = comparison["ratios"]
-    require(all(positive(v) for v in ratios.values()), "invalid throughput")
-    # Give decode and prefill equal weight regardless of the number of prompts
-    # in their respective categories. Each individual median must also pass.
-    score = statistics.geometric_mean(
-        statistics.geometric_mean(v for k, v in ratios.items() if metric in k)
-        for metric in ("decode", "prefill")
-    )
+    score = score_comparison(comparison)
     return {
         "mode": trial[0]["mode"],
         "control": base,
         "candidate": candidate,
-        "ratios": ratios,
+        "ratios": comparison["ratios"],
         "failures": comparison["failures"],
         "score": score,
         "eligible": comparison["passed"] and score > 1 and score >= 1 + min_gain,
