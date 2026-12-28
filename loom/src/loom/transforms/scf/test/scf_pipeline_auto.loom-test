@@ -440,3 +440,108 @@ func.def @read_ahead_16(%input: buffer, %initial: vector<16xf32>) -> (vector<16x
 // ----
 CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":2,"queue_records":1,"values_per_record":1,"read_count":1*
 CHECK: *"op":"vector.load","stage":"producer","iteration_lookahead":1*
+
+// ====
+// RUN: with-checks pass-report specialize-target-callgraph,pipeline-scf-for{auto-depth=3}
+
+// Without a pressure estimate, read-ahead can extend live ranges across
+// wave32 collectives. Leave this loop intact.
+test.target<low_core> @wave {subgroup_size = 32}
+
+func.def target(@wave) @auto_skips_unpriced_collective(%input: buffer, %initial: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<8xi32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %source[%i] : view<8xi32> -> i32
+    %collective = test.convergent %value : i32
+    %next = scalar.addi %sum, %collective : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"changed":false,*
+CHECK: *"loops-pipelined":0,*
+
+// ====
+// RUN: with-checks pass-report specialize-target-callgraph,pipeline-scf-for{auto-depth=3}
+
+// Ordinary reads on the same target still get automatic read-ahead.
+test.target<low_core> @wave {subgroup_size = 32}
+
+func.def target(@wave) @auto_keeps_ordinary_read_ahead(%input: buffer, %initial: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<8xi32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %source[%i] : view<8xi32> -> i32
+    %next = scalar.addi %sum, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"loops-pipelined":1,*
+CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":2,*
+
+// ====
+// RUN: with-checks pass-report specialize-target-callgraph,pipeline-scf-for{auto-depth=3}
+
+// Explicit depth still takes precedence for a convergent consumer.
+test.target<low_core> @wave {subgroup_size = 32}
+
+func.def target(@wave) @explicit_collective_pipeline(%input: buffer, %initial: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %depth = index.constant 2 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<8xi32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) pipeline(%depth) {
+    %value = view.load %source[%i] : view<8xi32> -> i32
+    %collective = test.convergent %value : i32
+    %next = scalar.addi %sum, %collective : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"loops-pipelined":1,*
+CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":2,*
+
+// ====
+// RUN: with-checks pass-report specialize-target-callgraph,pipeline-scf-for{auto-depth=3}
+
+// Keep the existing depth-two fallback on wave64.
+test.target<low_core> @wave {subgroup_size = 64}
+
+func.def target(@wave) @auto_wave64_collective(%input: buffer, %initial: i32) -> (i32) {
+  %origin = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%origin] : buffer -> view<8xi32>
+  %result = scf.for %i = [%begin to %end step %step](%sum = %initial : i32) -> (i32) {
+    %value = view.load %source[%i] : view<8xi32> -> i32
+    %collective = test.convergent %value : i32
+    %next = scalar.addi %sum, %collective : i32
+    scf.yield %next : i32
+  }
+  func.return %result : i32
+}
+
+// ----
+CHECK: *"loops-pipelined":1,*
+CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":2,*

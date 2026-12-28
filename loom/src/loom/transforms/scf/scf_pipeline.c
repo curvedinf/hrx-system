@@ -26,6 +26,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/target/facts.h"
 #include "loom/target/function_version.h"
 #include "loom/target/pass_environment.h"
 #include "loom/transforms/scf/scf_pipeline_plan.h"
@@ -416,12 +417,16 @@ static bool loom_scf_pipeline_resolve_loop_plan_facts(
 static iree_status_t loom_scf_pipeline_resolve_facts(
     loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
     loom_scf_pipeline_loop_list_t* loops) {
+  const loom_target_facts_t* target_facts =
+      loom_target_function_version_target_facts(pass->function_version);
+  const loom_target_bundle_t* target = loom_target_facts_bundle(target_facts);
+  const bool wave32 =
+      target && target->snapshot && target->snapshot->subgroup_size == 32;
   loom_value_fact_table_t* facts = NULL;
   IREE_RETURN_IF_ERROR(loom_pass_value_facts_acquire(
       pass, module,
-      loom_pass_value_fact_scope_conditioned_function_for_target(
-          function,
-          loom_target_function_version_target_facts(pass->function_version)),
+      loom_pass_value_fact_scope_conditioned_function_for_target(function,
+                                                                 target_facts),
       &facts));
   for (iree_host_size_t i = 0; i < loops->spaces->capacity; ++i) {
     loom_scf_memory_entry_t* entry = &loops->spaces->entries[i];
@@ -523,6 +528,16 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
           &pressure);
     }
     iree_arena_checkpoint_restore(&checkpoint);
+    // On wave32, even one queued read record can extend live ranges across
+    // collectives enough to slow down a whole dispatch. The unroll pressure
+    // estimator rejects convergent bodies. Without a bound, keep these loops
+    // serial unless the source explicitly requests a pipeline.
+    if (!pressure_eligible && wave32 &&
+        iree_any_bit_set(loop->consumer_effects,
+                         LOOM_SCF_BODY_EFFECT_CONVERGENT)) {
+      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
+      continue;
+    }
     // Bound the producer queue independently of compute temporaries.
     // Each extra stage retains one more read record, not a copy of the
     // entire iteration. Keep the established depth-two path for dynamic
