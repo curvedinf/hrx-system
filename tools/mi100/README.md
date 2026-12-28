@@ -775,8 +775,10 @@ The compiler pass-report artifact now records `duration_ns`,
 the complete artifact pipeline, including target specialization and lowering.
 Use `tools.mi100.compiler_attribution.summarize_pass_report` to aggregate time
 and arena use per pass, `check_budget` to enforce compilation-time and memory
-thresholds, and `summarize_instruction_mix` to combine static and dynamic
-instruction counts from a compile report. `bootstrap_confidence_interval`
+thresholds, and `summarize_instruction_mix` to combine every static and
+dynamic instruction-mix field from a compile report. The compile report view
+surfaces the same complete field set, with dynamic metrics prefixed to keep
+them distinct from static ones. `bootstrap_confidence_interval`
 provides a deterministic mean interval for repeated measurements; it is a
 stability diagnostic, not a replacement for matched hardware experiments.
 

@@ -19,11 +19,12 @@ test. No end-to-end performance claim is made in this revision.
 - **Phase 2/3 measurement:** pass reports carry per-invocation arena used and
   reserved bytes. `tools/mi100/compiler_attribution.py` aggregates pass time
   and memory, checks compile budgets, reports a deterministic bootstrap
-  confidence interval, and aggregates the existing static and dynamic
-  instruction mixes, which does not yet amount to a comprehensive breakdown.
-  Tests:
+  confidence interval, and aggregates every static and dynamic instruction-mix
+  field, including the byte counters. The report show view surfaces the same
+  complete static and dynamic field set. Tests:
   `//loom/src/loom/pass:report_test`,
-  `//tools/mi100:compiler_attribution_test`.
+  `//tools/mi100:compiler_attribution_test`,
+  `//loom/py/loom/reporting:reporting_test`.
 - **Phase 22 compile budgets:** `loom-compile --pass-report=json` now emits
   the timed, per-pass-arena pass report artifact, matching `loom-opt`. The new
   `//tools/mi100:compile_budget_test` compiles four gfx908 fixtures and
@@ -122,7 +123,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **23 of 239 task items checked**, 216
+Checklist status after this revision: **24 of 239 task items checked**, 215
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -175,7 +176,7 @@ analysis remains conservative on more complicated programs.
 
 - [x] Independent controls for every compiler transformation.
 - [x] Per-pass compilation time and memory attribution.
-- [ ] Comprehensive generated-instruction breakdowns.
+- [x] Comprehensive generated-instruction breakdowns.
 - [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [ ] Accurate dynamic dispatch geometry attribution.
 - [ ] Comparable external references for every major computational family.
