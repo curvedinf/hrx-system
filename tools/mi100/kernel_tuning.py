@@ -23,6 +23,7 @@ from typing import Iterable, Mapping, Sequence
 TUNING_TABLE_VERSION = 1
 TUNING_TABLE_KIND = "loom.mi100.kernel_tuning"
 
+COST_COEFFICIENT_KEYS = ("fixed_ns", "instruction_ns", "memory_ns", "sync_ns")
 IDLE_VALUES = ("unknown", "none", "")
 ELEMENT_BITS = {"f32": 32, "f16": 16, "bf16": 16, "i8": 8, "i32": 32, "i64": 64}
 
@@ -111,9 +112,7 @@ class Schedule:
                 ),
                 collective=_identifier(value.get("collective", "none")),
                 memory_space=_identifier(value.get("memory_space", "global")),
-                memory_layout=_identifier(
-                    value.get("memory_layout", "row_major")
-                ),
+                memory_layout=_identifier(value.get("memory_layout", "row_major")),
             )
         except TuningError as error:
             raise TuningError(f"schedule.{error}") from error
@@ -384,8 +383,17 @@ def validate_table(table: object) -> dict[str, object]:
     coefficients = table.get("cost_coefficients", {})
     if not isinstance(coefficients, Mapping):
         raise TuningError("tuning table.cost_coefficients: expected object")
-    for key, value in coefficients.items():
-        _finite(value, f"tuning table.cost_coefficients.{key}")
+    missing = [key for key in COST_COEFFICIENT_KEYS if key not in coefficients]
+    if missing:
+        raise TuningError(
+            "tuning table.cost_coefficients: missing " + ", ".join(missing)
+        )
+    for key in COST_COEFFICIENT_KEYS:
+        value = _finite(coefficients[key], f"tuning table.cost_coefficients.{key}")
+        if value < 0.0:
+            raise TuningError(
+                f"tuning table.cost_coefficients.{key}: expected non-negative number"
+            )
     return {
         "kind": TUNING_TABLE_KIND,
         "version": TUNING_TABLE_VERSION,
@@ -403,7 +411,12 @@ def default_table() -> dict[str, object]:
         "version": TUNING_TABLE_VERSION,
         "target_family": "*",
         "target_key": "*",
-        "cost_coefficients": {"launch_ns": 1200, "instruction_ns": 2},
+        "cost_coefficients": {
+            "fixed_ns": 1200.0,
+            "instruction_ns": 2.0,
+            "memory_ns": 0.0,
+            "sync_ns": 0.0,
+        },
         "rows": [
             {
                 "target_family": "*",
@@ -552,9 +565,7 @@ def calibrate_cost_coefficients(
                     observation.get("instruction_count", 1),
                     "instruction_count",
                 ),
-                _nonnegative_int(
-                    observation.get("memory_bytes", 0), "memory_bytes"
-                ),
+                _nonnegative_int(observation.get("memory_bytes", 0), "memory_bytes"),
                 _nonnegative_int(
                     observation.get("synchronization_count", 0),
                     "synchronization_count",
