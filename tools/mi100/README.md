@@ -804,6 +804,23 @@ CPU tests for these paths are part of `//tools/mi100:compiler_gate_tests`:
 `compiler_attribution_test`, `counter_gate_test`, `kernel_tuning_test`,
 `dispatch_delta_test` and `//loom/py/loom/reporting:reporting_test`.
 
+### Isolating one transformation
+
+Every pass in a target pipeline can be left out by key, which turns an A/B
+comparison of one transformation into two compiler invocations.
+`loom-opt --pipeline=source-low --disable_pass=cse` builds the target
+pipeline without that pass and reports an error if the pipeline never runs
+the key, so a misspelled name cannot silently measure the wrong thing.
+`loom-run` accepts the same flag with `--pipeline=default` to compile and
+execute a kernel through the default pipeline. Omitting a pass also removes
+the `if changed` cleanup body that the pass triggered, because that body can
+never run without it. List the keys a pipeline runs with
+`loom-opt --list-passes`.
+
+Two limits remain. Patterns inside the single `combine` pass, such as view
+load coalescing and vector gather sharing, have no separate control. And
+`loom-benchmark` and `loom-serve` do not expose the flag yet.
+
 ## Sparse expert reference on gfx908
 
 The [expert measurements](results/2026-12-28-moe.csv) compare AITER
