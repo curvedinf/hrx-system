@@ -425,3 +425,47 @@ hipcc -std=c++17 -O3 --offload-arch=gfx908 -ffp-contract=off \
   tools/mi100/q8_reference.hip -o /tmp/q8-reference
 /tmp/q8-reference "$CONTROL_DIR" "$CANDIDATE_DIR" > matched.csv
 ```
+
+## Placement and calibration follow-ups
+
+The [stripe experiment](results/2026-12-28-stripes.csv) held the calibrated
+profiling binary and two coherent 128 KiB prefixes fixed. In A–B–B–A
+order the peer payload either lived on a single GPU or used 384 KiB
+round-robin stripes across all four. The known-answer digest matched and
+the four ranks agreed on the separate 521-token prompt in each run.
+
+| Placement | Decode span | Full prefill span | Large all-reduce time | Range across ranks for large all-reduce |
+|---|---:|---:|---:|---:|
+| Single owner | 13.323 ms | 280.93 ms | 54.83 ms | 25.74 ms |
+| Striped | 13.221 ms | 293.87 ms | 56.36 ms | 28.58 ms |
+
+Each value averages two server captures. Each capture includes 104 rank
+submissions for decode and four for a full prefill chunk. Striping failed
+to reduce collective time or the range across ranks. The deployment
+comparison retains one owner.
+
+The calibrated rows in the [served results](results/2026-12-28-c1.csv)
+compare `6755028ff6` to `cd2f89ff7b` with profiling disabled. Round 40
+keeps the placement coherent on both builds. Round 46 includes the
+single-owner peer placement in the candidate. The GPU lease serialized
+measurements, though CPU and storage were shared. An independent upstream
+build ran during part of the Round 40 comparison.
+
+| Package | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| ep4r40 | 29.83 → 30.90 | 650.92 → 645.06 | 27.49 → 28.42 | 556.37 → 546.38 | 27.19 → 28.08 | Fail |
+| ep4r46 | 65.20 → 65.73 | 1,415.30 → 1,615.96 | 62.20 → 62.61 | 1,294.61 → 1,451.95 | 61.87 → 61.92 | Pass |
+
+Both comparisons matched all eight outputs. The Round 46 candidate
+used `--collective_control_bytes=131072 --collective_slots=2` and
+`--launch_fusion=both`. The placement-only experiment above accounts
+for most of the prefill change. Round 46 improved 0.81% on cold decode
+and 14.18% on cold prefill. Its smallest margin was 0.05 tok/s on
+prefix decode. This limited C1 sample does not establish a repeatable
+win on every metric or satisfy the 400/4,000 targets. Round 40 failed
+both prefill comparisons.
+
+| Package | Boot seconds | First request seconds | Boot peak host KiB | Compiled kernels |
+|---|---:|---:|---:|---:|
+| ep4r40 | 6.358 → 6.353 | 99.6 → 118.4 | 806,176 → 846,624 | 1,508 → 1,508 |
+| ep4r46 | 7.427 → 7.474 | 90.2 → 92.6 | 963,160 → 928,102 | 2,131 → 2,132 |
