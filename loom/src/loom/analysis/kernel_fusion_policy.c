@@ -842,6 +842,8 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("scatter");
     case LOOM_KERNEL_BODY_IDIOM_ACTIVATION:
       return IREE_SV("activation");
+    case LOOM_KERNEL_BODY_IDIOM_ACTIVATION_RESIDUAL:
+      return IREE_SV("activation-residual");
     case LOOM_KERNEL_BODY_IDIOM_NORMALIZATION:
       return IREE_SV("normalization");
     case LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION:

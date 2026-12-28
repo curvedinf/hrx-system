@@ -31,6 +31,7 @@ static bool loom_launch_is_reduction(const loom_op_t* op);
 static bool loom_launch_has_input(const loom_module_t* module,
                                   const loom_op_t* op, bool reduction,
                                   unsigned depth);
+static bool loom_launch_op_is_normalization_chain(const loom_op_t* op);
 
 static uint64_t loom_launch_hash_mix(uint64_t hash, uint64_t value) {
   hash ^= value;
@@ -274,16 +275,83 @@ static bool loom_launch_op_is_nonconstant_add(const loom_module_t* module,
          !loom_launch_operand_is_constant(module, operands[1]);
 }
 
+static bool loom_launch_operand_is_activation(const loom_module_t* module,
+                                              loom_value_id_t value_id) {
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value_id));
+  return def && loom_launch_op_is_activation(def);
+}
+
+static bool loom_launch_value_has_activation_operand(
+    const loom_module_t* module, const loom_op_t* op) {
+  if (op->operand_count != 2 ||
+      !(loom_scalar_addf_isa(op) || loom_vector_addf_isa(op) ||
+        loom_scalar_addi_isa(op) || loom_vector_addi_isa(op) ||
+        loom_scalar_subf_isa(op) || loom_vector_subf_isa(op))) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  return loom_launch_operand_is_activation(module, operands[0]) ||
+         loom_launch_operand_is_activation(module, operands[1]);
+}
+
+static bool loom_launch_op_is_normalization_root(const loom_op_t* op) {
+  return loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op) ||
+         loom_scalar_sqrtf_isa(op) || loom_vector_sqrtf_isa(op);
+}
+
+static bool loom_launch_op_is_normalization_chain(const loom_op_t* op) {
+  return loom_scalar_addf_isa(op) || loom_vector_addf_isa(op) ||
+         loom_scalar_subf_isa(op) || loom_vector_subf_isa(op) ||
+         loom_scalar_mulf_isa(op) || loom_vector_mulf_isa(op) ||
+         loom_scalar_divf_isa(op) || loom_vector_divf_isa(op) ||
+         loom_scalar_fmaf_isa(op) || loom_vector_fmaf_isa(op);
+}
+
+static bool loom_launch_op_is_normalization_epilogue(const loom_op_t* op) {
+  return loom_scalar_addf_isa(op) || loom_vector_addf_isa(op) ||
+         loom_scalar_subf_isa(op) || loom_vector_subf_isa(op) ||
+         loom_scalar_mulf_isa(op) || loom_vector_mulf_isa(op) ||
+         loom_scalar_divf_isa(op) || loom_vector_divf_isa(op) ||
+         loom_scalar_fmaf_isa(op) || loom_vector_fmaf_isa(op);
+}
+
+static bool loom_launch_has_normalization_root_input(
+    const loom_module_t* module, const loom_op_t* op, unsigned depth) {
+  if (!op) {
+    return false;
+  }
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_value_id_t value_id = loom_op_const_operands(op)[i];
+    const loom_op_t* def =
+        loom_launch_defining_op(loom_module_value(module, value_id));
+    if (!def) {
+      continue;
+    }
+    if (loom_launch_op_is_normalization_root(def) &&
+        loom_launch_has_input(module, def, /*reduction=*/true, 6)) {
+      return true;
+    }
+    if (depth && loom_launch_op_is_normalization_chain(def) &&
+        loom_launch_has_normalization_root_input(module, def, depth - 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void loom_launch_record_structure(const loom_module_t* module,
                                          const loom_op_t* op,
                                          loom_kernel_body_summary_t* summary) {
   if (loom_launch_is_reduction(op)) {
     ++summary->reductions;
     summary->exp_feeds_reduction |= loom_launch_has_input(module, op, false, 2);
-  } else if (loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op)) {
-    if (loom_launch_has_input(module, op, true, 2)) {
-      summary->reduction_feeds_rsqrt = true;
+  } else if (loom_launch_op_is_normalization_root(op)) {
+    if (loom_launch_has_input(module, op, true, 6)) {
       ++summary->normalizations;
+      if (loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op)) {
+        summary->reduction_feeds_rsqrt = true;
+      }
     }
   } else if (loom_kernel_subgroup_scan_isa(op) ||
              loom_kernel_workgroup_scan_isa(op)) {
@@ -303,6 +371,13 @@ static void loom_launch_record_structure(const loom_module_t* module,
   }
   if (loom_launch_op_is_nonconstant_add(module, op)) {
     ++summary->residual_adds;
+  }
+  if (loom_launch_value_has_activation_operand(module, op)) {
+    ++summary->activation_residuals;
+  }
+  if (loom_launch_op_is_normalization_epilogue(op) &&
+      loom_launch_has_normalization_root_input(module, op, 1)) {
+    ++summary->normalization_epilogues;
   }
   if (loom_launch_op_is_quantization(op)) {
     ++summary->quantization_ops;
@@ -666,10 +741,7 @@ static bool loom_launch_has_input(const loom_module_t* module,
                      loom_vector_expf_isa(def) || loom_vector_exp2f_isa(def))) {
       return true;
     }
-    if (depth &&
-        (loom_scalar_addf_isa(def) || loom_vector_addf_isa(def) ||
-         loom_scalar_mulf_isa(def) || loom_vector_mulf_isa(def) ||
-         loom_scalar_divf_isa(def) || loom_vector_divf_isa(def)) &&
+    if (depth && loom_launch_op_is_normalization_chain(def) &&
         loom_launch_has_input(module, def, reduction, depth - 1)) {
       return true;
     }
@@ -1582,6 +1654,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     } else {
       out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_DOT;
     }
+  } else if (out_summary->normalization_epilogues) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_NORMALIZATION;
   } else if (out_summary->reduction_feeds_rsqrt) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT;
   } else if (out_summary->exp_feeds_reduction) {
@@ -1596,6 +1670,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_GATHER;
   } else if (out_summary->has_recurrent_update) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_RECURRENT;
+  } else if (out_summary->activation_residuals) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ACTIVATION_RESIDUAL;
   } else if (out_summary->activations) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ACTIVATION;
   } else if (out_summary->normalizations) {

@@ -41,6 +41,7 @@ typedef enum loom_kernel_body_idiom_e {
   LOOM_KERNEL_BODY_IDIOM_GATHER,
   LOOM_KERNEL_BODY_IDIOM_SCATTER,
   LOOM_KERNEL_BODY_IDIOM_ACTIVATION,
+  LOOM_KERNEL_BODY_IDIOM_ACTIVATION_RESIDUAL,
   LOOM_KERNEL_BODY_IDIOM_NORMALIZATION,
   LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION,
   LOOM_KERNEL_BODY_IDIOM_RECURRENT,
@@ -158,7 +159,9 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t scatters;
   uint32_t activations;
   uint32_t residual_adds;
+  uint32_t activation_residuals;
   uint32_t normalizations;
+  uint32_t normalization_epilogues;
   uint32_t quantization_ops;
   uint32_t dequantization_ops;
   uint32_t loop_regions;

@@ -109,3 +109,70 @@ command.def public @carried_pairs() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion_row[0] *first_idiom=recurrent second_idiom=recurrent*
+
+// ====
+
+// RUN: with-checks emit command-program @residual_pair report
+
+// A nonlinear activation feeding an additive residual is recognized
+// independently of its symbol names.
+kernel.def @activation_residual() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4xf32>
+  %value = view.load %in[0] : view<4xf32> -> f32
+  %activated = scalar.tanhf %value : f32
+  %residual = scalar.addf %activated, %value : f32
+  view.store %residual, %out[0] : f32, view<4xf32>
+  kernel.return
+}
+
+command.def public @residual_pair() launch(%a: buffer, %b: buffer, %c: buffer, %d: buffer) {
+  %in0, %out0, %in1, %out1 = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
+  kernel.launch @activation_residual(%in0, %out0) : (buffer, buffer)
+  kernel.launch @activation_residual(%in1, %out1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion_row[0] *first_idiom=activation-residual second_idiom=activation-residual*
+
+// ====
+
+// RUN: with-checks emit command-program @normalization_pair report
+
+// A reduction flowing through subtraction, squaring, epsilon addition,
+// inverse square root and affine epilogue is recognized as normalization.
+kernel.def @normalization() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4xf32>
+  %value = view.load %in[0] : view<4xf32> -> f32
+  %vec = vector.splat %value : vector<4xf32>
+  %epsilon = scalar.constant 1.0e-5 : f32
+  %sum = vector.reduce<addf> %vec, %epsilon : vector<4xf32>, f32
+  %centered = scalar.subf %sum, %value : f32
+  %variance = scalar.mulf %centered, %centered : f32
+  %stabilized = scalar.addf %variance, %epsilon : f32
+  %inverse = scalar.rsqrtf %stabilized : f32
+  %scaled = scalar.mulf %inverse, %value : f32
+  %result = scalar.addf %scaled, %value : f32
+  view.store %result, %out[0] : f32, view<4xf32>
+  kernel.return
+}
+
+command.def public @normalization_pair() launch(%a: buffer, %b: buffer, %c: buffer, %d: buffer) {
+  %in0, %out0, %in1, %out1 = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
+  kernel.launch @normalization(%in0, %out0) : (buffer, buffer)
+  kernel.launch @normalization(%in1, %out1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion_row[0] *first_idiom=normalization second_idiom=normalization*
