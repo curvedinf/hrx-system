@@ -774,3 +774,30 @@ func.def @hoists_nested_while_condition(%count: index, %initial: i32, %limit: i3
   }
   func.return %result : i32
 }
+
+// ====
+
+// A leaf PURE operation in the entry path of a proven-nonempty loop executes
+// at least once and may move before the loop without speculation.
+func.def @hoists_non_speculatable_pure_op_in_proven_nonempty_loop(%value: i32) {
+  %loop_begin = index.constant 0 : index
+  %loop_end = index.constant 1 : index
+  %loop_step = index.constant 1 : index
+  scf.for %iv = [%loop_begin to %loop_end step %loop_step] {
+    %doubled = test.addi %value, %value : i32
+    test.use %doubled : i32
+  }
+  func.return
+}
+
+// ----
+func.def @hoists_non_speculatable_pure_op_in_proven_nonempty_loop(%value: i32) {
+  %loop_begin = index.constant 0 : index
+  %loop_end = index.constant 1 : index
+  %loop_step = index.constant 1 : index
+  %doubled = test.addi %value, %value : i32
+  scf.for %iv = [%loop_begin to %loop_end step %loop_step] {
+    test.use %doubled : i32
+  }
+  func.return
+}

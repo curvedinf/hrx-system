@@ -121,8 +121,10 @@ func.def @keeps_promises_after_effects(%divisor: i32) {
 
 // ====
 
-// An arbitrary PURE operation need not be safe to speculate or return before
-// a later promise. test.addi deliberately lacks SAFE_TO_SPECULATE.
+// A PURE entry-path operation in a proven-nonempty loop executes on every
+// iteration, so it can move out without speculation. test.addi deliberately
+// lacks SAFE_TO_SPECULATE, and its later promise still remains ordered after
+// it.
 func.def @keeps_promises_after_non_speculatable_work(%value: i32) {
   %begin = index.constant 0 : index
   %end = index.constant 4 : index
@@ -130,6 +132,19 @@ func.def @keeps_promises_after_non_speculatable_work(%value: i32) {
   scf.for %iv = [%begin to %end step %step] {
     %doubled = test.addi %value, %value : i32
     %nonzero = scalar.assume %value [ne(%value, 0)] : i32
+    test.use %doubled : i32
+    test.use %nonzero : i32
+  }
+  func.return
+}
+// ----
+func.def @keeps_promises_after_non_speculatable_work(%value: i32) {
+  %begin = index.constant 0 : index
+  %end = index.constant 4 : index
+  %step = index.constant 1 : index
+  %doubled = test.addi %value, %value : i32
+  %nonzero = scalar.assume %value [ne(%value, 0)] : i32
+  scf.for %iv = [%begin to %end step %step] {
     test.use %doubled : i32
     test.use %nonzero : i32
   }

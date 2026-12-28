@@ -551,12 +551,11 @@ static iree_status_t loom_motion_analysis_ensure_movement(
 
 static iree_status_t loom_motion_evaluate_effect_free_subtree(
     loom_motion_analysis_t* analysis, const loom_op_t* candidate_op,
-    const loom_op_t* loop_op, bool preserves_fact_identity_execution,
+    const loom_op_t* loop_op, bool preserves_execution,
     loom_motion_loop_hoist_result_t* result) {
   const loom_motion_policy_t policy =
-      preserves_fact_identity_execution
-          ? LOOM_MOTION_POLICY_EFFECT_FREE_RELOCATION
-          : LOOM_MOTION_POLICY_SPECULATION;
+      preserves_execution ? LOOM_MOTION_POLICY_EFFECT_FREE_RELOCATION
+                          : LOOM_MOTION_POLICY_SPECULATION;
   if (!loom_motion_op_satisfies_policy(analysis, candidate_op, policy,
                                        /*is_root_op=*/true) ||
       loom_motion_op_has_retained_regions(candidate_op)) {
@@ -661,13 +660,24 @@ iree_status_t loom_motion_subtree_evaluate_hoist_before_loop(
   if (!loom_motion_op_is_ordinary_load(analysis->module, candidate_op)) {
     const loom_trait_flags_t traits =
         loom_op_effective_traits(analysis->module, candidate_op);
+    const bool loop_is_proven_nonempty =
+        loom_motion_loop_is_proven_nonempty(analysis, loop);
     const bool preserves_fact_identity_execution =
         in_entry_prefix && candidate_op->region_count == 0 &&
         iree_any_bit_set(traits, LOOM_TRAIT_FACT_IDENTITY) &&
-        !loom_traits_has_unique_identity(traits) &&
-        loom_motion_loop_is_proven_nonempty(analysis, loop);
+        !loom_traits_has_unique_identity(traits) && loop_is_proven_nonempty;
+    // A leaf effect-free operation on the entry path of a proven-nonempty loop
+    // executes on every iteration and can be relocated once before the loop
+    // without speculating onto a zero-trip path. Later effects end the entry
+    // path so traps cannot move across observable work.
+    const bool preserves_entry_execution =
+        on_entry_path && candidate_op->region_count == 0 &&
+        loom_motion_traits_are_effect_free_relocatable(traits,
+                                                        /*is_root_op=*/true) &&
+        loop_is_proven_nonempty;
     return loom_motion_evaluate_effect_free_subtree(
-        analysis, candidate_op, loop.op, preserves_fact_identity_execution,
+        analysis, candidate_op, loop.op,
+        preserves_fact_identity_execution || preserves_entry_execution,
         out_result);
   }
 
