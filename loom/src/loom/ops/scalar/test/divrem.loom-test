@@ -314,3 +314,44 @@ func.def @signed_narrow_power_of_two_divisor(%byte: i8, %half: i16) -> (i8, i8, 
   %half_remainder = scalar.subi %half, %21 : i16
   func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : i8, i8, i16, i16
 }
+
+// ====
+
+// Floor and ceiling division reduce to truncating division with a
+// remainder-sign correction; positive power-of-two floor divisors shift.
+func.def @rounding_division(%dividend: i32, %divisor: i32, %byte: i8) -> (i32, i32, i32, i8) {
+  %floor = scalar.floordivsi %dividend, %divisor : i32
+  %ceil = scalar.ceildivsi %dividend, %divisor : i32
+  %unsigned_ceil = scalar.ceildivui %dividend, %divisor : i32
+  %four = scalar.constant 4 : i8
+  %shifted_floor = scalar.floordivsi %byte, %four : i8
+  func.return %floor, %ceil, %unsigned_ceil, %shifted_floor : i32, i32, i32, i8
+}
+
+// ----
+func.def @rounding_division(%dividend: i32, %divisor: i32, %byte: i8) -> (i32, i32, i32, i8) {
+  %29, %30 = scalar.divremsi %dividend, %divisor : i32
+  %31 = scalar.constant 0 : i32
+  %32 = scalar.cmpi ne, %30, %31 : i32
+  %33 = scalar.xori %30, %divisor : i32
+  %34 = scalar.cmpi slt, %33, %31 : i32
+  %35 = scalar.andi %32, %34 : i1
+  %36 = scalar.extui %35 : i1 to i32
+  %floor = scalar.subi %29, %36 : i32
+  %20, %21 = scalar.divremsi %dividend, %divisor : i32
+  %22 = scalar.constant 0 : i32
+  %23 = scalar.cmpi ne, %21, %22 : i32
+  %24 = scalar.xori %21, %divisor : i32
+  %25 = scalar.cmpi sge, %24, %22 : i32
+  %26 = scalar.andi %23, %25 : i1
+  %27 = scalar.extui %26 : i1 to i32
+  %ceil = scalar.addi %20, %27 : i32
+  %14, %15 = scalar.divremui %dividend, %divisor : i32
+  %16 = scalar.constant 0 : i32
+  %17 = scalar.cmpi ne, %15, %16 : i32
+  %18 = scalar.extui %17 : i1 to i32
+  %unsigned_ceil = scalar.addi %14, %18 : i32
+  %12 = scalar.constant 2 : i8
+  %shifted_floor = scalar.shrsi %byte, %12 : i8
+  func.return %floor, %ceil, %unsigned_ceil, %shifted_floor : i32, i32, i32, i8
+}

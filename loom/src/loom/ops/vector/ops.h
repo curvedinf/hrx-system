@@ -1851,6 +1851,7 @@ iree_status_t loom_vector_divsi_build(
     loom_value_id_t rhs, loom_type_t result_type,
     loom_location_id_t location, loom_op_t** out_op);
 iree_status_t loom_vector_integer_division_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
+iree_status_t loom_vector_rounding_division_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 iree_status_t loom_vector_divsi_facts(
     loom_fact_context_t* context,
     const loom_module_t* module, const loom_op_t* op,

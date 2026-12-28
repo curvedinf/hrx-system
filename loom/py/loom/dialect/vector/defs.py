@@ -3201,6 +3201,7 @@ vector_ceildivsi = _lanewise_binary(
     doc="Lanewise signed integer division rounding toward positive infinity.",
     execution_condition=ExecutionCondition.INTEGER_SIGNED_QUOTIENT,
     eager_execution_cost=0,
+    canonicalize="loom_vector_rounding_division_canonicalize",
 )
 
 vector_ceildivui = _lanewise_binary(
@@ -3209,6 +3210,7 @@ vector_ceildivui = _lanewise_binary(
     doc="Lanewise unsigned integer division rounding toward positive infinity.",
     execution_condition=ExecutionCondition.INTEGER_NONZERO_DIVISOR,
     eager_execution_cost=0,
+    canonicalize="loom_vector_rounding_division_canonicalize",
 )
 
 vector_floordivsi = _lanewise_binary(
@@ -3217,6 +3219,7 @@ vector_floordivsi = _lanewise_binary(
     doc="Lanewise signed integer division rounding toward negative infinity.",
     execution_condition=ExecutionCondition.INTEGER_SIGNED_QUOTIENT,
     eager_execution_cost=0,
+    canonicalize="loom_vector_rounding_division_canonicalize",
 )
 
 vector_negi = _lanewise_unary(

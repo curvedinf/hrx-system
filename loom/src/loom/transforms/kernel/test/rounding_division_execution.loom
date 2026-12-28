@@ -1,0 +1,76 @@
+// Vector rounding division must agree with the scalar rounding path on the
+// host x86 task profile for positive, negative, and unsigned-interpreting
+// inputs.
+x86.target<avx2> @execution
+
+kernel.def target(@execution) @rounding_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %values = vector.splat %value : vector<4xi32>
+  %positive_divisor = vector.splati 3 : vector<4xi32>
+  %negative_divisor = vector.splati -3 : vector<4xi32>
+  %positive_floor = vector.floordivsi %values, %positive_divisor : vector<4xi32>
+  %positive_ceil = vector.ceildivsi %values, %positive_divisor : vector<4xi32>
+  %negative_floor = vector.floordivsi %values, %negative_divisor : vector<4xi32>
+  %negative_ceil = vector.ceildivsi %values, %negative_divisor : vector<4xi32>
+  %unsigned_ceil = vector.ceildivui %values, %positive_divisor : vector<4xi32>
+  %floor_lane = vector.extract %positive_floor[0] : vector<4xi32> -> i32
+  %ceil_lane = vector.extract %positive_ceil[0] : vector<4xi32> -> i32
+  %negative_floor_lane = vector.extract %negative_floor[0] : vector<4xi32> -> i32
+  %negative_ceil_lane = vector.extract %negative_ceil[0] : vector<4xi32> -> i32
+  %unsigned_ceil_lane = vector.extract %unsigned_ceil[0] : vector<4xi32> -> i32
+  %sum01 = scalar.addi %floor_lane, %ceil_lane : i32
+  %sum23 = scalar.addi %negative_floor_lane, %negative_ceil_lane : i32
+  %sum = scalar.addi %sum01, %sum23 : i32
+  %total = scalar.addi %sum, %unsigned_ceil_lane : i32
+  view.store %total, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%input: buffer, %output: buffer) {
+  kernel.launch @rounding_kernel(%input, %output) : (buffer, buffer)
+  command.return
+}
+
+func.def @rounding_oracle(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %three = scalar.constant 3 : i32
+  %negative_three = scalar.constant -3 : i32
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    %positive_floor = scalar.floordivsi %value, %three : i32
+    %positive_ceil = scalar.ceildivsi %value, %three : i32
+    %negative_floor = scalar.floordivsi %value, %negative_three : i32
+    %negative_ceil = scalar.ceildivsi %value, %negative_three : i32
+    %unsigned_ceil = scalar.ceildivui %value, %three : i32
+    %sum01 = scalar.addi %positive_floor, %positive_ceil : i32
+    %sum23 = scalar.addi %negative_floor, %negative_ceil : i32
+    %sum = scalar.addi %sum01, %sum23 : i32
+    %total = scalar.addi %sum, %unsigned_ceil : i32
+    view.store %total, %out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @rounding_matches_scalar {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-64) step(3) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@run, @rounding_oracle>(%input, %output) : (tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}

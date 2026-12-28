@@ -109,6 +109,13 @@ static bool loom_vector_query_all_exact_raw_bits(
   return loom_value_facts_as_exact_raw_bits(element, bit_count, out_bits);
 }
 
+static loom_type_t loom_vector_predicate_type(loom_type_t type) {
+  type.header =
+      loom_type_make_header(loom_type_kind(type), LOOM_SCALAR_TYPE_I1,
+                            loom_type_rank(type), loom_type_flags(type));
+  return type;
+}
+
 static bool loom_vector_query_all_exact_float(const loom_rewriter_t* rewriter,
                                               loom_value_id_t value_id,
                                               double* out_value) {
@@ -2057,6 +2064,113 @@ static iree_status_t loom_vector_forward_division_result(
                                                       replacement);
 }
 
+// Rewrites floor and ceiling division into truncating division plus a
+// predicate-selected adjustment. Positive power-of-two floor divisors use one
+// arithmetic shift, including floor rounding for negative dividends.
+static iree_status_t loom_vector_canonicalize_rounding_division(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  const bool is_floor = loom_vector_floordivsi_isa(op);
+  const bool is_signed = is_floor || loom_vector_ceildivsi_isa(op);
+  const bool is_ceil = !is_floor;
+  const loom_value_id_t lhs = loom_op_const_operands(op)[0];
+  const loom_value_id_t rhs = loom_op_const_operands(op)[1];
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_op_const_results(op)[0]);
+  if (is_floor && is_signed) {
+    int64_t divisor = 0;
+    if (loom_vector_query_all_exact_i64(rewriter, rhs, &divisor) &&
+        divisor > 1 &&
+        ((uint64_t)divisor & ((uint64_t)divisor - 1)) == 0) {
+      loom_builder_set_before(&rewriter->builder, op);
+      const loom_value_id_t checkpoint =
+          loom_rewriter_value_checkpoint(rewriter);
+      loom_op_t* shift_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+          &rewriter->builder,
+          (int64_t)iree_math_floor_log2_u64((uint64_t)divisor), result_type,
+          op->location, &shift_op));
+      loom_op_t* shift_right_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_vector_shrsi_build(
+          &rewriter->builder, lhs, loom_vector_splati_result(shift_op),
+          result_type, op->location, &shift_right_op));
+      IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+          op, rewriter, loom_vector_shrsi_result(shift_right_op), checkpoint));
+      *out_changed = true;
+      return iree_ok_status();
+    }
+  }
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(result_type));
+  if (bit_count <= 1) {
+    return iree_ok_status();
+  }
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_type_t result_types[2] = {result_type, result_type};
+  loom_op_t* divrem_op = NULL;
+  if (is_signed) {
+    IREE_RETURN_IF_ERROR(loom_vector_divremsi_build(
+        &rewriter->builder, lhs, rhs, result_types, op->location,
+        &divrem_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_divremui_build(
+        &rewriter->builder, lhs, rhs, result_types, op->location,
+        &divrem_op));
+  }
+  const loom_value_id_t quotient = loom_op_const_results(divrem_op)[0];
+  const loom_value_id_t remainder = loom_op_const_results(divrem_op)[1];
+  loom_op_t* zero_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, 0, result_type, op->location, &zero_op));
+  const loom_value_id_t zero = loom_vector_splati_result(zero_op);
+  const loom_type_t predicate_type = loom_vector_predicate_type(result_type);
+  loom_op_t* nonzero_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
+      &rewriter->builder, LOOM_VECTOR_CMPI_PREDICATE_NE, remainder, zero,
+      result_type, predicate_type, op->location, &nonzero_op));
+  loom_value_id_t condition = loom_vector_cmpi_result(nonzero_op);
+  if (is_signed) {
+    loom_op_t* signs_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_xori_build(
+        &rewriter->builder, remainder, rhs, result_type, op->location,
+        &signs_op));
+    loom_op_t* sign_test_op = NULL;
+    const loom_vector_cmpi_predicate_t predicate =
+        is_ceil ? LOOM_VECTOR_CMPI_PREDICATE_SGE
+                : LOOM_VECTOR_CMPI_PREDICATE_SLT;
+    IREE_RETURN_IF_ERROR(loom_vector_cmpi_build(
+        &rewriter->builder, predicate, loom_vector_xori_result(signs_op), zero,
+        result_type, predicate_type, op->location, &sign_test_op));
+    loom_op_t* and_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_andi_build(
+        &rewriter->builder, condition, loom_vector_cmpi_result(sign_test_op),
+        predicate_type, op->location, &and_op));
+    condition = loom_vector_andi_result(and_op);
+  }
+  loom_op_t* adjustment_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_extui_build(
+      &rewriter->builder, condition, predicate_type, result_type,
+      op->location, &adjustment_op));
+  loom_op_t* result_op = NULL;
+  if (is_ceil) {
+    IREE_RETURN_IF_ERROR(loom_vector_addi_build(
+        &rewriter->builder, /*instance_flags=*/0, quotient,
+        loom_vector_extui_result(adjustment_op), result_type, op->location,
+        &result_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_subi_build(
+        &rewriter->builder, /*instance_flags=*/0, quotient,
+        loom_vector_extui_result(adjustment_op), result_type, op->location,
+        &result_op));
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+      op, rewriter, loom_op_const_results(result_op)[0], checkpoint));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static bool loom_vector_query_signed_power_of_two_divisor(
     const loom_rewriter_t* rewriter, loom_type_t result_type,
     loom_value_id_t divisor_value, int64_t* out_shift, int64_t* out_mask,
@@ -3253,6 +3367,12 @@ iree_status_t loom_vector_integer_division_canonicalize(
     loom_op_t* op, loom_rewriter_t* rewriter) {
   return loom_vector_canonicalize_uniform_then(
       op, rewriter, loom_vector_canonicalize_integer_division);
+}
+
+iree_status_t loom_vector_rounding_division_canonicalize(
+    loom_op_t* op, loom_rewriter_t* rewriter) {
+  return loom_vector_canonicalize_uniform_then(
+      op, rewriter, loom_vector_canonicalize_rounding_division);
 }
 
 iree_status_t loom_vector_addf_canonicalize(loom_op_t* op,

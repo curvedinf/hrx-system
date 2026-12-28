@@ -42,3 +42,10 @@ loom_test(
     srcs = ["integer_constant_values.loom"],
     execution_profiles = [VM_REFERENCE_PROFILE],
 )
+
+loom_test(
+    name = "rounding_division_test",
+    srcs = ["rounding_division.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [VM_REFERENCE_PROFILE],
+)

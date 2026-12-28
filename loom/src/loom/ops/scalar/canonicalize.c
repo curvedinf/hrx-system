@@ -1170,6 +1170,97 @@ iree_status_t loom_scalar_remui_canonicalize(loom_op_t* op,
       op, rewriter, LOOM_OP_SCALAR_ANDI, /*instance_flags=*/0, lhs, mask_value);
 }
 
+// Rewrites floor and ceiling division into truncating division plus a
+// predicate-selected adjustment. Positive power-of-two floor divisors use one
+// arithmetic shift, including floor rounding for negative dividends.
+static iree_status_t loom_scalar_canonicalize_rounding_division(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool is_ceil, bool is_signed) {
+  const loom_value_id_t lhs = loom_op_const_operands(op)[0];
+  const loom_value_id_t rhs = loom_op_const_operands(op)[1];
+  const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
+  if (!is_ceil && is_signed) {
+    int64_t divisor = 0;
+    if (loom_scalar_query_exact_i64(rewriter, rhs, &divisor) && divisor > 1 &&
+        ((uint64_t)divisor & ((uint64_t)divisor - 1)) == 0) {
+      return loom_scalar_replace_single_result_with_scaled_shift(
+          op, rewriter, LOOM_OP_SCALAR_SHRSI, /*instance_flags=*/0, lhs,
+          (int64_t)iree_math_floor_log2_u64((uint64_t)divisor), rhs);
+    }
+  }
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (bit_count <= 1) {
+    return iree_ok_status();
+  }
+
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_type_t result_types[2] = {type, type};
+  loom_op_t* divrem_op = NULL;
+  if (is_signed) {
+    IREE_RETURN_IF_ERROR(loom_scalar_divremsi_build(
+        &rewriter->builder, lhs, rhs, result_types, op->location,
+        &divrem_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_scalar_divremui_build(
+        &rewriter->builder, lhs, rhs, result_types, op->location,
+        &divrem_op));
+  }
+  const loom_value_id_t quotient = loom_op_const_results(divrem_op)[0];
+  const loom_value_id_t remainder = loom_op_const_results(divrem_op)[1];
+  loom_value_id_t zero = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_materialize_or_reuse_integer_constant(
+      op, rewriter, LOOM_VALUE_ID_INVALID, 0, type, &zero));
+  loom_op_t* nonzero_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
+      &rewriter->builder, LOOM_SCALAR_CMPI_PREDICATE_NE, remainder, zero,
+      op->location, &nonzero_op));
+  loom_value_id_t condition = loom_scalar_cmpi_result(nonzero_op);
+  if (is_signed) {
+    loom_op_t* signs_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_xori_build(
+        &rewriter->builder, remainder, rhs, type, op->location, &signs_op));
+    loom_op_t* sign_test_op = NULL;
+    const loom_scalar_cmpi_predicate_t predicate =
+        is_ceil ? LOOM_SCALAR_CMPI_PREDICATE_SGE
+                : LOOM_SCALAR_CMPI_PREDICATE_SLT;
+    IREE_RETURN_IF_ERROR(loom_scalar_cmpi_build(
+        &rewriter->builder, predicate, loom_scalar_xori_result(signs_op), zero,
+        op->location, &sign_test_op));
+    const loom_type_t condition_type =
+        loom_module_value_type(rewriter->module, condition);
+    loom_op_t* and_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
+        &rewriter->builder, condition, loom_scalar_cmpi_result(sign_test_op),
+        condition_type, op->location, &and_op));
+    condition = loom_scalar_andi_result(and_op);
+  }
+  const loom_type_t condition_type =
+      loom_module_value_type(rewriter->module, condition);
+  loom_op_t* adjustment_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_extui_build(
+      &rewriter->builder, condition, condition_type, type, op->location,
+      &adjustment_op));
+  loom_op_t* result_op = NULL;
+  if (is_ceil) {
+    IREE_RETURN_IF_ERROR(loom_scalar_addi_build(
+        &rewriter->builder, /*instance_flags=*/0, quotient,
+        loom_scalar_extui_result(adjustment_op), type, op->location,
+        &result_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_scalar_subi_build(
+        &rewriter->builder, /*instance_flags=*/0, quotient,
+        loom_scalar_extui_result(adjustment_op), type, op->location,
+        &result_op));
+  }
+  loom_value_id_t replacement = loom_op_const_results(result_op)[0];
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                      replacement);
+}
+
 iree_status_t loom_scalar_ceildivsi_canonicalize(loom_op_t* op,
                                                  loom_rewriter_t* rewriter) {
   loom_value_id_t lhs = loom_scalar_ceildivsi_lhs(op);
@@ -1181,7 +1272,8 @@ iree_status_t loom_scalar_ceildivsi_canonicalize(loom_op_t* op,
   if (loom_scalar_value_facts_are_exact_i64(rewriter, rhs, 1)) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
-  return iree_ok_status();
+  return loom_scalar_canonicalize_rounding_division(
+      op, rewriter, /*is_ceil=*/true, /*is_signed=*/true);
 }
 
 iree_status_t loom_scalar_ceildivui_canonicalize(loom_op_t* op,
@@ -1195,7 +1287,8 @@ iree_status_t loom_scalar_ceildivui_canonicalize(loom_op_t* op,
   if (loom_scalar_value_facts_are_exact_i64(rewriter, rhs, 1)) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
-  return iree_ok_status();
+  return loom_scalar_canonicalize_rounding_division(
+      op, rewriter, /*is_ceil=*/true, /*is_signed=*/false);
 }
 
 iree_status_t loom_scalar_floordivsi_canonicalize(loom_op_t* op,
@@ -1209,7 +1302,8 @@ iree_status_t loom_scalar_floordivsi_canonicalize(loom_op_t* op,
   if (loom_scalar_value_facts_are_exact_i64(rewriter, rhs, 1)) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
   }
-  return iree_ok_status();
+  return loom_scalar_canonicalize_rounding_division(
+      op, rewriter, /*is_ceil=*/false, /*is_signed=*/true);
 }
 
 iree_status_t loom_scalar_negi_canonicalize(loom_op_t* op,

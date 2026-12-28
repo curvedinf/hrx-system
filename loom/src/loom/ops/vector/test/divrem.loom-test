@@ -203,3 +203,44 @@ func.def @signed_narrow_power_of_two_divisor(%bytes: vector<4xi8>, %halves: vect
   %half_remainder = vector.subi %halves, %19 : vector<2xi16>
   func.return %byte_quotient, %byte_remainder, %half_quotient, %half_remainder : vector<4xi8>, vector<4xi8>, vector<2xi16>, vector<2xi16>
 }
+
+// ====
+
+// Floor and ceiling division reduce to truncating division with a
+// remainder-sign correction; positive power-of-two floor divisors shift.
+func.def @rounding_division(%dividend: vector<4xi32>, %divisor: vector<4xi32>, %bytes: vector<4xi8>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi8>) {
+  %floor = vector.floordivsi %dividend, %divisor : vector<4xi32>
+  %ceil = vector.ceildivsi %dividend, %divisor : vector<4xi32>
+  %unsigned_ceil = vector.ceildivui %dividend, %divisor : vector<4xi32>
+  %four = vector.splati 4 : vector<4xi8>
+  %shifted_floor = vector.floordivsi %bytes, %four : vector<4xi8>
+  func.return %floor, %ceil, %unsigned_ceil, %shifted_floor : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi8>
+}
+
+// ----
+func.def @rounding_division(%dividend: vector<4xi32>, %divisor: vector<4xi32>, %bytes: vector<4xi8>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi8>) {
+  %29, %30 = vector.divremsi %dividend, %divisor : vector<4xi32>
+  %31 = vector.splati 0 : vector<4xi32>
+  %32 = vector.cmpi ne, %30, %31 : vector<4xi32> -> vector<4xi1>
+  %33 = vector.xori %30, %divisor : vector<4xi32>
+  %34 = vector.cmpi slt, %33, %31 : vector<4xi32> -> vector<4xi1>
+  %35 = vector.andi %32, %34 : vector<4xi1>
+  %36 = vector.extui %35 : vector<4xi1> to vector<4xi32>
+  %floor = vector.subi %29, %36 : vector<4xi32>
+  %20, %21 = vector.divremsi %dividend, %divisor : vector<4xi32>
+  %22 = vector.splati 0 : vector<4xi32>
+  %23 = vector.cmpi ne, %21, %22 : vector<4xi32> -> vector<4xi1>
+  %24 = vector.xori %21, %divisor : vector<4xi32>
+  %25 = vector.cmpi sge, %24, %22 : vector<4xi32> -> vector<4xi1>
+  %26 = vector.andi %23, %25 : vector<4xi1>
+  %27 = vector.extui %26 : vector<4xi1> to vector<4xi32>
+  %ceil = vector.addi %20, %27 : vector<4xi32>
+  %14, %15 = vector.divremui %dividend, %divisor : vector<4xi32>
+  %16 = vector.splati 0 : vector<4xi32>
+  %17 = vector.cmpi ne, %15, %16 : vector<4xi32> -> vector<4xi1>
+  %18 = vector.extui %17 : vector<4xi1> to vector<4xi32>
+  %unsigned_ceil = vector.addi %14, %18 : vector<4xi32>
+  %12 = vector.splati 2 : vector<4xi8>
+  %shifted_floor = vector.shrsi %bytes, %12 : vector<4xi8>
+  func.return %floor, %ceil, %unsigned_ceil, %shifted_floor : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi8>
+}
