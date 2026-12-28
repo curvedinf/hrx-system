@@ -812,3 +812,33 @@ export TRITON_CACHE_DIR="$out/triton" TORCH_EXTENSIONS_DIR="$out/torch_ext"
 export TORCHINDUCTOR_CACHE_DIR="$out/inductor" VLLM_CACHE_ROOT="$out/vllm_cache"
 ROCR_VISIBLE_DEVICES=0 "$venv/bin/python" -B tools/mi100/moe_reference.py "$out/moe.csv"
 ```
+
+## Keeping stripe ownership stable across ring slots
+
+The [second placement profile](results/2026-12-28-rank-stripes.csv)
+compared a single peer owner with 1,572,864-byte stripes. The width
+matches a 128 × 3,072 FP32 slice. This experimental build assigned
+each payload page to the participating device at index
+`floor((page_start - slot_start) / stripe_bytes) % device_count`,
+splitting each mapping at the next stripe boundary. Each 8 MiB slot
+therefore started on the same owner. The first 128 KiB of each slot
+stayed coherent. This leaves the logical layout, system atomics and
+generated GPU kernels unchanged.
+
+Both arms used this build with a zero or nonzero stripe width. Each
+of the four fresh servers passed the known answer and all ranks agreed
+on the 521-token diagnostic. The GPU lease covered the entire comparison.
+The following numbers average two captures per arm in A–B–B–A order.
+
+| Placement | Decode span | Full prefill span | Large all-reduce | Range across ranks for large all-reduce |
+|---|---:|---:|---:|---:|
+| Single owner | 13.778 ms | 276.789 ms | 51.678 ms | 22.007 ms |
+| Slot-relative stripes | 13.081 ms | 283.412 ms | 52.075 ms | 19.619 ms |
+
+The smaller spread across ranks did not reduce all-reduce time. Both
+striped prefill spans exceeded both controls, averaging 2.39% slower.
+The two control decode spans were 14.398 and 13.158 ms. The latter
+was close to the two striped observations of 13.094 and 13.067 ms.
+These are profiled device spans with rank waits included. They cannot
+establish a serving throughput gain. The slot-relative mapping was
+removed after the experiment.
