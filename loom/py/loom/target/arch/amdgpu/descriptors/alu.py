@@ -1024,18 +1024,17 @@ def _v_add3_u32_overlay(
 
 def _v_add3_u32_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverlay:
     source_fields = {
-        "src0": ("SRC0", "a", _sgpr_vgpr_operand("a")),
-        "src1": ("SRC1", "b", _sgpr_vgpr_operand("b")),
-        "src2": ("SRC2", "c", _sgpr_vgpr_operand("c")),
+        "src0": ("SRC0", "a"),
+        "src1": ("SRC1", "b"),
+        "src2": ("SRC2", "c"),
     }
     literal_field = source_fields[literal_source][0]
-    operands = [AmdgpuOperandOverlay("VDST", _vgpr_result())]
-    asm_operands = []
-    for source_name, (xml_field, field_name, operand) in source_fields.items():
-        if source_name == literal_source:
-            continue
-        asm_operands.append(field_name)
-        operands.append(AmdgpuOperandOverlay(xml_field, operand))
+    (lhs_field, lhs), (rhs_field, rhs) = (
+        fields for name, fields in source_fields.items() if name != literal_source
+    )
+    # A literal occupies one of RDNA's two scalar sources. Requiring the
+    # second retained operand in a VGPR gives the operand-form selector a
+    # register-class guard before it folds a constant into the instruction.
     return AmdgpuDescriptorOverlay(
         descriptor_key=f"amdgpu.v_add3_u32.{literal_source}_lit",
         instruction_name="V_ADD3_U32",
@@ -1044,11 +1043,15 @@ def _v_add3_u32_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverlay:
         encoding_format_id=AMDGPU_ENCODING_FORMAT_VOP3_LITERAL,
         semantic_tag="integer.add3.u32",
         schedule_class=_SCHEDULE_VALU,
-        operands=tuple(operands),
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay(lhs_field, _sgpr_vgpr_operand(lhs)),
+            AmdgpuOperandOverlay(rhs_field, _vgpr_operand(rhs)),
+        ),
         asm_forms=_v_source_immediate_asm(
             "v_add3_u32",
             literal_field,
-            operands=tuple(asm_operands),
+            operands=(lhs, rhs),
         ),
         immediates=(_LITERAL_U32_IMMEDIATE,),
         fixed_encoding_fields=((literal_field, _predefined("SRC_LITERAL", "OPR_SRC")),),

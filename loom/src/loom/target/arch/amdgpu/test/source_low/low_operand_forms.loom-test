@@ -1021,3 +1021,52 @@ low.func.def target<amdgpu.rdna3.core>(@target) @packed_dot_accumulators(%lhs: r
   %result = v_dot8_u32_u4 %lhs, %rhs, %e
   return %result
 }
+
+// ====
+
+// A literal word occupies one scalar source. Folding the VGPR below would
+// leave two independent scalar inputs in addition to that word.
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @add3_two_uniform_sources(%base: reg<amdgpu.sgpr>, %offset: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %step = v_mov_b32 1
+  %bias = v_mov_b32 65535
+  %first = v_add3_u32 %bias, %base, %offset
+  %middle = v_add3_u32 %base, %bias, %offset
+  %last = v_add3_u32 %base, %offset, %step
+  return %first, %middle, %last
+}
+
+// ----
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @add3_two_uniform_sources(%base: reg<amdgpu.sgpr>, %offset: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %step = v_mov_b32 1
+  %bias = v_mov_b32 65535
+  %first = v_add3_u32 %bias, %base, %offset
+  %middle = v_add3_u32 %base, %bias, %offset
+  %last = v_add3_u32 %base, %offset, %step
+  return %first, %middle, %last
+}
+
+// ====
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @add3_scalar_vector_sources(%base: reg<amdgpu.sgpr>, %offset: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %bias = v_mov_b32 65535
+  %first = v_add3_u32 %bias, %base, %offset
+  %middle = v_add3_u32 %base, %bias, %offset
+  %last = v_add3_u32 %base, %offset, %bias
+  return %first, %middle, %last
+}
+
+// ----
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @add3_scalar_vector_sources(%base: reg<amdgpu.sgpr>, %offset: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
+  %first = v_add3_u32_src0_lit %base, %offset, 65535
+  %middle = v_add3_u32_src1_lit %base, %offset, 65535
+  %last = v_add3_u32_src2_lit %base, %offset, 65535
+  return %first, %middle, %last
+}
