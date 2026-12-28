@@ -1582,6 +1582,67 @@ TEST_F(ViewRegionsTest, ProvesCarrierSafeSymbolicOffsetCancellation) {
   EXPECT_TRUE(no_overlap);
 }
 
+TEST_F(ViewRegionsTest, ProvesOverlapAndContainmentWithinOneOrigin) {
+  const loom_value_id_t buffer = DefineBufferArg();
+  const loom_value_id_t layout = BuildDenseLayout();
+  const loom_value_id_t zero =
+      loom_index_constant_result(BuildOffsetConstant(0));
+  const loom_value_id_t thirty_two =
+      loom_index_constant_result(BuildOffsetConstant(32));
+  const loom_value_id_t one_twenty_eight =
+      loom_index_constant_result(BuildOffsetConstant(128));
+  loom_op_t* outer_op = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, zero,
+                                        ViewType1D(32, layout),
+                                        LOOM_LOCATION_UNKNOWN, &outer_op));
+  loom_op_t* first_op = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, zero,
+                                        ViewType1D(16, layout),
+                                        LOOM_LOCATION_UNKNOWN, &first_op));
+  loom_op_t* second_op = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, thirty_two,
+                                        ViewType1D(16, layout),
+                                        LOOM_LOCATION_UNKNOWN, &second_op));
+  loom_op_t* third_op = nullptr;
+  IREE_ASSERT_OK(loom_buffer_view_build(&builder_, buffer, one_twenty_eight,
+                                        ViewType1D(16, layout),
+                                        LOOM_LOCATION_UNKNOWN, &third_op));
+
+  loom_value_fact_table_t facts = {};
+  ComputeFacts(&facts);
+  loom_view_region_table_t table = {};
+  Analyze(&facts, &table);
+  const loom_view_region_t* outer = nullptr;
+  const loom_view_region_t* first = nullptr;
+  const loom_view_region_t* second = nullptr;
+  const loom_view_region_t* third = nullptr;
+  IREE_ASSERT_OK(loom_view_region_table_get(
+      &table, loom_buffer_view_result(outer_op), &outer));
+  IREE_ASSERT_OK(loom_view_region_table_get(
+      &table, loom_buffer_view_result(first_op), &first));
+  IREE_ASSERT_OK(loom_view_region_table_get(
+      &table, loom_buffer_view_result(second_op), &second));
+  IREE_ASSERT_OK(loom_view_region_table_get(
+      &table, loom_buffer_view_result(third_op), &third));
+  ASSERT_NE(outer, nullptr);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(third, nullptr);
+
+  EXPECT_TRUE(loom_view_region_interval_is_contained(&table, first, outer));
+  EXPECT_TRUE(loom_view_region_interval_is_contained(&table, second, outer));
+  EXPECT_FALSE(loom_view_region_interval_is_contained(&table, third, outer));
+  bool overlap = false;
+  IREE_ASSERT_OK(
+      loom_view_regions_prove_overlap(&table, first, second, &overlap));
+  EXPECT_TRUE(overlap);
+  overlap = true;
+  IREE_ASSERT_OK(
+      loom_view_regions_prove_overlap(&table, first, third, &overlap));
+  EXPECT_FALSE(overlap);
+  EXPECT_TRUE(loom_view_region_intervals_are_disjoint(&table, first, third));
+}
+
 TEST_F(ViewRegionsTest, ProvesDisjointnessAcrossPotentialOffsetWrap) {
   const loom_value_id_t buffer = DefineBufferArg();
   const loom_value_id_t base_offset = DefineOffsetArg();

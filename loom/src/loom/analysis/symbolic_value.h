@@ -65,6 +65,14 @@ iree_status_t loom_symbolic_values_semantically_match(
     loom_symbolic_expr_context_t* context, loom_value_id_t left_value,
     loom_value_id_t right_value, bool* out_match);
 
+// Proves component-wise equivalence of two multidimensional index vectors.
+// Every axis must match algebraically; differing rank or an unproven axis
+// yields false. The query consumes the same memoized producer summaries as
+// scalar value matching and never walks the enclosing function.
+iree_status_t loom_symbolic_index_vectors_equal(
+    loom_symbolic_expr_context_t* context, const loom_value_id_t* left,
+    const loom_value_id_t* right, iree_host_size_t count, bool* out_equal);
+
 // Returns the original SSA value beneath a bounded chain of assumptions.
 loom_value_id_t loom_symbolic_expr_assumption_source_value(
     const loom_symbolic_expr_context_t* context, loom_value_id_t value_id);
