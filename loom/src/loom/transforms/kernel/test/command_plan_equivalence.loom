@@ -1,0 +1,263 @@
+// Differential checks compare command plans and the same kernels invoked
+// standalone against independent semantic oracles. The x86 task execution
+// profile runs both paths on the host so every scenario is a CPU test.
+x86.target<avx2> @execution
+
+kernel.def target(@execution) @copy_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  view.store %value, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def target(@execution) @copy_command() launch(%input: buffer, %output: buffer) {
+  kernel.launch @copy_kernel(%input, %output) : (buffer, buffer)
+  command.return
+}
+
+func.def @copy_oracle(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    view.store %value, %out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @copy_command_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(7) step(3) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@copy_command, @copy_oracle>(%input, %output) : (tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @copy_standalone_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(7) step(3) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@copy_kernel, @copy_oracle>(%input, %output) : (tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+// A dependent two-kernel command plan with a private intermediate buffer must
+// agree with the single semantic function implementing the complete fusion.
+kernel.def target(@execution) @bias_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %middle: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %mid = buffer.view %middle[%zero] : buffer -> view<128xi32>
+  %bias = scalar.constant 7 : i32
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %sum = scalar.addi %value, %bias : i32
+  view.store %sum, %mid[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @scale_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%middle: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %mid = buffer.view %middle[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  %factor = scalar.constant -3 : i32
+  %value = view.load %mid[%id] : view<128xi32> -> i32
+  %scaled = scalar.muli %value, %factor : i32
+  view.store %scaled, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def target(@execution) @staged_command() launch(%input: buffer, %output: buffer) {
+  %bytes = index.constant 512 : offset
+  %middle = buffer.alloca<global> align(16) %bytes : buffer
+  kernel.launch @bias_kernel(%input, %middle) : (buffer, buffer)
+  kernel.launch @scale_kernel(%middle, %output) : (buffer, buffer)
+  command.return
+}
+
+kernel.def target(@execution) @staged_standalone() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  %bias = scalar.constant 7 : i32
+  %factor = scalar.constant -3 : i32
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %sum = scalar.addi %value, %bias : i32
+  %scaled = scalar.muli %sum, %factor : i32
+  view.store %scaled, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+func.def @staged_oracle(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %bias = scalar.constant 7 : i32
+  %factor = scalar.constant -3 : i32
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    %sum = scalar.addi %value, %bias : i32
+    %scaled = scalar.muli %sum, %factor : i32
+    view.store %scaled, %out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @staged_command_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-13) step(5) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@staged_command, @staged_oracle>(%input, %output) : (tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @staged_standalone_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-13) step(5) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@staged_standalone, @staged_oracle>(%input, %output) : (tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+// Independent kernels writing two outputs must leave both results identical to
+// the single standalone kernel that computes both in one dispatch.
+kernel.def target(@execution) @double_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %doubled: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %doubled[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %result = scalar.addi %value, %value : i32
+  view.store %result, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @negate_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %negated: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %negated[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %result = scalar.subi %value, %value : i32
+  %negated_value = scalar.subi %result, %value : i32
+  view.store %negated_value, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @pair_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %doubled: buffer, %negated: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %double_out = buffer.view %doubled[%zero] : buffer -> view<128xi32>
+  %negate_out = buffer.view %negated[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %doubled_value = scalar.addi %value, %value : i32
+  %zero_value = scalar.subi %value, %value : i32
+  %negated_value = scalar.subi %zero_value, %value : i32
+  view.store %doubled_value, %double_out[%id] : i32, view<128xi32>
+  view.store %negated_value, %negate_out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def target(@execution) @independent_command() launch(%input: buffer, %doubled: buffer, %negated: buffer) {
+  %left, %right = buffer.assume.noalias %doubled, %negated : buffer, buffer
+  kernel.launch @double_kernel(%input, %left) : (buffer, buffer)
+  kernel.launch @negate_kernel(%input, %right) : (buffer, buffer)
+  command.return
+}
+
+func.def @pair_oracle(%input: buffer, %doubled: buffer, %negated: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %double_out = buffer.view %doubled[%zero] : buffer -> view<128xi32>
+  %negate_out = buffer.view %negated[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    %doubled_value = scalar.addi %value, %value : i32
+    %zero_value = scalar.subi %value, %value : i32
+    %negated_value = scalar.subi %zero_value, %value : i32
+    view.store %doubled_value, %double_out[%i] : i32, view<128xi32>
+    view.store %negated_value, %negate_out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @independent_command_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-19) step(11) : tensor<128xi32>
+    %doubled = check.generate.fill value(-1) : tensor<128xi32>
+    %negated = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@independent_command, @pair_oracle>(%input, %doubled, %negated) : (tensor<128xi32>, tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%doubled) expected(%doubled) : tensor<128xi32>
+      check.expect.bitwise actual(%negated) expected(%negated) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @pair_standalone_matches_oracle {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-19) step(11) : tensor<128xi32>
+    %doubled = check.generate.fill value(-1) : tensor<128xi32>
+    %negated = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@pair_kernel, @pair_oracle>(%input, %doubled, %negated) : (tensor<128xi32>, tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%doubled) expected(%doubled) : tensor<128xi32>
+      check.expect.bitwise actual(%negated) expected(%negated) : tensor<128xi32>
+    }
+  }
+  check.return
+}

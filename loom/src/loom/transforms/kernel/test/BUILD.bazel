@@ -8,6 +8,7 @@ load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
 load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
 load("//loom/target:execution_profiles.bzl", "GPU_HARDWARE_PROFILES")
+load("//loom/target/x86:execution_profiles.bzl", "X86_TASK_HARDWARE_PROFILE")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -71,6 +72,14 @@ loom_py_test(
         "//loom/src/loom/tools/loom-compile",
     ],
     main = "upstream_fixture_gate_test.py",
+)
+
+loom_test(
+    name = "command_plan_equivalence_test",
+    srcs = ["command_plan_equivalence.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [X86_TASK_HARDWARE_PROFILE],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
 )
 
 loom_test(
