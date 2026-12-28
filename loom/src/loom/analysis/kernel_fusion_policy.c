@@ -498,94 +498,40 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   return LOOM_KERNEL_FUSION_MATCH_UNKNOWN;
 }
 
-static bool loom_kernel_fusion_provider_matches(
-    const loom_kernel_fusion_provider_t* provider,
-    const iree_string_view_t target_family,
-    const iree_string_view_t target_identity, const loom_target_facts_t* facts,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match) {
-  if (provider->kind != kind) {
-    return false;
-  }
-  if (provider->match != LOOM_KERNEL_FUSION_MATCH_UNKNOWN &&
-      provider->match != match) {
-    return false;
-  }
-  if (!loom_kernel_fusion_exact_or_wildcard(provider->target_family,
-                                            target_family) ||
-      !loom_kernel_fusion_exact_or_wildcard(provider->target_identity,
-                                            target_identity)) {
-    return false;
-  }
-  const loom_target_bundle_t* bundle = loom_target_facts_bundle(facts);
-  if (provider->subgroup_size && bundle && bundle->snapshot &&
-      bundle->snapshot->subgroup_size &&
-      provider->subgroup_size != bundle->snapshot->subgroup_size) {
-    return false;
-  }
-  return true;
-}
-
-static int loom_kernel_fusion_name_compare(iree_string_view_t left,
-                                           iree_string_view_t right) {
-  const iree_host_size_t count =
-      left.size < right.size ? left.size : right.size;
-  const int comparison = count == 0 ? 0 : memcmp(left.data, right.data, count);
-  if (comparison != 0) {
-    return comparison;
-  }
-  return left.size == right.size ? 0 : (left.size < right.size ? -1 : 1);
-}
-
-iree_host_size_t loom_kernel_fusion_rank_providers(
+const loom_kernel_fusion_provider_t* loom_kernel_fusion_select_provider(
     const loom_target_facts_t* target_facts,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match,
-    const loom_kernel_fusion_provider_t** out_providers,
-    iree_host_size_t capacity) {
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match) {
   const iree_string_view_t target_family =
       loom_kernel_fusion_target_family(target_facts);
   const iree_string_view_t target_identity =
       loom_kernel_fusion_target_identity(target_facts);
-  const loom_kernel_fusion_provider_t*
-      matches[IREE_ARRAYSIZE(kFusionProviders)];
-  iree_host_size_t count = 0;
+  const loom_kernel_fusion_provider_t* best = NULL;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kFusionProviders); ++i) {
     const loom_kernel_fusion_provider_t* provider = &kFusionProviders[i];
-    if (!loom_kernel_fusion_provider_matches(provider, target_family,
-                                             target_identity, target_facts,
-                                             kind, match)) {
+    if (provider->kind != kind) {
       continue;
     }
-    iree_host_size_t position = count;
-    while (position > 0) {
-      const loom_kernel_fusion_provider_t* previous = matches[position - 1];
-      const int comparison =
-          provider->priority == previous->priority
-              ? loom_kernel_fusion_name_compare(provider->name, previous->name)
-              : (provider->priority < previous->priority ? 1 : -1);
-      if (comparison >= 0) {
-        break;
-      }
-      matches[position] = previous;
-      --position;
+    if (provider->match != LOOM_KERNEL_FUSION_MATCH_UNKNOWN &&
+        provider->match != match) {
+      continue;
     }
-    matches[position] = provider;
-    ++count;
+    if (!loom_kernel_fusion_exact_or_wildcard(provider->target_family,
+                                              target_family) ||
+        !loom_kernel_fusion_exact_or_wildcard(provider->target_identity,
+                                              target_identity)) {
+      continue;
+    }
+    const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);
+    if (provider->subgroup_size && bundle && bundle->snapshot &&
+        bundle->snapshot->subgroup_size &&
+        provider->subgroup_size != bundle->snapshot->subgroup_size) {
+      continue;
+    }
+    if (best == NULL || provider->priority > best->priority) {
+      best = provider;
+    }
   }
-  for (iree_host_size_t i = 0; i < capacity && i < count; ++i) {
-    out_providers[i] = matches[i];
-  }
-  return count;
-}
-
-const loom_kernel_fusion_provider_t* loom_kernel_fusion_select_provider(
-    const loom_target_facts_t* target_facts,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match) {
-  const loom_kernel_fusion_provider_t* provider = NULL;
-  if (loom_kernel_fusion_rank_providers(target_facts, kind, match, &provider,
-                                        1) == 0) {
-    return NULL;
-  }
-  return provider;
+  return best;
 }
 
 const loom_kernel_fusion_tuning_row_t* loom_kernel_fusion_find_tuning(
@@ -669,15 +615,6 @@ bool loom_kernel_fusion_select_host_size(const uint32_t first[3],
     return true;
   }
   return false;
-}
-
-uint32_t loom_kernel_fusion_weight_savings_ns(uint32_t savings_ns,
-                                              uint32_t execution_frequency) {
-  if (execution_frequency == 0 || savings_ns == 0) {
-    return 0;
-  }
-  const uint64_t weighted = (uint64_t)savings_ns * execution_frequency;
-  return weighted > UINT32_MAX ? UINT32_MAX : (uint32_t)weighted;
 }
 
 uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
@@ -790,8 +727,7 @@ static void loom_kernel_fusion_build_cost(
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const uint32_t first_grid[3], const uint32_t second_grid[3],
     const uint32_t host_size[3], const loom_target_snapshot_t* snapshot,
-    uint32_t execution_frequency, int64_t calibrated_gain,
-    loom_kernel_fusion_cost_breakdown_t* out_cost) {
+    int64_t calibrated_gain, loom_kernel_fusion_cost_breakdown_t* out_cost) {
   const int64_t launch = 1200;
   const uint64_t first_workgroups =
       loom_kernel_fusion_grid_workgroups(first_grid);
@@ -890,206 +826,11 @@ static void loom_kernel_fusion_build_cost(
   out_cost->estimated_register_pressure = register_pressure;
   out_cost->occupancy_tier_before = tier_before;
   out_cost->occupancy_tier_after = tier_after;
-  out_cost->execution_frequency = execution_frequency;
   out_cost->total_ns =
       out_cost->launch_overhead_saved_ns + out_cost->instruction_delta_ns +
       out_cost->register_pressure_penalty_ns + out_cost->occupancy_penalty_ns +
       out_cost->memory_delta_ns + out_cost->synchronization_penalty_ns +
       out_cost->imbalance_penalty_ns + out_cost->calibration_adjustment_ns;
-}
-
-static uint64_t loom_kernel_fusion_region_peak_storage(
-    const loom_kernel_fusion_region_edge_t* edges, iree_host_size_t count) {
-  uint64_t peak = 0;
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    if (!edges[i].selected) {
-      continue;
-    }
-    uint64_t storage = 0;
-    for (iree_host_size_t j = 0; j < count; ++j) {
-      if (edges[j].selected && edges[j].first_site <= edges[i].first_site &&
-          edges[j].second_site > edges[i].first_site &&
-          storage <= UINT64_MAX - edges[j].workgroup_storage_bytes) {
-        storage += edges[j].workgroup_storage_bytes;
-      }
-    }
-    peak = iree_max(peak, storage);
-  }
-  return peak;
-}
-
-static void loom_kernel_fusion_region_recount(
-    const loom_kernel_fusion_region_edge_t* edges, iree_host_size_t count,
-    loom_kernel_fusion_region_plan_t* plan) {
-  plan->selected_count = 0;
-  plan->total_savings_ns = 0;
-  plan->peak_register_pressure = 0;
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    if (!edges[i].selected) {
-      continue;
-    }
-    ++plan->selected_count;
-    plan->total_savings_ns += loom_kernel_fusion_weight_savings_ns(
-        edges[i].expected_savings_ns, edges[i].execution_frequency);
-    plan->peak_register_pressure = iree_max(
-        plan->peak_register_pressure, edges[i].estimated_register_pressure);
-  }
-  plan->peak_workgroup_storage_bytes =
-      loom_kernel_fusion_region_peak_storage(edges, count);
-}
-
-loom_kernel_fusion_region_plan_t loom_kernel_fusion_plan_region(
-    loom_kernel_fusion_region_edge_t* edges, iree_host_size_t count,
-    uint64_t storage_budget_bytes) {
-  loom_kernel_fusion_region_plan_t plan = {0};
-  if (edges == NULL || count == 0) {
-    return plan;
-  }
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    if (edges[i].first_site >= edges[i].second_site) {
-      return plan;
-    }
-    edges[i].selected = false;
-  }
-  uint32_t* order = NULL;
-  uint64_t* dp = NULL;
-  int32_t* predecessor = NULL;
-  iree_allocator_t allocator = iree_allocator_system();
-  iree_status_t status = iree_allocator_malloc_array(
-      allocator, count, sizeof(*order), (void**)&order);
-  if (iree_status_is_ok(status)) {
-    status =
-        iree_allocator_malloc_array(allocator, count, sizeof(*dp), (void**)&dp);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(allocator, count, sizeof(*predecessor),
-                                         (void**)&predecessor);
-  }
-  if (!iree_status_is_ok(status)) {
-    iree_allocator_free(allocator, predecessor);
-    iree_allocator_free(allocator, dp);
-    iree_allocator_free(allocator, order);
-    return plan;
-  }
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    edges[i].selected = false;
-    order[i] = (uint32_t)i;
-  }
-  // Sort by end site, then start site, preserving deterministic input order.
-  for (iree_host_size_t i = 1; i < count; ++i) {
-    const uint32_t key = order[i];
-    iree_host_size_t j = i;
-    while (j > 0) {
-      const loom_kernel_fusion_region_edge_t* previous = &edges[order[j - 1]];
-      const loom_kernel_fusion_region_edge_t* current = &edges[key];
-      if (previous->second_site < current->second_site ||
-          (previous->second_site == current->second_site &&
-           previous->first_site <= current->first_site)) {
-        break;
-      }
-      order[j] = order[j - 1];
-      --j;
-    }
-    order[j] = key;
-  }
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    const loom_kernel_fusion_region_edge_t* edge = &edges[order[i]];
-    const uint64_t weighted = loom_kernel_fusion_weight_savings_ns(
-        edge->expected_savings_ns, edge->execution_frequency);
-    // Find the last interval that ends strictly before this interval starts.
-    int32_t prefix = -1;
-    for (iree_host_size_t j = i; j > 0; --j) {
-      const loom_kernel_fusion_region_edge_t* candidate = &edges[order[j - 1]];
-      if (candidate->second_site <= edge->first_site) {
-        prefix = (int32_t)(j - 1);
-        break;
-      }
-    }
-    const uint64_t prior = prefix >= 0 ? dp[prefix] : 0;
-    const uint64_t take = weighted + prior;
-    const uint64_t skip = i == 0 ? 0 : dp[i - 1];
-    if (take > skip) {
-      dp[i] = take;
-      predecessor[i] = prefix;
-    } else {
-      dp[i] = skip;
-      predecessor[i] = -2;  // skip marker
-    }
-  }
-  int32_t index = (int32_t)count - 1;
-  while (index >= 0) {
-    if (predecessor[index] != -2) {
-      edges[order[index]].selected = true;
-      index = predecessor[index];
-    } else {
-      --index;
-    }
-  }
-  loom_kernel_fusion_region_recount(edges, count, &plan);
-  // Drop the least valuable selected intervals until the simultaneous LDS
-  // footprint fits the region budget. After each drop, refill with the best
-  // non-overlapping alternative that fits, so a rejected large fusion does not
-  // hide a profitable smaller one.
-  while (plan.peak_workgroup_storage_bytes > storage_budget_bytes) {
-    iree_host_size_t victim = count;
-    uint64_t victim_value = UINT64_MAX;
-    for (iree_host_size_t i = 0; i < count; ++i) {
-      if (!edges[i].selected) {
-        continue;
-      }
-      const uint64_t value = loom_kernel_fusion_weight_savings_ns(
-          edges[i].expected_savings_ns, edges[i].execution_frequency);
-      if (value < victim_value || (value == victim_value && i < victim)) {
-        victim = i;
-        victim_value = value;
-      }
-    }
-    if (victim == count) {
-      break;
-    }
-    edges[victim].selected = false;
-    ++plan.rejected_for_storage_count;
-    for (;;) {
-      iree_host_size_t best = count;
-      uint64_t best_value = 0;
-      for (iree_host_size_t i = 0; i < count; ++i) {
-        if (edges[i].selected) {
-          continue;
-        }
-        bool overlaps = false;
-        for (iree_host_size_t j = 0; j < count; ++j) {
-          if (edges[j].selected && edges[i].first_site < edges[j].second_site &&
-              edges[j].first_site < edges[i].second_site) {
-            overlaps = true;
-            break;
-          }
-        }
-        if (overlaps) {
-          continue;
-        }
-        const uint64_t value = loom_kernel_fusion_weight_savings_ns(
-            edges[i].expected_savings_ns, edges[i].execution_frequency);
-        edges[i].selected = true;
-        const uint64_t peak =
-            loom_kernel_fusion_region_peak_storage(edges, count);
-        edges[i].selected = false;
-        if (peak <= storage_budget_bytes &&
-            (best == count || value > best_value)) {
-          best = i;
-          best_value = value;
-        }
-      }
-      if (best == count) {
-        break;
-      }
-      edges[best].selected = true;
-    }
-    loom_kernel_fusion_region_recount(edges, count, &plan);
-  }
-  iree_allocator_free(allocator, predecessor);
-  iree_allocator_free(allocator, dp);
-  iree_allocator_free(allocator, order);
-  return plan;
 }
 
 iree_status_t loom_kernel_fusion_policy_decide_with_exchange(
@@ -1329,7 +1070,7 @@ iree_status_t loom_kernel_fusion_policy_decide_with_exchange(
       loom_target_facts_bundle(target_facts);
   loom_kernel_fusion_build_cost(
       first, second, kind, exchange, first_grid, second_grid, host_size,
-      cost_bundle ? cost_bundle->snapshot : NULL, 1, gain, &out_decision->cost);
+      cost_bundle ? cost_bundle->snapshot : NULL, gain, &out_decision->cost);
   const int64_t total = out_decision->cost.total_ns;
   if (total <= 0) {
     out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE;
@@ -1375,7 +1116,7 @@ void loom_kernel_fusion_policy_refine_exchange(
   const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);
   loom_kernel_fusion_build_cost(
       first, second, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, exchange, first_grid,
-      second_grid, host_size, bundle ? bundle->snapshot : NULL, 1,
+      second_grid, host_size, bundle ? bundle->snapshot : NULL,
       calibrated_gain, &decision->cost);
   decision->expected_savings_ns =
       decision->cost.total_ns <= 0 ? 0

@@ -199,7 +199,6 @@ iree_status_t loom_runtime_dispatch_batch_issue(
           .config = dispatch->config,
           .constants = iree_const_byte_span_empty(),
           .bindings = {dispatch->binding_count, refs + ref_offset},
-          .no_barrier_before = entry->no_barrier_before,
       };
       ref_offset += dispatch->binding_count;
     }

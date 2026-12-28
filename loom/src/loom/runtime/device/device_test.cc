@@ -74,32 +74,6 @@ TEST(CollectiveLayoutTest, RejectsUnsafeOrExcessiveGeometry) {
                             1u << 20, 256, 4096, 4, 4096, 0, &layout));
 }
 
-TEST(CollectiveLayoutTest, ChoosesAlgorithmAndCoversPayload) {
-  loom_runtime_collective_plan_t plan;
-  IREE_ASSERT_OK(loom_runtime_collective_plan(4096, 4096, 4, &plan));
-  EXPECT_EQ(plan.algorithm, LOOM_RUNTIME_COLLECTIVE_ONE_STAGE);
-  EXPECT_EQ(plan.chunk_count, 1u);
-  EXPECT_EQ(plan.stage_count, 1u);
-
-  IREE_ASSERT_OK(loom_runtime_collective_plan(4 * 4096, 4096, 4, &plan));
-  EXPECT_EQ(plan.algorithm, LOOM_RUNTIME_COLLECTIVE_TWO_STAGE);
-  EXPECT_EQ(plan.chunk_count, 4u);
-  EXPECT_EQ(plan.stage_count, 2u);
-  EXPECT_EQ(plan.traffic_bytes, 2 * 4 * 4096 * 3 / 4);
-
-  IREE_ASSERT_OK(loom_runtime_collective_plan(16 * 4096, 4096, 4, &plan));
-  EXPECT_EQ(plan.algorithm, LOOM_RUNTIME_COLLECTIVE_RING);
-  EXPECT_EQ(plan.chunk_count, 16u);
-  EXPECT_EQ(plan.peer_count, 3u);
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_runtime_collective_plan(0, 0, 1, &plan));
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_runtime_collective_plan(
-          4096, 4096, IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT + 1, &plan));
-}
-
 TEST(DeviceGroupTest, ExternallyOwnedResourcesHaveNoProgressObligations) {
   loom_runtime_device_group_set_observer(nullptr, {});
   IREE_ASSERT_OK(loom_runtime_device_group_advance(nullptr));

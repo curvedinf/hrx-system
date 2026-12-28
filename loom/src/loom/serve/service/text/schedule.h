@@ -42,18 +42,6 @@ iree_host_size_t loom_serve_text_request_reservation(
     iree_host_size_t output_count, iree_host_size_t proposal_depth,
     iree_host_size_t block_size);
 
-// Chooses the next speculative proposal depth for one request.
-//
-// |max_depth| is the source-validated upper bound. |context_remaining| is the
-// number of tokens still available before the context limit. |pending_outputs|
-// is the output credit still available for this request. The policy is pure
-// and deterministic: zero disables speculation, successful acceptance returns
-// to the full depth, repeated rejection backs off geometrically, and the
-// result never exceeds what the context and output credit can legally verify.
-uint8_t loom_serve_text_draft_depth(
-    const loom_serve_text_draft_feedback_t* feedback, uint8_t max_depth,
-    iree_host_size_t context_remaining, iree_host_size_t pending_outputs);
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif

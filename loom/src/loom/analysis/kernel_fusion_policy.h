@@ -135,8 +135,6 @@ typedef struct loom_kernel_fusion_cost_breakdown_t {
   uint16_t estimated_register_pressure;
   uint8_t occupancy_tier_before;
   uint8_t occupancy_tier_after;
-  // Relative execution frequency used to weight the edge.
-  uint32_t execution_frequency;
 } loom_kernel_fusion_cost_breakdown_t;
 
 // One policy decision for a candidate launch pair.
@@ -174,47 +172,10 @@ typedef struct loom_kernel_fusion_edge_t {
   bool selected;
 } loom_kernel_fusion_edge_t;
 
-// Multiplies an edge cost by an execution-frequency multiplier. The result
-// saturates at UINT32_MAX and zero frequency disables the edge.
-uint32_t loom_kernel_fusion_weight_savings_ns(uint32_t savings_ns,
-                                              uint32_t execution_frequency);
-
 // Maximize total savings over endpoint-disjoint pairs sorted by end site.
 // Emit shorter alternatives first at equal endpoints to prefer them on ties.
 uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
                                        iree_host_size_t count);
-
-// One whole-region fusion interval. Sites are ordinals in the normalized
-// command plan; edges need not be adjacent. |execution_frequency| weights
-// repeated decode/prefill occurrences. |workgroup_storage_bytes| is the
-// additional LDS footprint if this edge is selected.
-typedef struct loom_kernel_fusion_region_edge_t {
-  uint32_t first_site;
-  uint32_t second_site;
-  uint32_t expected_savings_ns;
-  uint32_t execution_frequency;
-  uint32_t workgroup_storage_bytes;
-  uint16_t estimated_register_pressure;
-  bool selected;
-} loom_kernel_fusion_region_edge_t;
-
-typedef struct loom_kernel_fusion_region_plan_t {
-  uint64_t total_savings_ns;
-  uint64_t peak_workgroup_storage_bytes;
-  uint16_t peak_register_pressure;
-  uint32_t selected_count;
-  uint32_t rejected_for_storage_count;
-} loom_kernel_fusion_region_plan_t;
-
-// Selects a whole-region set of endpoint-disjoint fusion intervals, maximizing
-// frequency-weighted savings. The selection is first computed by weighted
-// interval scheduling, then the lowest-value intervals are dropped until the
-// simultaneous LDS footprint fits |storage_budget_bytes|. Edges are marked
-// |selected| and the plan reports peak storage and register pressure.
-// |storage_budget_bytes| may be UINT64_MAX to disable the LDS budget.
-loom_kernel_fusion_region_plan_t loom_kernel_fusion_plan_region(
-    loom_kernel_fusion_region_edge_t* edges, iree_host_size_t count,
-    uint64_t storage_budget_bytes);
 
 // Derives geometry, guard and shape facts from both validated endpoints.
 iree_status_t loom_kernel_fusion_evaluate(
@@ -240,16 +201,6 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
 const loom_kernel_fusion_provider_t* loom_kernel_fusion_select_provider(
     const loom_target_facts_t* target_facts,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match);
-
-// Ranks every matching provider by descending priority and stable name order.
-// Returns the total number of matching providers, which may exceed |capacity|.
-// Callers use this to compare competing executable implementations before
-// selecting one.
-iree_host_size_t loom_kernel_fusion_rank_providers(
-    const loom_target_facts_t* target_facts,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match,
-    const loom_kernel_fusion_provider_t** out_providers,
-    iree_host_size_t capacity);
 
 // Stable diagnostic spellings for policy enums.
 iree_string_view_t loom_kernel_fusion_kind_name(

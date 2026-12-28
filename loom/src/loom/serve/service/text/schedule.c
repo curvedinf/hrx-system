@@ -44,32 +44,3 @@ iree_host_size_t loom_serve_text_request_reservation(
   }
   return iree_host_size_ceil_div(extent, block_size) * block_size;
 }
-
-uint8_t loom_serve_text_draft_depth(
-    const loom_serve_text_draft_feedback_t* feedback, uint8_t max_depth,
-    iree_host_size_t context_remaining, iree_host_size_t pending_outputs) {
-  if (!feedback || max_depth == 0 || feedback->remaining != 0 ||
-      context_remaining < 2 || pending_outputs == 0) {
-    return 0;
-  }
-  uint8_t depth = max_depth;
-  if (feedback->penalty) {
-    // Geometric backoff, retaining a one-token probe until acceptance resets
-    // the penalty. Shift in a wide type to avoid integer promotion surprises.
-    uint32_t reduced = (uint32_t)max_depth >> feedback->penalty;
-    depth = reduced ? (uint8_t)reduced : 1;
-  } else if (feedback->misses) {
-    depth = max_depth > feedback->misses
-                ? (uint8_t)(max_depth - feedback->misses)
-                : 1;
-  }
-  // The verifier needs one anchor token plus the proposed draft inside the
-  // context. Output credit limits how many tokens the request can commit.
-  if (context_remaining <= depth) {
-    depth = context_remaining ? (uint8_t)(context_remaining - 1) : 0;
-  }
-  if (pending_outputs < depth + 1) {
-    depth = pending_outputs ? (uint8_t)(pending_outputs - 1) : 0;
-  }
-  return depth;
-}
