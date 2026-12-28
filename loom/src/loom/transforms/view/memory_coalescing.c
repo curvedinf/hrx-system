@@ -14,6 +14,7 @@
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/util/fact_table.h"
 
 // Source coalescing bounds one combined access to a 128-bit footprint. Wider
 // authored vectors remain available; this pass only builds compact packets
@@ -169,6 +170,87 @@ static bool loom_view_memory_coalescing_load_last_axis_is_static(
       loom_view_load_static_indices(load_op);
   return static_indices.i64_array != NULL &&
          static_indices.i64_array[view_rank - 1] != INT64_MIN;
+}
+
+// Returns the innermost coordinate if it carries an explicit assumption.
+static loom_value_id_t loom_view_memory_coalescing_assumed_origin(
+    const loom_rewriter_t* rewriter, const loom_op_t* op, uint8_t view_rank) {
+  const bool load = loom_view_load_isa(op);
+  const loom_attribute_t indices = load ? loom_view_load_static_indices(op)
+                                        : loom_view_store_static_indices(op);
+  if (indices.i64_array[view_rank - 1] != INT64_MIN) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_value_slice_t dynamic_indices =
+      load ? loom_view_load_indices(op) : loom_view_store_indices(op);
+  const loom_value_id_t origin =
+      dynamic_indices.values[dynamic_indices.count - 1];
+  const loom_op_t* def = loom_rewriter_value_defining_op(rewriter, origin);
+  return def && loom_index_assume_isa(def) ? origin : LOOM_VALUE_ID_INVALID;
+}
+
+// A complete-group branch guards the whole vector even if the individual
+// lane refinements disappear. Match its unsigned end <= extent test only
+// on the true path. An in-bounds nonnegative index plus a packet width
+// cannot wrap the unsigned carrier, even at the signed index limit.
+static bool loom_view_memory_coalescing_has_group_bound(
+    const loom_rewriter_t* rewriter, const loom_op_t* first,
+    loom_value_id_t origin, loom_value_id_t extent, uint32_t lanes) {
+  loom_op_t* branch = first->parent_op;
+  if (!branch || !loom_scf_if_isa(branch) ||
+      first->parent_block !=
+          loom_region_entry_block(loom_scf_if_then_region(branch)) ||
+      extent == LOOM_VALUE_ID_INVALID ||
+      loom_type_element_type(loom_module_value_type(
+          rewriter->module, origin)) != LOOM_SCALAR_TYPE_INDEX ||
+      loom_rewriter_value_facts(rewriter, origin).range_lo < 0) {
+    return false;
+  }
+  const loom_op_t* cmp =
+      loom_rewriter_value_defining_op(rewriter, loom_scf_if_condition(branch));
+  if (!cmp || !loom_index_cmp_isa(cmp) ||
+      loom_index_cmp_predicate(cmp) != LOOM_INDEX_CMP_PREDICATE_ULE ||
+      loom_index_cmp_rhs(cmp) != extent) {
+    return false;
+  }
+  const loom_op_t* end =
+      loom_rewriter_value_defining_op(rewriter, loom_index_cmp_lhs(cmp));
+  if (!end || !loom_index_add_isa(end) ||
+      !loom_rewriter_values_equal(rewriter, loom_index_add_lhs(end), origin)) {
+    return false;
+  }
+  int64_t width = 0;
+  return loom_value_facts_as_exact_i64(
+             loom_rewriter_value_facts(rewriter, loom_index_add_rhs(end)),
+             &width) &&
+         width == lanes;
+}
+
+// A vector access retains only the first lane's index. When both ends
+// have separate assumptions, keep the scalar accesses unless the first
+// index already proves the full vector fits.
+static bool loom_view_memory_coalescing_needs_last_bound(
+    const loom_rewriter_t* rewriter, loom_type_t view_type,
+    const loom_op_t* first, const loom_op_t* last, uint32_t lanes) {
+  const uint8_t rank = loom_type_rank(view_type);
+  const loom_value_id_t origin =
+      loom_view_memory_coalescing_assumed_origin(rewriter, first, rank);
+  if (origin == LOOM_VALUE_ID_INVALID ||
+      loom_view_memory_coalescing_assumed_origin(rewriter, last, rank) ==
+          LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  if (!rewriter->fact_table) {
+    return true;
+  }
+  if (loom_type_dim_is_dynamic_at(view_type, rank - 1)) {
+    return !loom_view_memory_coalescing_has_group_bound(
+        rewriter, first, origin, loom_type_dim_value_id_at(view_type, rank - 1),
+        lanes);
+  }
+  const loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, origin);
+  const int64_t extent = loom_type_dim_static_size_at(view_type, rank - 1);
+  return facts.range_hi > extent - (int64_t)lanes;
 }
 
 static bool loom_view_memory_coalescing_lanes_for_type(
@@ -632,6 +714,11 @@ iree_status_t loom_view_load_coalescing_rewrite(
   if (load_count < 2) {
     return iree_ok_status();
   }
+  if (loom_view_memory_coalescing_needs_last_bound(
+          rewriter, view_type, load_ops[0], load_ops[load_count - 1],
+          load_count)) {
+    return iree_ok_status();
+  }
   loom_op_t* first_op = load_ops[0];
 
   const loom_type_t vector_type =
@@ -839,6 +926,11 @@ iree_status_t loom_view_store_coalescing_rewrite(
     store_ops[store_count++] = forward_ops[index];
   }
   if (store_count < 2) {
+    return iree_ok_status();
+  }
+  if (loom_view_memory_coalescing_needs_last_bound(
+          rewriter, view_type, store_ops[0], store_ops[store_count - 1],
+          store_count)) {
     return iree_ok_status();
   }
   loom_value_id_t store_values[LOOM_VIEW_MEMORY_COALESCE_MAX_LANES];

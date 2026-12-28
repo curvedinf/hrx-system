@@ -324,6 +324,52 @@ func.def @dynamic_loads_across_pure_ops_stay_scalar(%view: view<8xf32>, %index: 
 
 // ====
 
+// Even adjacent loads may rely on separate bounds for the two lanes.
+func.def @separately_bounded_loads_stay_scalar(%input: buffer, %length: index, %position: index) -> (i32, i32) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %view = buffer.view %input[%zero] : buffer -> view<[%length]xi32>
+  %next = index.add %position, %one : index
+  %first = index.assume %position [lt(%position, %length)] : index
+  %second = index.assume %next [lt(%next, %length)] : index
+  %a = view.load %view[%first] : view<[%length]xi32> -> i32
+  %b = view.load %view[%second] : view<[%length]xi32> -> i32
+  func.return %a, %b : i32, i32
+}
+
+// ====
+
+// Knowing the extent does not prove there is space beyond the first lane.
+func.def @separate_bounds_on_fixed_view(%input: buffer, %position: index) -> (i32, i32) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %view = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %first = index.assume %position [range(%position, 0, 63)] : index
+  %next = index.add %first, %one : index
+  %second = index.assume %next [range(%next, 0, 63)] : index
+  %a = view.load %view[%first] : view<64xi32> -> i32
+  %b = view.load %view[%second] : view<64xi32> -> i32
+  func.return %a, %b : i32, i32
+}
+
+// ====
+
+// Each lane has its own dynamic bound. Combining the stores would discard
+// the second assumption and leave the wider access without an upper bound.
+func.def @separately_bounded_stores_stay_scalar(%output: buffer, %length: index, %position: index, %a: i8, %b: i8) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %view = buffer.view %output[%zero] : buffer -> view<[%length]xi8>
+  %first = index.assume %position [ge(%position, 0), lt(%position, %length)] : index
+  view.store %a, %view[%first] : i8, view<[%length]xi8>
+  %next = index.add %first, %one : index
+  %second = index.assume %next [ge(%next, 0), lt(%next, %length)] : index
+  view.store %b, %view[%second] : i8, view<[%length]xi8>
+  func.return
+}
+
+// ====
+
 func.def @adjacent_f16_stores_across_scf_if(%view: view<8xf16>, %a: f16, %b: f16, %cond: i1) -> () {
   view.store %a, %view[0] : f16, view<8xf16>
   %selected = scf.if %cond -> (f16) {
@@ -503,3 +549,105 @@ func.def @intervening_write_preserves_order(%a: view<4xf32>, %b: view<4xf32>) ->
   %z = view.load %a[1] : view<4xf32> -> f32
   func.return %x, %z : f32, f32
 }
+
+// ====
+// RUN: with-checks pass combine
+
+// The branch proves both lanes fit even after dropping the last refinement.
+func.def @full_group(%input: buffer, %output: buffer, %length: index, %position: index) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %source = buffer.view %input[%zero] : buffer -> view<[%length]xi32>
+  %target = buffer.view %output[%zero] : buffer -> view<[%length]xi32>
+  %end = index.add %position, %two : index
+  %complete = index.cmp ule, %end, %length : index
+  scf.if %complete {
+    %first = index.assume %position [range(%position, 0, 511)] : index
+    %next = index.add %first, %one : index
+    %second = index.assume %next [lt(%next, %length)] : index
+    %a = view.load %source[%first] : view<[%length]xi32> -> i32
+    %b = view.load %source[%second] : view<[%length]xi32> -> i32
+    view.store %a, %target[%first] : i32, view<[%length]xi32>
+    view.store %b, %target[%second] : i32, view<[%length]xi32>
+  }
+  func.return
+}
+
+// ----
+CHECK-COUNT-1: * = vector.load *
+CHECK-COUNT-1: vector.store *
+
+// ====
+// RUN: with-checks pass combine
+
+// A guard for only the first lane cannot justify a two-lane access.
+func.def @short_guard(%input: buffer, %output: buffer, %length: index, %position: index) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %source = buffer.view %input[%zero] : buffer -> view<[%length]xi32>
+  %target = buffer.view %output[%zero] : buffer -> view<[%length]xi32>
+  %end = index.add %position, %one : index
+  %complete = index.cmp ule, %end, %length : index
+  scf.if %complete {
+    %first = index.assume %position [range(%position, 0, 511)] : index
+    %next = index.add %first, %one : index
+    %second = index.assume %next [lt(%next, %length)] : index
+    %a = view.load %source[%first] : view<[%length]xi32> -> i32
+    %b = view.load %source[%second] : view<[%length]xi32> -> i32
+    view.store %a, %target[%first] : i32, view<[%length]xi32>
+    view.store %b, %target[%second] : i32, view<[%length]xi32>
+  }
+  func.return
+}
+
+// ----
+CHECK-COUNT-2: * = view.load *
+CHECK-COUNT-2: view.store *
+
+// ====
+// RUN: with-checks pass combine
+
+// The first lane's range includes space for the second, even at the last pair.
+func.def @bounded_pair_on_fixed_view(%input: buffer, %position: index) -> (i32, i32) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %view = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %first = index.assume %position [range(%position, 0, 62)] : index
+  %next = index.add %first, %one : index
+  %second = index.assume %next [range(%next, 0, 63)] : index
+  %a = view.load %view[%first] : view<64xi32> -> i32
+  %b = view.load %view[%second] : view<64xi32> -> i32
+  func.return %a, %b : i32, i32
+}
+
+// ----
+CHECK-COUNT-1: * = vector.load *
+
+// ====
+// RUN: with-checks pass combine
+
+// A complete group in the input does not establish the output's length.
+func.def @independent_view_lengths(%input: buffer, %output: buffer, %length: index, %capacity: index, %position: index) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %source = buffer.view %input[%zero] : buffer -> view<[%length]xi32>
+  %target = buffer.view %output[%zero] : buffer -> view<[%capacity]xi32>
+  %end = index.add %position, %two : index
+  %complete = index.cmp ule, %end, %length : index
+  scf.if %complete {
+    %first = index.assume %position [range(%position, 0, 511), lt(%position, %capacity)] : index
+    %next = index.add %first, %one : index
+    %second = index.assume %next [lt(%next, %length), lt(%next, %capacity)] : index
+    %a = view.load %source[%first] : view<[%length]xi32> -> i32
+    %b = view.load %source[%second] : view<[%length]xi32> -> i32
+    view.store %a, %target[%first] : i32, view<[%capacity]xi32>
+    view.store %b, %target[%second] : i32, view<[%capacity]xi32>
+  }
+  func.return
+}
+
+// ----
+CHECK-COUNT-1: * = vector.load *
+CHECK-COUNT-2: view.store *
