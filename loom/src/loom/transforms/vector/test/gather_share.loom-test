@@ -57,6 +57,24 @@ func.def @static_origin(%scores: view<512xf32>, %route: index) -> (vector<4xf32>
 
 // ====
 
+func.def @uniform_offsets(%scores: view<512xf32>, %route: i32) -> (vector<8xf32>) {
+  %routes = vector.splat %route : vector<8xi32>
+  %zero = vector.splati 0 : vector<8xi32>
+  %same = vector.addi %routes, %zero : vector<8xi32>
+  %score = vector.gather %scores[0][%same] : view<512xf32>, vector<8xi32> -> vector<8xf32>
+  func.return %score : vector<8xf32>
+}
+
+// ----
+func.def @uniform_offsets(%scores: view<512xf32>, %route: i32) -> (vector<8xf32>) {
+  %7 = index.cast %route : i32 to index
+  %8 = view.load %scores[%7] : view<512xf32> -> f32
+  %score = vector.splat %8 : vector<8xf32>
+  func.return %score : vector<8xf32>
+}
+
+// ====
+
 func.def @distinct_routes(%scores: view<512xf32>, %routes: vector<4xindex>) -> (vector<4xf32>) {
   %score = vector.gather %scores[0][%routes] : view<512xf32>, vector<4xindex> -> vector<4xf32>
   func.return %score : vector<4xf32>

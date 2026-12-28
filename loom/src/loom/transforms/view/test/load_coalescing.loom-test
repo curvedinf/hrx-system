@@ -42,6 +42,25 @@ func.def @different_roots_stay_scalar(%left: view<2xf16>, %right: view<2xf16>) -
 
 // ====
 
+// A non-adjacent same-view read with a provably different index does not
+// block the adjacent run from coalescing.
+func.def @same_view_disjoint_read_crosses(%view: view<8xf32>) -> (f32, f32, f32) {
+  %a = view.load %view[0] : view<8xf32> -> f32
+  %other = view.load %view[4] : view<8xf32> -> f32
+  %b = view.load %view[1] : view<8xf32> -> f32
+  func.return %a, %b, %other : f32, f32, f32
+}
+// ----
+func.def @same_view_disjoint_read_crosses(%view: view<8xf32>) -> (f32, f32, f32) {
+  %7 = vector.load %view[0] : view<8xf32> -> vector<2xf32>
+  %a = vector.extract %7[0] : vector<2xf32> -> f32
+  %other = view.load %view[4] : view<8xf32> -> f32
+  %b = vector.extract %7[1] : vector<2xf32> -> f32
+  func.return %a, %b, %other : f32, f32, f32
+}
+
+// ====
+
 func.def @different_cache_policies_stay_scalar(%view: view<2xf16>) -> (f16, f16) {
   %a = view.load %view[0] {cache_scope = device, cache_temporal = regular} : view<2xf16> -> f16
   %b = view.load %view[1] {cache_scope = system, cache_temporal = regular} : view<2xf16> -> f16

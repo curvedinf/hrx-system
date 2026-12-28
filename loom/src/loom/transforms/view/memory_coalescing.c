@@ -6,6 +6,7 @@
 
 #include "loom/transforms/view/memory_coalescing.h"
 
+#include "loom/analysis/symbolic_expr_proof.h"
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/buffer/ops.h"
@@ -128,11 +129,64 @@ static bool loom_view_memory_coalescing_op_is_transparent(
   return loom_view_memory_coalescing_op_is_transparent_impl(module, op, 0);
 }
 
+static bool loom_view_memory_coalescing_same_view_reads_disjoint(
+    const loom_module_t* module, loom_symbolic_expr_context_t* expression_context,
+    const loom_op_t* current, const loom_op_t* other) {
+  if (!expression_context || !loom_view_load_isa(current) ||
+      !loom_view_load_isa(other) ||
+      loom_view_load_view(current) != loom_view_load_view(other)) {
+    return false;
+  }
+  const loom_value_slice_t current_indices = loom_view_load_indices(current);
+  const loom_value_slice_t other_indices = loom_view_load_indices(other);
+  const loom_attribute_t current_static = loom_view_load_static_indices(current);
+  const loom_attribute_t other_static = loom_view_load_static_indices(other);
+  const uint8_t rank =
+      loom_type_rank(loom_module_value_type(module, loom_view_load_view(current)));
+  uint16_t current_dynamic = 0;
+  uint16_t other_dynamic = 0;
+  for (uint8_t axis = 0; axis < rank; ++axis) {
+    const int64_t current_literal = current_static.i64_array[axis];
+    const int64_t other_literal = other_static.i64_array[axis];
+    if (current_literal != INT64_MIN && other_literal != INT64_MIN) {
+      if (current_literal != other_literal) {
+        return true;
+      }
+      continue;
+    }
+    if (current_literal != INT64_MIN || other_literal != INT64_MIN) {
+      continue;
+    }
+    if (current_dynamic >= current_indices.count ||
+        other_dynamic >= other_indices.count) {
+      return false;
+    }
+    loom_symbolic_proof_result_t proof = LOOM_SYMBOLIC_PROOF_UNKNOWN;
+    if (!iree_status_is_ok(loom_symbolic_expr_prove_value_relation(
+            expression_context, LOOM_SYMBOLIC_INTEGER_RELATION_NE,
+            current_indices.values[current_dynamic++],
+            other_indices.values[other_dynamic++], &proof))) {
+      return false;
+    }
+    if (proof == LOOM_SYMBOLIC_PROOF_TRUE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static iree_status_t loom_view_memory_coalescing_indices_adjacent(
+    loom_symbolic_expr_context_t* expression_context,
+    loom_attribute_t left_static_indices, loom_value_slice_t left_indices,
+    loom_attribute_t right_static_indices, loom_value_slice_t right_indices,
+    uint8_t view_rank, bool* out_adjacent);
+
 // Ordinary reads can be reordered even if their views alias. Cross only
 // a small number of other streams to bound both the search and the new live
 // ranges. Keep this permission local to loads. Stores require disjointness.
 static bool loom_view_memory_coalescing_can_cross_read(
-    const loom_module_t* module, const loom_op_t* op, loom_value_id_t view,
+    const loom_module_t* module, loom_symbolic_expr_context_t* expression_context,
+    const loom_op_t* op, loom_value_id_t view, const loom_op_t* current_load,
     uint32_t* remaining_reads) {
   if (loom_view_memory_coalescing_op_is_transparent(module, op)) {
     return true;
@@ -153,6 +207,44 @@ static bool loom_view_memory_coalescing_can_cross_read(
       return false;
     }
   } else {
+    return false;
+  }
+  --*remaining_reads;
+  return true;
+}
+
+// A same-view read can be crossed only when it is not part of the adjacent
+// run and its full multidimensional index differs from the current load.
+static bool loom_view_memory_coalescing_can_cross_same_view_read(
+    const loom_module_t* module, loom_symbolic_expr_context_t* expression_context,
+    const loom_op_t* op, loom_value_id_t view, const loom_op_t* current_load,
+    uint32_t* remaining_reads) {
+  if (!*remaining_reads || !loom_view_load_isa(op) ||
+      loom_view_load_view(op) != view ||
+      !loom_view_memory_coalescing_memory_flags_allowed(
+          loom_view_load_memory_flags(op))) {
+    return false;
+  }
+  bool adjacent = false;
+  if (!iree_status_is_ok(loom_view_memory_coalescing_indices_adjacent(
+          expression_context, loom_view_load_static_indices(current_load),
+          loom_view_load_indices(current_load),
+          loom_view_load_static_indices(op), loom_view_load_indices(op),
+          loom_type_rank(loom_module_value_type(module, view)), &adjacent)) ||
+      adjacent) {
+    return false;
+  }
+  if (!iree_status_is_ok(loom_view_memory_coalescing_indices_adjacent(
+          expression_context, loom_view_load_static_indices(op),
+          loom_view_load_indices(op),
+          loom_view_load_static_indices(current_load),
+          loom_view_load_indices(current_load),
+          loom_type_rank(loom_module_value_type(module, view)), &adjacent)) ||
+      adjacent) {
+    return false;
+  }
+  if (!loom_view_memory_coalescing_same_view_reads_disjoint(
+          module, expression_context, current_load, op)) {
     return false;
   }
   --*remaining_reads;
@@ -620,7 +712,19 @@ iree_status_t loom_view_load_coalescing_rewrite(
       break;
     }
     if (loom_view_memory_coalescing_can_cross_read(
-            rewriter->module, previous_op, view, &remaining_reads)) {
+            rewriter->module, expression_context, previous_op, view,
+            current_load, &remaining_reads)) {
+      if (!loom_view_memory_coalescing_load_last_axis_is_static(
+              current_load, view_rank)) {
+        break;
+      }
+      before_crossed_gap = true;
+      cursor = previous_op;
+      continue;
+    }
+    if (loom_view_memory_coalescing_can_cross_same_view_read(
+            rewriter->module, expression_context, previous_op, view,
+            current_load, &remaining_reads)) {
       if (!loom_view_memory_coalescing_load_last_axis_is_static(
               current_load, view_rank)) {
         break;
@@ -666,8 +770,21 @@ iree_status_t loom_view_load_coalescing_rewrite(
     if (next_op == NULL) {
       break;
     }
-    if (loom_view_memory_coalescing_can_cross_read(rewriter->module, next_op,
-                                                   view, &remaining_reads)) {
+    if (loom_view_memory_coalescing_can_cross_read(rewriter->module,
+                                                   expression_context, next_op,
+                                                   view, current_load,
+                                                   &remaining_reads)) {
+      if (!loom_view_memory_coalescing_load_last_axis_is_static(
+              current_load, view_rank)) {
+        break;
+      }
+      forward_crossed_gap = true;
+      cursor = next_op;
+      continue;
+    }
+    if (loom_view_memory_coalescing_can_cross_same_view_read(
+            rewriter->module, expression_context, next_op, view, current_load,
+            &remaining_reads)) {
       if (!loom_view_memory_coalescing_load_last_axis_is_static(
               current_load, view_rank)) {
         break;

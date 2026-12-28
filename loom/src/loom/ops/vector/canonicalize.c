@@ -121,7 +121,7 @@ static bool loom_vector_value_is_all_exact_float(
 
 static bool loom_vector_value_is_unit_stride_iota(
     const loom_rewriter_t* rewriter, loom_value_id_t value_id,
-    loom_type_t vector_type) {
+    loom_type_t vector_type, int64_t* out_base) {
   if (!loom_type_is_vector(vector_type) || loom_type_rank(vector_type) != 1) {
     return false;
   }
@@ -130,8 +130,9 @@ static bool loom_vector_value_is_unit_stride_iota(
   loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value_id);
   if (loom_value_facts_query_vector_iota(&rewriter->fact_table->context, facts,
                                          &iota)) {
-    if (!loom_vector_exact_i64_facts_match(iota.base, 0) ||
-        !loom_vector_exact_i64_facts_match(iota.step, 1)) {
+    int64_t step = 0;
+    if (!loom_value_facts_as_exact_i64(iota.step, &step) || step != 1 ||
+        !loom_value_facts_as_exact_i64(iota.base, out_base)) {
       return false;
     }
     int64_t lower = 0;
@@ -154,8 +155,15 @@ static bool loom_vector_value_is_unit_stride_iota(
       lane_count != lanes.count) {
     return false;
   }
+  int64_t base = 0;
+  if (!loom_value_facts_as_exact_i64(lanes.lanes[0], &base)) {
+    return false;
+  }
+  if (out_base) {
+    *out_base = base;
+  }
   for (iree_host_size_t i = 0; i < lanes.count; ++i) {
-    if (!loom_vector_exact_i64_facts_match(lanes.lanes[i], (int64_t)i)) {
+    if (!loom_vector_exact_i64_facts_match(lanes.lanes[i], base + (int64_t)i)) {
       return false;
     }
   }
@@ -1919,6 +1927,51 @@ static iree_status_t loom_vector_canonicalize_all_false_masked_memory(
   return iree_ok_status();
 }
 
+// Shifts the contiguous vector origin by |base| lanes. A static final axis
+// absorbs the shift directly; a dynamic final axis receives one index.add.
+static iree_status_t loom_vector_contiguous_indices(
+    loom_rewriter_t* rewriter, loom_op_t* op, loom_attribute_t static_indices,
+    loom_value_slice_t indices, int64_t base,
+    int64_t static_out[LOOM_TYPE_MAX_RANK],
+    loom_value_id_t dynamic_out[LOOM_TYPE_MAX_RANK],
+    uint16_t* out_dynamic_count, bool* out_adjusted) {
+  *out_adjusted = false;
+  if (static_indices.count == 0 || static_indices.count > LOOM_TYPE_MAX_RANK ||
+      indices.count > LOOM_TYPE_MAX_RANK) {
+    return iree_ok_status();
+  }
+  for (uint16_t i = 0; i < static_indices.count; ++i) {
+    static_out[i] = static_indices.i64_array[i];
+  }
+  for (uint16_t i = 0; i < indices.count; ++i) {
+    dynamic_out[i] = indices.values[i];
+  }
+  const uint16_t last = (uint16_t)(static_indices.count - 1);
+  if (static_out[last] != INT64_MIN) {
+    if (!iree_checked_add_i64(static_out[last], base, &static_out[last])) {
+      return iree_ok_status();
+    }
+  } else {
+    if (indices.count == 0) {
+      return iree_ok_status();
+    }
+    loom_op_t* constant = NULL;
+    const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+    IREE_RETURN_IF_ERROR(
+        loom_index_constant_build(&rewriter->builder, loom_attr_i64(base),
+                                  index_type, op->location, &constant));
+    loom_op_t* add = NULL;
+    const uint16_t dynamic_last = (uint16_t)(indices.count - 1);
+    IREE_RETURN_IF_ERROR(loom_index_add_build(
+        &rewriter->builder, indices.values[dynamic_last],
+        loom_index_constant_result(constant), index_type, op->location, &add));
+    dynamic_out[dynamic_last] = loom_index_add_result(add);
+  }
+  *out_dynamic_count = indices.count;
+  *out_adjusted = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
   *out_changed = false;
@@ -1949,8 +2002,10 @@ static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
   loom_type_t offsets_type = loom_module_value_type(rewriter->module, offsets);
   loom_type_t shaped_type =
       loom_module_value_type(rewriter->module, shaped_value);
+  int64_t base = 0;
   if (!loom_type_is_vector(shaped_type) || loom_type_rank(shaped_type) != 1 ||
-      !loom_vector_value_is_unit_stride_iota(rewriter, offsets, offsets_type)) {
+      !loom_vector_value_is_unit_stride_iota(rewriter, offsets, offsets_type,
+                                             &base)) {
     return iree_ok_status();
   }
 
@@ -1966,10 +2021,20 @@ static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
     case LOOM_OP_VECTOR_GATHER: {
       loom_value_slice_t indices = loom_vector_gather_indices(op);
       loom_attribute_t static_indices = loom_vector_gather_static_indices(op);
+      int64_t adjusted_static[LOOM_TYPE_MAX_RANK] = {0};
+      loom_value_id_t adjusted_dynamic[LOOM_TYPE_MAX_RANK] = {0};
+      uint16_t dynamic_count = 0;
+      bool adjusted = false;
+      IREE_RETURN_IF_ERROR(loom_vector_contiguous_indices(
+          rewriter, op, static_indices, indices, base, adjusted_static,
+          adjusted_dynamic, &dynamic_count, &adjusted));
+      if (!adjusted) {
+        return iree_ok_status();
+      }
       IREE_RETURN_IF_ERROR(loom_vector_load_build(
           &rewriter->builder, cache_policy.build_flags,
           loom_vector_gather_memory_flags(op), loom_vector_gather_view(op),
-          indices.values, indices.count, static_indices.i64_array,
+          adjusted_dynamic, dynamic_count, adjusted_static,
           static_indices.count, cache_policy.cache_scope,
           cache_policy.cache_temporal, shaped_type, op->location, &new_op));
       IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
@@ -1980,11 +2045,21 @@ static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
       loom_value_slice_t indices = loom_vector_gather_mask_indices(op);
       loom_attribute_t static_indices =
           loom_vector_gather_mask_static_indices(op);
+      int64_t adjusted_static[LOOM_TYPE_MAX_RANK] = {0};
+      loom_value_id_t adjusted_dynamic[LOOM_TYPE_MAX_RANK] = {0};
+      uint16_t dynamic_count = 0;
+      bool adjusted = false;
+      IREE_RETURN_IF_ERROR(loom_vector_contiguous_indices(
+          rewriter, op, static_indices, indices, base, adjusted_static,
+          adjusted_dynamic, &dynamic_count, &adjusted));
+      if (!adjusted) {
+        return iree_ok_status();
+      }
       IREE_RETURN_IF_ERROR(loom_vector_load_mask_build(
           &rewriter->builder, cache_policy.build_flags,
           loom_vector_gather_mask_memory_flags(op),
-          loom_vector_gather_mask_view(op), indices.values, indices.count,
-          static_indices.i64_array, static_indices.count,
+          loom_vector_gather_mask_view(op), adjusted_dynamic, dynamic_count,
+          adjusted_static, static_indices.count,
           loom_vector_gather_mask_mask(op),
           loom_vector_gather_mask_passthrough(op), cache_policy.cache_scope,
           cache_policy.cache_temporal, shaped_type, op->location, &new_op));
@@ -1995,13 +2070,22 @@ static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
     case LOOM_OP_VECTOR_SCATTER: {
       loom_value_slice_t indices = loom_vector_scatter_indices(op);
       loom_attribute_t static_indices = loom_vector_scatter_static_indices(op);
+      int64_t adjusted_static[LOOM_TYPE_MAX_RANK] = {0};
+      loom_value_id_t adjusted_dynamic[LOOM_TYPE_MAX_RANK] = {0};
+      uint16_t dynamic_count = 0;
+      bool adjusted = false;
+      IREE_RETURN_IF_ERROR(loom_vector_contiguous_indices(
+          rewriter, op, static_indices, indices, base, adjusted_static,
+          adjusted_dynamic, &dynamic_count, &adjusted));
+      if (!adjusted) {
+        return iree_ok_status();
+      }
       IREE_RETURN_IF_ERROR(loom_vector_store_build(
           &rewriter->builder, cache_policy.build_flags,
           loom_vector_scatter_memory_flags(op), loom_vector_scatter_value(op),
-          loom_vector_scatter_view(op), indices.values, indices.count,
-          static_indices.i64_array, static_indices.count,
-          cache_policy.cache_scope, cache_policy.cache_temporal, op->location,
-          &new_op));
+          loom_vector_scatter_view(op), adjusted_dynamic, dynamic_count,
+          adjusted_static, static_indices.count, cache_policy.cache_scope,
+          cache_policy.cache_temporal, op->location, &new_op));
       IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, op));
       break;
     }
@@ -2009,11 +2093,21 @@ static iree_status_t loom_vector_canonicalize_contiguous_gather_scatter(
       loom_value_slice_t indices = loom_vector_scatter_mask_indices(op);
       loom_attribute_t static_indices =
           loom_vector_scatter_mask_static_indices(op);
+      int64_t adjusted_static[LOOM_TYPE_MAX_RANK] = {0};
+      loom_value_id_t adjusted_dynamic[LOOM_TYPE_MAX_RANK] = {0};
+      uint16_t dynamic_count = 0;
+      bool adjusted = false;
+      IREE_RETURN_IF_ERROR(loom_vector_contiguous_indices(
+          rewriter, op, static_indices, indices, base, adjusted_static,
+          adjusted_dynamic, &dynamic_count, &adjusted));
+      if (!adjusted) {
+        return iree_ok_status();
+      }
       IREE_RETURN_IF_ERROR(loom_vector_store_mask_build(
           &rewriter->builder, cache_policy.build_flags,
           loom_vector_scatter_mask_memory_flags(op),
           loom_vector_scatter_mask_value(op), loom_vector_scatter_mask_view(op),
-          indices.values, indices.count, static_indices.i64_array,
+          adjusted_dynamic, dynamic_count, adjusted_static,
           static_indices.count, loom_vector_scatter_mask_mask(op),
           cache_policy.cache_scope, cache_policy.cache_temporal, op->location,
           &new_op));

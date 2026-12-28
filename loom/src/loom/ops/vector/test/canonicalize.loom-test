@@ -1751,6 +1751,27 @@ func.def @gather_iota_to_load(%n: index, %buffer: buffer, %offset: offset, %orig
 
 // ====
 
+// A nonzero iota base shifts the contiguous load origin by the same lanes.
+func.def @gather_shifted_iota_to_load(%n: index, %buffer: buffer, %offset: offset, %origin: index) -> (vector<[%n]xf32>) {
+  %c2 = index.constant 2 : index
+  %c1 = index.constant 1 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  %view = buffer.view %buffer[%offset] : buffer -> view<[%n]xf32, %layout>
+  %offsets = vector.iota %c2 step %c1 : vector<[%n]xindex>
+  %r = vector.gather %view[%origin][%offsets] : view<[%n]xf32, %layout>, vector<[%n]xindex> -> vector<[%n]xf32>
+  func.return %r : vector<[%n]xf32>
+}
+// ----
+func.def @gather_shifted_iota_to_load(%n: index, %buffer: buffer, %offset: offset, %origin: index) -> (vector<[%n]xf32>) {
+  %view = buffer.view %buffer[%offset] : buffer -> view<[%n]xf32>
+  %11 = index.constant 2 : index
+  %12 = index.add %origin, %11 : index
+  %r = vector.load %view[%12] : view<[%n]xf32> -> vector<[%n]xf32>
+  func.return %r : vector<[%n]xf32>
+}
+
+// ====
+
 // The same contiguous-offset proof preserves masked load inactive-lane
 // semantics instead of forcing a gather spelling downstream.
 func.def @gather_mask_iota_to_load_mask(%buffer: buffer, %offset: offset, %origin: index, %mask: vector<4xi1>, %old: vector<4xf32>) -> (vector<4xf32>) {

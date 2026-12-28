@@ -32,6 +32,10 @@ static loom_conversion_kind_t loom_scalar_combine_conversion_kind(
       return LOOM_CONVERSION_SITOFP;
     case LOOM_OP_SCALAR_UITOFP:
       return LOOM_CONVERSION_UITOFP;
+    case LOOM_OP_SCALAR_FPTOSI:
+      return LOOM_CONVERSION_FPTOSI;
+    case LOOM_OP_SCALAR_FPTOUI:
+      return LOOM_CONVERSION_FPTOUI;
     default:
       return LOOM_CONVERSION_NONE;
   }
@@ -102,6 +106,15 @@ static iree_status_t loom_scalar_combine_replace_with_conversion(
       IREE_RETURN_IF_ERROR((replacement_kind == LOOM_CONVERSION_SITOFP
                                 ? loom_scalar_sitofp_build
                                 : loom_scalar_uitofp_build)(
+          &rewriter->builder, input, input_type, result_type, op->location,
+          &replacement_op));
+      break;
+    }
+    case LOOM_CONVERSION_FPTOSI:
+    case LOOM_CONVERSION_FPTOUI: {
+      IREE_RETURN_IF_ERROR((replacement_kind == LOOM_CONVERSION_FPTOSI
+                                ? loom_scalar_fptosi_build
+                                : loom_scalar_fptoui_build)(
           &rewriter->builder, input, input_type, result_type, op->location,
           &replacement_op));
       break;
@@ -367,6 +380,22 @@ static const loom_rewrite_pattern_t kScalarSourceCombinePatterns[] = {
     },
     {
         .root_kind = LOOM_OP_SCALAR_TRUNCI,
+        .match_and_rewrite = loom_scalar_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_SCALAR_SITOFP,
+        .match_and_rewrite = loom_scalar_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_SCALAR_UITOFP,
+        .match_and_rewrite = loom_scalar_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_SCALAR_FPTOSI,
+        .match_and_rewrite = loom_scalar_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_SCALAR_FPTOUI,
         .match_and_rewrite = loom_scalar_conversion_chain_pattern,
     },
     {

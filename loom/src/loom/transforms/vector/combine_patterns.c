@@ -49,6 +49,38 @@ static bool loom_vector_combine_value_is_non_negative(
   return true;
 }
 
+// Returns one exact integer when every lane of |value_id| is proven equal.
+static bool loom_vector_combine_uniform_exact_integer(
+    const loom_rewriter_t* rewriter, loom_value_id_t value_id,
+    int64_t* out_value) {
+  if (rewriter->fact_table == NULL) {
+    return false;
+  }
+  const loom_fact_context_t* context = &rewriter->fact_table->context;
+  const loom_value_facts_t facts =
+      loom_rewriter_value_facts(rewriter, value_id);
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return loom_value_facts_as_exact_i64(uniform.element, out_value);
+  }
+  loom_value_fact_small_static_lanes_t lanes = {0};
+  if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+      lanes.count == 0) {
+    return false;
+  }
+  if (!loom_value_facts_as_exact_i64(lanes.lanes[0], out_value)) {
+    return false;
+  }
+  for (iree_host_size_t i = 1; i < lanes.count; ++i) {
+    int64_t other = 0;
+    if (!loom_value_facts_as_exact_i64(lanes.lanes[i], &other) ||
+        other != *out_value) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static loom_conversion_kind_t loom_vector_combine_conversion_kind(
     const loom_op_t* op) {
   switch (op->kind) {
@@ -66,6 +98,10 @@ static loom_conversion_kind_t loom_vector_combine_conversion_kind(
       return LOOM_CONVERSION_SITOFP;
     case LOOM_OP_VECTOR_UITOFP:
       return LOOM_CONVERSION_UITOFP;
+    case LOOM_OP_VECTOR_FPTOSI:
+      return LOOM_CONVERSION_FPTOSI;
+    case LOOM_OP_VECTOR_FPTOUI:
+      return LOOM_CONVERSION_FPTOUI;
     default:
       return LOOM_CONVERSION_NONE;
   }
@@ -140,6 +176,15 @@ static iree_status_t loom_vector_combine_replace_with_conversion(
           &replacement_op));
       break;
     }
+    case LOOM_CONVERSION_FPTOSI:
+    case LOOM_CONVERSION_FPTOUI: {
+      IREE_RETURN_IF_ERROR((replacement_kind == LOOM_CONVERSION_FPTOSI
+                                ? loom_vector_fptosi_build
+                                : loom_vector_fptoui_build)(
+          &rewriter->builder, input, input_type, result_type, op->location,
+          &replacement_op));
+      break;
+    }
     case LOOM_CONVERSION_EXTRACT_SIGNED:
     case LOOM_CONVERSION_EXTRACT_UNSIGNED: {
       const loom_type_t intermediate_type = loom_module_value_type(
@@ -208,6 +253,30 @@ static iree_status_t loom_vector_combine_sink_conversion_through_splat(
     }
     case LOOM_OP_VECTOR_TRUNCI: {
       IREE_RETURN_IF_ERROR(loom_scalar_trunci_build(
+          &rewriter->builder, scalar, scalar_type, scalar_result_type,
+          op->location, &scalar_op));
+      break;
+    }
+    case LOOM_OP_VECTOR_SITOFP: {
+      IREE_RETURN_IF_ERROR(loom_scalar_sitofp_build(
+          &rewriter->builder, scalar, scalar_type, scalar_result_type,
+          op->location, &scalar_op));
+      break;
+    }
+    case LOOM_OP_VECTOR_UITOFP: {
+      IREE_RETURN_IF_ERROR(loom_scalar_uitofp_build(
+          &rewriter->builder, scalar, scalar_type, scalar_result_type,
+          op->location, &scalar_op));
+      break;
+    }
+    case LOOM_OP_VECTOR_FPTOSI: {
+      IREE_RETURN_IF_ERROR(loom_scalar_fptosi_build(
+          &rewriter->builder, scalar, scalar_type, scalar_result_type,
+          op->location, &scalar_op));
+      break;
+    }
+    case LOOM_OP_VECTOR_FPTOUI: {
+      IREE_RETURN_IF_ERROR(loom_scalar_fptoui_build(
           &rewriter->builder, scalar, scalar_type, scalar_result_type,
           op->location, &scalar_op));
       break;
@@ -665,8 +734,12 @@ static iree_status_t loom_vector_repeated_gather_pattern(
   }
   const loom_op_t* offsets =
       loom_rewriter_value_defining_op(rewriter, loom_vector_gather_offsets(op));
-  if (!offsets ||
-      (!loom_vector_splat_isa(offsets) && !loom_vector_splati_isa(offsets))) {
+  int64_t uniform_offset = 0;
+  const bool uniform =
+      offsets && loom_vector_combine_uniform_exact_integer(
+                     rewriter, loom_vector_gather_offsets(op), &uniform_offset);
+  if (!offsets || (!loom_vector_splat_isa(offsets) &&
+                   !loom_vector_splati_isa(offsets) && !uniform)) {
     return iree_ok_status();
   }
   const loom_type_t result_type =
@@ -704,8 +777,9 @@ static iree_status_t loom_vector_repeated_gather_pattern(
     offset = loom_vector_splat_scalar(offsets);
   } else {
     loom_op_t* constant = NULL;
-    const loom_attribute_t value =
-        loom_attr_i64(loom_vector_splati_value(offsets));
+    const loom_attribute_t value = loom_attr_i64(
+        loom_vector_splati_isa(offsets) ? loom_vector_splati_value(offsets)
+                                        : uniform_offset);
     if (loom_type_equal(offset_type, index_type)) {
       IREE_RETURN_IF_ERROR(loom_index_constant_build(
           &rewriter->builder, value, index_type, op->location, &constant));
@@ -800,6 +874,22 @@ static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_TRUNCI,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SITOFP,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_UITOFP,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FPTOSI,
+        .match_and_rewrite = loom_vector_conversion_chain_pattern,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FPTOUI,
         .match_and_rewrite = loom_vector_conversion_chain_pattern,
     },
     {

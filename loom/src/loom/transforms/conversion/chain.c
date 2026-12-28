@@ -56,6 +56,48 @@ static const loom_conversion_chain_match_t
                 [LOOM_CONVERSION_TRUNCI] = {.candidate =
                                                 LOOM_CONVERSION_TRUNCI},
             },
+        [LOOM_CONVERSION_SITOFP] =
+            {
+                [LOOM_CONVERSION_EXTSI] = {.candidate = LOOM_CONVERSION_SITOFP},
+                [LOOM_CONVERSION_EXTUI] =
+                    {
+                        .candidate = LOOM_CONVERSION_SITOFP,
+                        .flags = LOOM_CONVERSION_CHAIN_FLAG_NON_NEGATIVE,
+                    },
+                [LOOM_CONVERSION_SITOFP] = {.candidate =
+                                                LOOM_CONVERSION_SITOFP},
+            },
+        [LOOM_CONVERSION_UITOFP] =
+            {
+                [LOOM_CONVERSION_EXTUI] = {.candidate = LOOM_CONVERSION_UITOFP},
+                [LOOM_CONVERSION_EXTSI] =
+                    {
+                        .candidate = LOOM_CONVERSION_UITOFP,
+                        .flags = LOOM_CONVERSION_CHAIN_FLAG_NON_NEGATIVE,
+                    },
+                [LOOM_CONVERSION_UITOFP] = {.candidate =
+                                                LOOM_CONVERSION_UITOFP},
+            },
+        [LOOM_CONVERSION_FPTOSI] =
+            {
+                // Widening a floating value does not change its real value, so
+                // a subsequent integer conversion sees the same number.
+                [LOOM_CONVERSION_EXTF] = {.candidate = LOOM_CONVERSION_FPTOSI},
+                [LOOM_CONVERSION_SITOFP] =
+                    {
+                        .candidate = LOOM_CONVERSION_FPTOSI,
+                        .flags = LOOM_CONVERSION_CHAIN_FLAG_EXACT_INTEGER,
+                    },
+            },
+        [LOOM_CONVERSION_FPTOUI] =
+            {
+                [LOOM_CONVERSION_EXTF] = {.candidate = LOOM_CONVERSION_FPTOUI},
+                [LOOM_CONVERSION_UITOFP] =
+                    {
+                        .candidate = LOOM_CONVERSION_FPTOUI,
+                        .flags = LOOM_CONVERSION_CHAIN_FLAG_EXACT_INTEGER,
+                    },
+            },
 };
 
 loom_conversion_chain_match_t loom_conversion_chain_match(
@@ -69,7 +111,9 @@ loom_conversion_kind_t loom_conversion_chain_resolve(
   if (candidate == LOOM_CONVERSION_EXTRACT_SIGNED ||
       candidate == LOOM_CONVERSION_EXTRACT_UNSIGNED ||
       candidate == LOOM_CONVERSION_SITOFP ||
-      candidate == LOOM_CONVERSION_UITOFP) {
+      candidate == LOOM_CONVERSION_UITOFP ||
+      candidate == LOOM_CONVERSION_FPTOSI ||
+      candidate == LOOM_CONVERSION_FPTOUI) {
     return candidate;
   }
   if (loom_type_equal(input_type, result_type)) {
