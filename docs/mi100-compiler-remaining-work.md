@@ -24,6 +24,15 @@ test. No end-to-end performance claim is made in this revision.
   Tests:
   `//loom/src/loom/pass:report_test`,
   `//tools/mi100:compiler_attribution_test`.
+- **Phase 3 specialization growth:** a regression test builds command-program
+  products with up to 64 programs that each launch the same 16 kernels through
+  one shared helper, and asserts that kernel requests follow the distinct
+  kernels rather than the product of programs and launches. It is a
+  deterministic count guard, not a timing or memory measurement. The same
+  observation shows compiled kernel products are shared across command
+  programs; whether that covers compilation-plan reuse depends on what the
+  plan item means, so that item stays open. Test:
+  `//loom/binding/c/test/target/cmd:specialization_test`.
 - **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
   forwarding, multiple forwarded values, redundant-load elimination and dead
   producer-store elimination for intermediates proven private to a launch
@@ -94,7 +103,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **20 of 239 task items checked**, 219
+Checklist status after this revision: **21 of 239 task items checked**, 218
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -166,7 +175,7 @@ startup times.
 - [ ] Further lazy materialization of unused specialization products.
 - [ ] Elimination of residual repeated analysis and IR traversal.
 - [x] Compilation memory regression thresholds.
-- [ ] Stress testing specialization growth across larger programs.
+- [x] Stress testing specialization growth across larger programs.
 
 ## Part II — Automatic computational fusion
 
