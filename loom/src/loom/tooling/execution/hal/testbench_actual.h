@@ -208,8 +208,9 @@ typedef struct loom_run_hal_testbench_actual_provider_options_t {
   const loomc_pass_program_t* pass_program;
   // Optional caller-selected target profile validated against the live device.
   loomc_target_profile_t* requested_target_profile;
-  // Optional sanitizer policy for the target default pass program.
-  const loomc_sanitizer_options_t* sanitizer;
+  // Head of the option chain applied to the target default pass program, or
+  // NULL. It carries the sanitizer policy and any disabled passes.
+  const void* default_pipeline_options;
   // Kernel or finite pipeline invocation selected from its case or scenario.
   const loom_testbench_invocation_plan_t* invocation;
   // Observer receiving each public target-selection and compilation result.
@@ -248,8 +249,9 @@ typedef struct loom_run_hal_testbench_actual_provider_t {
   const loomc_pass_program_t* pass_program;
   // Optional caller-selected target profile validated against the live device.
   loomc_target_profile_t* requested_target_profile;
-  // Optional sanitizer policy for the target default pass program.
-  const loomc_sanitizer_options_t* sanitizer;
+  // Head of the option chain applied to the target default pass program, or
+  // NULL. It carries the sanitizer policy and any disabled passes.
+  const void* default_pipeline_options;
   // Kernel or finite pipeline invocation selected from its case or scenario.
   const loom_testbench_invocation_plan_t* invocation;
   // Observer receiving each public target-selection and compilation result.
@@ -323,8 +325,9 @@ typedef struct loom_run_hal_testbench_actual_sequence_options_t {
   const loomc_pass_program_t* pass_program;
   // Optional caller-selected target profile validated against the live device.
   loomc_target_profile_t* requested_target_profile;
-  // Optional sanitizer policy for the target default pass program.
-  const loomc_sanitizer_options_t* sanitizer;
+  // Head of the option chain applied to the target default pass program, or
+  // NULL. It carries the sanitizer policy and any disabled passes.
+  const void* default_pipeline_options;
   // Case plan whose kernel launches are executed by the sequence.
   const loom_testbench_case_plan_t* case_plan;
   // Observer receiving each public target-selection and compilation result.

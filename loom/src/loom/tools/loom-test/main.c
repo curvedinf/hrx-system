@@ -630,7 +630,7 @@ static iree_status_t loom_test_configure_hal_actual_sequence(
       .native_module = native_module,
       .pass_program = pass_program,
       .requested_target_profile = requested_target_profile,
-      .sanitizer = sanitizer,
+      .default_pipeline_options = sanitizer,
       .case_plan = case_plan,
       .result_callback = result_callback,
   };
@@ -1597,7 +1597,7 @@ int loom_test_main(int argc, char** argv,
                 .native_module = native_module,
                 .pass_program = pass_program,
                 .requested_target_profile = requested_target_profile,
-                .sanitizer = sanitizer,
+                .default_pipeline_options = sanitizer,
                 .result_callback = compile_result_callback,
             };
         loom_run_hal_testbench_scenario_profile_initialize(

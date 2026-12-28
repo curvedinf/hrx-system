@@ -620,7 +620,7 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
   const loomc_compile_artifact_options_t compile_options = {
       .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
       .structure_size = sizeof(compile_options),
-      .next = provider_options->sanitizer,
+      .next = provider_options->default_pipeline_options,
       .roots = owned_roots,
       .root_count = root_count,
       .target_profile = product->selected_target_profile,

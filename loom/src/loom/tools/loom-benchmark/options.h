@@ -84,6 +84,9 @@ typedef struct loom_benchmark_options_t {
   iree_string_view_t target;
   // Sanitizer checks inserted by the target pipeline.
   loom_sanitizer_options_t sanitizer;
+  // Pass keys omitted from the default pipeline by repeated --disable_pass
+  // flags.
+  iree_string_view_list_t disabled_passes;
   // Direct config bindings parsed from repeated --config=key=value flags.
   iree_string_view_list_t config_assignments;
   // Config object file paths parsed from repeated --config-file=path flags.

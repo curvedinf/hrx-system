@@ -17,6 +17,24 @@
         "contains": ["--sanitizer and --sanitizer-reporting require --pipeline=default"]
       }
     },
+        {
+      "name": "disabled passes require the default pipeline",
+      "run": {
+        "tool": "loom-benchmark",
+        "args": [
+          "{srcdir}/testdata/dispatch_benchmarks.loom",
+          "--dry-run",
+          "--pipeline=none",
+          "--disable_pass=cse"
+        ]
+      },
+      "exit": 1,
+      "stderr": {
+        "contains": [
+          "--disable_pass requires --pipeline=default"
+        ]
+      }
+    },
     {
       "name": "plans scenario dispatches in a snapshot without a device",
       "run": {

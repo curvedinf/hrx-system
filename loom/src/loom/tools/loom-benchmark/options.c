@@ -38,6 +38,9 @@ IREE_FLAG(string, pipeline, "default",
           "the normal compiler pipeline. 'none' disables all compiler "
           "transformations and requires emission-ready input. Use '@symbol' "
           "or a comma-separated pass list for an explicit pipeline.");
+IREE_FLAG_LIST(string, disable_pass,
+               "Pass key omitted from --pipeline=default. Repeat for multiple "
+               "passes. A key the pipeline never runs fails the run.");
 IREE_FLAG(string, target, "",
           "Optional compiler target as `family:selector` for every HAL kernel "
           "launch. The selected device must be able to load the target. Empty "
@@ -254,6 +257,11 @@ iree_status_t loom_benchmark_options_from_flags(
   out_options->config_assignments = (iree_string_view_list_t){
       .count = config_assignments.count,
       .values = config_assignments.values,
+  };
+  const iree_flag_string_list_t disabled_passes = FLAG_disable_pass_list();
+  out_options->disabled_passes = (iree_string_view_list_t){
+      .count = disabled_passes.count,
+      .values = disabled_passes.values,
   };
   const iree_flag_string_list_t config_files = FLAG_config_file_list();
   out_options->config_files = (iree_string_view_list_t){

@@ -33,8 +33,9 @@ typedef struct loom_benchmark_hal_compilation_options_t {
   const loomc_pass_program_t* pass_program;
   // Optional caller-selected profile validated against the live HAL device.
   loomc_target_profile_t* requested_target_profile;
-  // Optional sanitizer policy for the target default pass program.
-  const loomc_sanitizer_options_t* sanitizer;
+  // Head of the option chain applied to the target default pass program, or
+  // NULL. It carries the sanitizer policy and any disabled passes.
+  const void* default_pipeline_options;
   // Observer for products without provider-local diagnostic capture.
   loom_testbench_compile_result_callback_t result_callback;
   // Public structured compile-report request.

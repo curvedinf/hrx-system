@@ -84,7 +84,7 @@ void loom_benchmark_hal_provider_options_initialize(
       .native_module = compilation_options->native_module,
       .pass_program = compilation_options->pass_program,
       .requested_target_profile = compilation_options->requested_target_profile,
-      .sanitizer = compilation_options->sanitizer,
+      .default_pipeline_options = compilation_options->default_pipeline_options,
       .invocation = invocation,
       .result_callback = result_callback,
       .compile_report = compilation_options->compile_report,

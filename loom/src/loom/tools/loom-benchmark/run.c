@@ -261,6 +261,26 @@ iree_status_t loom_benchmark_run_file(
         IREE_STATUS_INVALID_ARGUMENT,
         "--sanitizer and --sanitizer-reporting require --pipeline=default");
   }
+  // The descriptor leads the option chain so the sanitizer link stays on it.
+  loomc_disabled_pass_options_t disabled_pass_storage;
+  const loomc_disabled_pass_options_t* disabled_passes = NULL;
+  if (iree_status_is_ok(status)) {
+    disabled_passes = loom_tooling_cli_make_loomc_disabled_pass_options(
+        benchmark_options->disabled_passes.count,
+        benchmark_options->disabled_passes.values, sanitizer,
+        &disabled_pass_storage);
+  }
+  if (iree_status_is_ok(status) && disabled_passes &&
+      !loom_tooling_cli_pipeline_uses_default(benchmark_options->pipeline)) {
+    // An authored pipeline omits unwanted passes directly.
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "--disable_pass requires --pipeline=default; omit the pass from the "
+        "authored pipeline instead");
+  }
+  // Compilation requests chain the disabled passes ahead of the sanitizer.
+  const void* default_pipeline_options =
+      disabled_passes ? (const void*)disabled_passes : (const void*)sanitizer;
   if (iree_status_is_ok(status)) {
     status = loom_benchmark_append_config_assignments(
         &config_set, benchmark_options->config_assignments);
@@ -470,6 +490,9 @@ iree_status_t loom_benchmark_run_file(
           .identifier = loomc_make_cstring_view("loom-benchmark pipeline"),
           .kind = LOOMC_TARGET_PIPELINE_KIND_PREPARED_LOW,
           .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+          .disabled_pass_keys =
+              disabled_passes ? disabled_passes->keys : NULL,
+          .disabled_pass_count = disabled_passes ? disabled_passes->count : 0,
       };
       status =
           iree_status_from_loomc(loomc_pass_program_create_from_target_pipeline(
@@ -586,7 +609,7 @@ iree_status_t loom_benchmark_run_file(
         .source_table = source_table,
         .pass_program = pass_program,
         .requested_target_profile = requested_target_profile,
-        .sanitizer = sanitizer,
+        .default_pipeline_options = default_pipeline_options,
         .result_callback = compile_result_callback,
         .compile_report = compile_report_options,
         .artifact_manifest = artifact_manifest_options,
