@@ -129,3 +129,41 @@ iree_py_test(
     main = "dispatch_delta_test.py",
     deps = [":dispatch_delta"],
 )
+
+iree_py_library(
+    name = "c1_probe",
+    srcs = ["c1_probe.py"],
+)
+
+iree_py_library(
+    name = "fusion_evidence",
+    srcs = ["fusion_evidence.py"],
+    deps = [":fusion_gate"],
+)
+
+iree_py_library(
+    name = "tune_fusion",
+    srcs = ["tune_fusion.py"],
+    deps = [
+        ":fusion_evidence",
+        ":fusion_gate",
+        ":served_experiment",
+    ],
+)
+
+iree_py_binary(
+    name = "tune_fusion_tool",
+    srcs = ["tune_fusion.py"],
+    main = "tune_fusion.py",
+    deps = [":tune_fusion"],
+)
+
+iree_py_test(
+    name = "tune_fusion_test",
+    srcs = ["tune_fusion_test.py"],
+    main = "tune_fusion_test.py",
+    deps = [
+        ":c1_probe",
+        ":tune_fusion",
+    ],
+)

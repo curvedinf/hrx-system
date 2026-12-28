@@ -15,6 +15,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -163,6 +164,16 @@ def run(args, directory, server_path, mode, models, names, monitors):
                             "--out",
                             str(directory / "results.json"),
                         ],
+                        env={
+                            **os.environ,
+                            "LOOM_MI100_MODELS": json.dumps(names),
+                            "LOOM_MI100_TOKENIZER": str(
+                                models[0].parent
+                                / json.loads(models[0].read_text())["definition"][
+                                    "tokenizer"
+                                ]
+                            ),
+                        },
                         stdout=output,
                         stderr=subprocess.STDOUT,
                     )
@@ -193,33 +204,13 @@ def run(args, directory, server_path, mode, models, names, monitors):
             stop(server)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--server", type=Path, required=True)
-    ap.add_argument("--reference", type=Path)
-    ap.add_argument("--baseline-mode", choices=MODES, default="off")
-    ap.add_argument("--candidate-mode", choices=MODES, default="both")
-    ap.add_argument(
-        "--package", required=True, help="rank directory prefix, e.g. ep4r40"
-    )
-    ap.add_argument("--devices", type=Path, required=True)
-    ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--probe", type=Path)
-    ap.add_argument("--blocks", type=int, default=1)
-    ap.add_argument("--timeout", type=float, default=600)
-    args = ap.parse_args()
-    args.devices = args.devices.resolve()
-    models = [
-        args.devices.parent / f"{args.package}-rank{i}" / "model.json" for i in range(4)
-    ]
-    names = [json.loads(p.read_text())["name"] for p in models]
-    monitors = devices(json.loads(args.devices.read_text()))
-    variants = {
-        "A": ((args.reference or args.server).resolve(), args.baseline_mode),
-        "B": (args.server.resolve(), args.candidate_mode),
-    }
-    order = orders(args.blocks)
-    paths = [args.devices, *models, *(v[0] for v in variants.values())]
+def models_for(devices_path, package):
+    return [devices_path.parent / f"{package}-rank{i}" / "model.json" for i in range(4)]
+
+
+def input_hashes(devices_path, models, servers, probe):
+    """Hash every program, tokenizer, device configuration and probe input."""
+    paths = [devices_path, *models, *servers]
     for p in models:
         spec = json.loads(p.read_text())["definition"]
         paths.extend(
@@ -231,10 +222,24 @@ def main():
                 spec["tokenizer"],
             ]
         )
-    if args.probe:
-        paths.append(args.probe)
-    paths = list(dict.fromkeys(paths))
-    hashes = {str(p): digest(p) for p in paths}
+    if probe:
+        paths.append(probe)
+    return {str(p): digest(p) for p in dict.fromkeys(paths)}
+
+
+def experiment(args):
+    args.devices = args.devices.resolve()
+    models = models_for(args.devices, args.package)
+    names = [json.loads(p.read_text())["name"] for p in models]
+    monitors = devices(json.loads(args.devices.read_text()))
+    variants = {
+        "A": ((args.reference or args.server).resolve(), args.baseline_mode),
+        "B": (args.server.resolve(), args.candidate_mode),
+    }
+    order = orders(args.blocks)
+    hashes = input_hashes(
+        args.devices, models, [v[0] for v in variants.values()], args.probe
+    )
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "manifest.json").write_text(
         json.dumps(
@@ -262,8 +267,26 @@ def main():
             sum(c.get("kernels", 0) for c in report["compilation"]),
             flush=True,
         )
-    if any(digest(p) != hashes[str(p)] for p in paths):
+    if any(digest(Path(p)) != value for p, value in hashes.items()):
         raise RuntimeError("inputs changed during the experiment")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--server", type=Path, required=True)
+    ap.add_argument("--reference", type=Path)
+    ap.add_argument("--baseline-mode", choices=MODES, default="off")
+    ap.add_argument("--candidate-mode", choices=MODES, default="both")
+    ap.add_argument(
+        "--package", required=True, help="rank directory prefix, e.g. ep4r40"
+    )
+    ap.add_argument("--devices", type=Path, required=True)
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--probe", type=Path)
+    ap.add_argument("--blocks", type=int, default=1)
+    ap.add_argument("--timeout", type=float, default=600)
+    args = ap.parse_args()
+    experiment(args)
 
 
 if __name__ == "__main__":
