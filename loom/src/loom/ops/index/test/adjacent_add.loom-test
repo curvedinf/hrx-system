@@ -687,7 +687,8 @@ func.def target(@wide) @offset64_unknown_range(%byte_offset: offset) -> (offset)
 
 test.target<quirky> @mixed_width
 
-// Neither a varying increment nor a different arithmetic op is an add chain.
+// A varying increment is not an add chain, while a constant subtraction and
+// addition combine to coordinate + 2.
 func.def target(@mixed_width) @index32_nonmatching_operations(%coordinate_input: index, %increment_input: index) -> (index, index) {
   %coordinate = index.assume %coordinate_input [range(%coordinate_input, -10, 10)] : index
   %varying_increment = index.assume %increment_input [range(%increment_input, 1, 9)] : index
@@ -705,12 +706,11 @@ test.target<quirky> @mixed_width
 func.def target(@mixed_width) @index32_nonmatching_operations(%coordinate_input: index, %increment_input: index) -> (index, index) {
   %coordinate = index.assume %coordinate_input [range(%coordinate_input, -10, 10)] : index
   %varying_increment = index.assume %increment_input [range(%increment_input, 1, 9)] : index
-  %subtracted_step = index.constant 3 : index
   %outer_step = index.constant 5 : index
   %varying_inner = index.add %coordinate, %varying_increment : index
   %varying_outer = index.add %varying_inner, %outer_step : index
-  %subtracted = index.sub %coordinate, %subtracted_step : index
-  %after_subtraction = index.add %subtracted, %outer_step : index
+  %12 = index.constant 2 : index
+  %after_subtraction = index.add %coordinate, %12 : index
   func.return %varying_outer, %after_subtraction : index, index
 }
 
@@ -774,4 +774,157 @@ func.def @targetless_bounded_addresses(%coordinate_input: index, %byte_offset_in
   %bytes_inner = index.add %byte_offset, %byte_inner_step : offset
   %bytes_outer = index.add %bytes_inner, %byte_outer_step : offset
   func.return %coordinate_outer, %coordinate_cancelled, %bytes_outer : index, index, offset
+}
+
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// Constant additions and subtractions compose in every order when each
+// original intermediate and the replacement stay inside INDEX32.
+func.def target(@mixed_width) @index32_add_sub_chains(%coordinate_input: index) -> (index, index, index, index, index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, -100, 100)] : index
+  %positive_nine = index.constant 9 : index
+  %positive_four = index.constant 4 : index
+  %positive_three = index.constant 3 : index
+  %add_then_sub_inner = index.add %coordinate, %positive_nine : index
+  %add_then_sub = index.sub %add_then_sub_inner, %positive_four : index
+  %sub_then_add_inner = index.sub %coordinate, %positive_four : index
+  %sub_then_add = index.add %sub_then_add_inner, %positive_nine : index
+  %sub_then_sub_inner = index.sub %coordinate, %positive_four : index
+  %sub_then_sub = index.sub %sub_then_sub_inner, %positive_three : index
+  %cancel_inner = index.sub %coordinate, %positive_four : index
+  %cancelled = index.add %cancel_inner, %positive_four : index
+  %mixed_inner = index.sub %coordinate, %positive_nine : index
+  %mixed = index.add %mixed_inner, %positive_three : index
+  func.return %add_then_sub, %sub_then_add, %sub_then_sub, %cancelled, %mixed : index, index, index, index, index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_add_sub_chains(%coordinate_input: index) -> (index, index, index, index, index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, -100, 100)] : index
+  %26 = index.constant 5 : index
+  %add_then_sub = index.add %coordinate, %26 : index
+  %24 = index.constant 5 : index
+  %sub_then_add = index.add %coordinate, %24 : index
+  %22 = index.constant -7 : index
+  %sub_then_sub = index.add %coordinate, %22 : index
+  %20 = index.constant -6 : index
+  %mixed = index.add %coordinate, %20 : index
+  func.return %add_then_sub, %sub_then_add, %sub_then_sub, %coordinate, %mixed : index, index, index, index, index
+}
+
+// ====
+
+test.target<low_core> @wide
+
+// OFFSET subtractions combine with additions and translate negative results
+// back to nonnegative index.sub constants.
+func.def target(@wide) @offset64_add_sub_chains(%byte_offset_input: offset) -> (offset, offset, offset) {
+  %byte_offset = index.assume %byte_offset_input [range(%byte_offset_input, 128, 200)] : offset
+  %step_128 = index.constant 128 : offset
+  %step_64 = index.constant 64 : offset
+  %step_16 = index.constant 16 : offset
+  %subtracted = index.sub %byte_offset, %step_128 : offset
+  %restored = index.add %subtracted, %step_128 : offset
+  %shifted = index.add %subtracted, %step_64 : offset
+  %further = index.sub %shifted, %step_16 : offset
+  func.return %restored, %shifted, %further : offset, offset, offset
+}
+
+// ----
+test.target<low_core> @wide
+
+func.def target(@wide) @offset64_add_sub_chains(%byte_offset_input: offset) -> (offset, offset, offset) {
+  %byte_offset = index.assume %byte_offset_input [range(%byte_offset_input, 128, 200)] : offset
+  %step_16 = index.constant 16 : offset
+  %12 = index.constant 64 : offset
+  %shifted = index.sub %byte_offset, %12 : offset
+  %further = index.sub %shifted, %step_16 : offset
+  func.return %byte_offset, %shifted, %further : offset, offset, offset
+}
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// A subtraction that can wrap before the outer addition is not reassociated.
+func.def target(@mixed_width) @index32_reject_wrapping_sub_chain(%coordinate_input: index) -> (index, index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, -2147483648, -2147483647)] : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %subtracted = index.sub %coordinate, %one : index
+  %adjusted = index.add %subtracted, %two : index
+  %safe = index.add %coordinate, %one : index
+  func.return %adjusted, %safe : index, index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_reject_wrapping_sub_chain(%coordinate_input: index) -> (index, index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, -2147483648, -2147483647)] : index
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %subtracted = index.sub %coordinate, %one : index
+  %adjusted = index.add %subtracted, %two : index
+  %safe = index.add %coordinate, %one : index
+  func.return %adjusted, %safe : index, index
+}
+
+// ====
+
+test.target<low_core> @wide
+
+// OFFSET subtraction wrap remains visible; only the non-underflowing chain
+// combines.
+func.def target(@wide) @offset64_reject_wrapping_sub_chain(%byte_offset_input: offset, %safe_offset_input: offset) -> (offset, offset) {
+  %byte_offset = index.assume %byte_offset_input [range(%byte_offset_input, 0, 100)] : offset
+  %safe_offset = index.assume %safe_offset_input [range(%safe_offset_input, 128, 200)] : offset
+  %step_128 = index.constant 128 : offset
+  %subtracted = index.sub %byte_offset, %step_128 : offset
+  %adjusted = index.add %subtracted, %step_128 : offset
+  %safe_subtracted = index.sub %safe_offset, %step_128 : offset
+  %safe_adjusted = index.add %safe_subtracted, %step_128 : offset
+  func.return %adjusted, %safe_adjusted : offset, offset
+}
+
+// ----
+test.target<low_core> @wide
+
+func.def target(@wide) @offset64_reject_wrapping_sub_chain(%byte_offset_input: offset, %safe_offset_input: offset) -> (offset, offset) {
+  %byte_offset = index.assume %byte_offset_input [range(%byte_offset_input, 0, 100)] : offset
+  %safe_offset = index.assume %safe_offset_input [range(%safe_offset_input, 128, 200)] : offset
+  %step_128 = index.constant 128 : offset
+  %subtracted = index.sub %byte_offset, %step_128 : offset
+  %adjusted = index.add %subtracted, %step_128 : offset
+  func.return %adjusted, %safe_offset : offset, offset
+}
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// A subtraction whose intermediate overflows INDEX32 is not reassociated even
+// when the combined delta would fit.
+func.def target(@mixed_width) @index32_reject_outer_sub_chain(%coordinate_input: index) -> (index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, 0, 1)] : index
+  %outside = index.constant -2147483648 : index
+  %subtracted = index.sub %coordinate, %outside : index
+  %adjusted = index.sub %subtracted, %outside : index
+  func.return %adjusted : index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_reject_outer_sub_chain(%coordinate_input: index) -> (index) {
+  %coordinate = index.assume %coordinate_input [range(%coordinate_input, 0, 1)] : index
+  %outside = index.constant -2147483648 : index
+  %subtracted = index.sub %coordinate, %outside : index
+  %adjusted = index.sub %subtracted, %outside : index
+  func.return %adjusted : index
 }

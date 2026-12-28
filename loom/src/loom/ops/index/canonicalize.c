@@ -137,6 +137,12 @@ static iree_status_t loom_index_replace_single_result_with_binary_op(
                                                 &replacement_op));
       break;
     }
+    case LOOM_OP_INDEX_SUB: {
+      IREE_RETURN_IF_ERROR(loom_index_sub_build(&rewriter->builder, lhs, rhs,
+                                                result_type, op->location,
+                                                &replacement_op));
+      break;
+    }
     case LOOM_OP_INDEX_MUL: {
       IREE_RETURN_IF_ERROR(loom_index_mul_build(&rewriter->builder, lhs, rhs,
                                                 op->location, &replacement_op));
@@ -401,20 +407,57 @@ static bool loom_index_match_add_with_exact_offset(loom_rewriter_t* rewriter,
   return false;
 }
 
-// Combines one adjacent constant addition only when both original additions
-// and the replacement fit the source domain and selected physical carrier.
-// Root facts must prove both translations: domain-clamped intermediate facts
-// can hide an overflowing endpoint and are not a proof for reassociation.
-static bool loom_index_match_bounded_add_chain(loom_rewriter_t* rewriter,
-                                               loom_value_id_t inner_value,
-                                               int64_t outer_offset,
-                                               loom_value_id_t* out_root,
-                                               int64_t* out_combined_offset) {
+// Matches root - constant and reports both the original constant and its
+// signed delta from root.
+static bool loom_index_match_sub_with_exact_offset(
+    loom_rewriter_t* rewriter, loom_op_t* sub_op,
+    loom_value_id_t* out_value, int64_t* out_constant,
+    int64_t* out_delta) {
+  if (!sub_op || !loom_index_sub_isa(sub_op)) {
+    return false;
+  }
+  int64_t rhs_constant = 0;
+  if (!loom_index_query_exact_i64(rewriter, loom_index_sub_rhs(sub_op),
+                                  &rhs_constant) ||
+      !iree_checked_sub_i64(0, rhs_constant, out_delta)) {
+    return false;
+  }
+  *out_value = loom_index_sub_lhs(sub_op);
+  *out_constant = rhs_constant;
+  return true;
+}
+
+// Combines one adjacent constant addition or subtraction only when both
+// original operations and the replacement fit the source domain and selected
+// physical carrier. Root facts must prove both translations: domain-clamped
+// intermediate facts can hide an overflowing endpoint and are not a proof for
+// reassociation.
+static bool loom_index_match_bounded_offset_chain(
+    loom_rewriter_t* rewriter, loom_value_id_t inner_value,
+    bool outer_is_subtract, loom_value_id_t outer_constant_value,
+    loom_value_id_t* out_root, int64_t* out_combined_offset,
+    loom_scalar_type_t* out_scalar_type) {
+  int64_t outer_constant = 0;
+  if (!loom_index_query_exact_i64(rewriter, outer_constant_value,
+                                  &outer_constant)) {
+    return false;
+  }
+  int64_t outer_delta = outer_constant;
+  if (outer_is_subtract &&
+      !iree_checked_sub_i64(0, outer_constant, &outer_delta)) {
+    return false;
+  }
+
   loom_value_id_t root = LOOM_VALUE_ID_INVALID;
-  int64_t inner_offset = 0;
-  if (!loom_index_match_add_with_exact_offset(
-          rewriter, loom_rewriter_value_defining_op(rewriter, inner_value),
-          &root, &inner_offset)) {
+  int64_t inner_constant = 0;
+  int64_t inner_delta = 0;
+  loom_op_t* inner_op =
+      loom_rewriter_value_defining_op(rewriter, inner_value);
+  if (loom_index_match_add_with_exact_offset(rewriter, inner_op, &root,
+                                             &inner_constant)) {
+    inner_delta = inner_constant;
+  } else if (!loom_index_match_sub_with_exact_offset(
+                 rewriter, inner_op, &root, &inner_constant, &inner_delta)) {
     return false;
   }
 
@@ -433,33 +476,64 @@ static bool loom_index_match_bounded_add_chain(loom_rewriter_t* rewriter,
       magnitude_bits >= 63 ? INT64_MAX : (INT64_C(1) << magnitude_bits) - 1;
   const int64_t minimum =
       scalar_type == LOOM_SCALAR_TYPE_OFFSET ? 0 : -maximum - 1;
+  // Original constants are typed operands and must be representable in the
+  // source domain even when their signed deltas cancel.
+  if (inner_constant < minimum || inner_constant > maximum ||
+      outer_constant < minimum || outer_constant > maximum) {
+    return false;
+  }
   loom_value_facts_t root_facts = loom_rewriter_value_facts(rewriter, root);
-  if (root_facts.range_lo < minimum || root_facts.range_hi > maximum ||
-      inner_offset < minimum || inner_offset > maximum ||
-      outer_offset < minimum || outer_offset > maximum) {
+  if (root_facts.range_lo < minimum || root_facts.range_hi > maximum) {
     return false;
   }
 
   int64_t combined_offset = 0;
-  if (!iree_checked_add_i64(inner_offset, outer_offset, &combined_offset) ||
-      combined_offset < minimum || combined_offset > maximum) {
+  if (!iree_checked_add_i64(inner_delta, outer_delta, &combined_offset)) {
+    return false;
+  }
+  // OFFSET deltas may be negative (translated back to index.sub with a
+  // nonnegative constant). INDEX constants are signed and fit directly.
+  const int64_t delta_limit = scalar_type == LOOM_SCALAR_TYPE_OFFSET
+                                  ? INT64_MAX
+                                  : maximum;
+  const int64_t delta_minimum = scalar_type == LOOM_SCALAR_TYPE_OFFSET
+                                    ? -INT64_MAX
+                                    : minimum;
+  if (combined_offset < delta_minimum || combined_offset > delta_limit) {
     return false;
   }
   int64_t inner_lo = 0;
   int64_t inner_hi = 0;
   int64_t result_lo = 0;
   int64_t result_hi = 0;
-  if (!iree_checked_add_i64(root_facts.range_lo, inner_offset, &inner_lo) ||
-      !iree_checked_add_i64(root_facts.range_hi, inner_offset, &inner_hi) ||
+  if (!iree_checked_add_i64(root_facts.range_lo, inner_delta, &inner_lo) ||
+      !iree_checked_add_i64(root_facts.range_hi, inner_delta, &inner_hi) ||
       inner_lo < minimum || inner_hi > maximum ||
-      !iree_checked_add_i64(inner_lo, outer_offset, &result_lo) ||
-      !iree_checked_add_i64(inner_hi, outer_offset, &result_hi) ||
+      !iree_checked_add_i64(inner_lo, outer_delta, &result_lo) ||
+      !iree_checked_add_i64(inner_hi, outer_delta, &result_hi) ||
       result_lo < minimum || result_hi > maximum) {
     return false;
   }
   *out_root = root;
   *out_combined_offset = combined_offset;
+  *out_scalar_type = scalar_type;
   return true;
+}
+
+static iree_status_t loom_index_replace_combined_offset(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t root,
+    int64_t combined_offset, loom_scalar_type_t scalar_type) {
+  if (combined_offset == 0) {
+    return loom_index_replace_single_result_with_value(op, rewriter, root);
+  }
+  if (combined_offset < 0 && scalar_type == LOOM_SCALAR_TYPE_OFFSET) {
+    return loom_index_replace_single_result_with_binary_constant_op(
+        op, rewriter, LOOM_OP_INDEX_SUB, root, -combined_offset,
+        LOOM_VALUE_ID_INVALID);
+  }
+  return loom_index_replace_single_result_with_binary_constant_op(
+      op, rewriter, LOOM_OP_INDEX_ADD, root, combined_offset,
+      LOOM_VALUE_ID_INVALID);
 }
 
 typedef enum loom_index_radix_term_kind_e {
@@ -895,18 +969,17 @@ iree_status_t loom_index_add_canonicalize(loom_op_t* op,
 
   loom_value_id_t root = LOOM_VALUE_ID_INVALID;
   int64_t combined_offset = 0;
+  loom_scalar_type_t combined_scalar_type = LOOM_SCALAR_TYPE_INDEX;
   if ((lhs_is_exact &&
-       loom_index_match_bounded_add_chain(rewriter, rhs, lhs_offset, &root,
-                                          &combined_offset)) ||
+       loom_index_match_bounded_offset_chain(
+          rewriter, rhs, /*outer_is_subtract=*/false, lhs, &root,
+          &combined_offset, &combined_scalar_type)) ||
       (rhs_is_exact &&
-       loom_index_match_bounded_add_chain(rewriter, lhs, rhs_offset, &root,
-                                          &combined_offset))) {
-    if (combined_offset == 0) {
-      return loom_index_replace_single_result_with_value(op, rewriter, root);
-    }
-    return loom_index_replace_single_result_with_binary_constant_op(
-        op, rewriter, LOOM_OP_INDEX_ADD, root, combined_offset,
-        LOOM_VALUE_ID_INVALID);
+       loom_index_match_bounded_offset_chain(
+           rewriter, lhs, /*outer_is_subtract=*/false, rhs, &root,
+           &combined_offset, &combined_scalar_type))) {
+    return loom_index_replace_combined_offset(
+        op, rewriter, root, combined_offset, combined_scalar_type);
   }
 
   loom_type_t result_type =
@@ -974,6 +1047,19 @@ iree_status_t loom_index_sub_canonicalize(loom_op_t* op,
       op, rewriter, lhs, rhs, &folded_floor_multiple));
   if (folded_floor_multiple) {
     return iree_ok_status();
+  }
+
+  int64_t rhs_constant = 0;
+  if (loom_index_query_exact_i64(rewriter, rhs, &rhs_constant)) {
+    loom_value_id_t root = LOOM_VALUE_ID_INVALID;
+    int64_t combined_offset = 0;
+    loom_scalar_type_t combined_scalar_type = LOOM_SCALAR_TYPE_INDEX;
+    if (loom_index_match_bounded_offset_chain(
+            rewriter, lhs, /*outer_is_subtract=*/true, rhs, &root,
+            &combined_offset, &combined_scalar_type)) {
+      return loom_index_replace_combined_offset(
+          op, rewriter, root, combined_offset, combined_scalar_type);
+    }
   }
   return iree_ok_status();
 }
