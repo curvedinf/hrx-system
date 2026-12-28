@@ -172,6 +172,10 @@ amdf_status_t amdf_gpu_umd_memory_destroy(amdf_gpu_umd_memory_t* memory) {
   return AMDF_STATUS_OK;
 }
 
+bool amdf_gpu_kfd_memory_is_uncached(const amdf_gpu_umd_memory_t* memory) {
+  return (memory->flags & AMDF_MEMORY_FLAG_DEVICE_UNCACHED) != 0;
+}
+
 uint32_t amdf_gpu_kfd_memory_mapping_handle(amdf_gpu_umd_memory_t* memory,
                                             amdf_gpu_umd_device_t* device) {
   for (uint32_t i = 0; i < memory->source_count; ++i) {

@@ -501,16 +501,20 @@ amdf_status_t amdf_gpu_umd_memory_reservation_update(
           .handle = handle,
           .operation =
               entry->memory != NULL ? AMDGPU_VA_OP_REPLACE : AMDGPU_VA_OP_CLEAR,
-          .flags = AMDGPU_VM_DELAY_UPDATE |
-                   ((entry->access & AMDF_MEMORY_ACCESS_READ)
-                        ? AMDGPU_VM_PAGE_READABLE
-                        : 0) |
-                   ((entry->access & AMDF_MEMORY_ACCESS_WRITE)
-                        ? AMDGPU_VM_PAGE_WRITEABLE
-                        : 0) |
-                   ((entry->access & AMDF_MEMORY_ACCESS_EXECUTE)
-                        ? AMDGPU_VM_PAGE_EXECUTABLE
-                        : 0),
+          .flags =
+              AMDGPU_VM_DELAY_UPDATE |
+              ((entry->memory && amdf_gpu_kfd_memory_is_uncached(entry->memory))
+                   ? AMDGPU_VM_MTYPE_UC
+                   : 0) |
+              ((entry->access & AMDF_MEMORY_ACCESS_READ)
+                   ? AMDGPU_VM_PAGE_READABLE
+                   : 0) |
+              ((entry->access & AMDF_MEMORY_ACCESS_WRITE)
+                   ? AMDGPU_VM_PAGE_WRITEABLE
+                   : 0) |
+              ((entry->access & AMDF_MEMORY_ACCESS_EXECUTE)
+                   ? AMDGPU_VM_PAGE_EXECUTABLE
+                   : 0),
           .va_address = reservation->address + entry->target_byte_offset,
           .offset_in_bo = entry->source_byte_offset,
           .map_size = entry->byte_length,

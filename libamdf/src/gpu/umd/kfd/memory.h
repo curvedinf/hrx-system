@@ -13,6 +13,10 @@
 extern "C" {
 #endif
 
+// An uncached physical allocation must keep its device cache policy when
+// published at a second address in the render VM.
+bool amdf_gpu_kfd_memory_is_uncached(const amdf_gpu_umd_memory_t* memory);
+
 // Returns the eager GEM source for an established MAPPING_SOURCE consumer.
 // Both memory and the exact consumer were validated by the public boundary.
 uint32_t amdf_gpu_kfd_memory_mapping_handle(amdf_gpu_umd_memory_t* memory,

@@ -359,7 +359,8 @@ class KfdMemoryReservationTest : public ::testing::Test {
     return status;
   }
 
-  void CreateSource(uint64_t byte_length = 8192) {
+  void CreateSource(uint64_t byte_length = 8192,
+                    amdf_memory_flags_t flags = 0) {
     const amdf_memory_native_profile_t profile = {
         .memory_class = AMDF_MEMORY_CLASS_LOCAL,
         .roles = AMDF_MEMORY_PROFILE_ROLE_CREATE,
@@ -367,7 +368,7 @@ class KfdMemoryReservationTest : public ::testing::Test {
     const amdf_memory_native_create_info_t info = {
         .device_access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE |
                          AMDF_MEMORY_ACCESS_EXECUTE,
-        .required_flags = AMDF_MEMORY_FLAG_MAPPING_SOURCE,
+        .required_flags = AMDF_MEMORY_FLAG_MAPPING_SOURCE | flags,
         .byte_length = byte_length,
         .minimum_alignment = 4096,
     };
@@ -407,6 +408,32 @@ class KfdMemoryReservationTest : public ::testing::Test {
   // Test-owned intervals borrowed by creation or retained by native failure.
   std::vector<std::pair<uintptr_t, size_t>> owned_intervals_;
 };
+
+TEST_F(KfdMemoryReservationTest, RetainsUncachedPolicyPerSource) {
+  ASSERT_NO_FATAL_FAILURE(Create());
+  ASSERT_NO_FATAL_FAILURE(CreateSource(8192, AMDF_MEMORY_FLAG_DEVICE_UNCACHED));
+  ASSERT_NO_FATAL_FAILURE(CreateSource());
+  const amdf_gpu_umd_mapping_update_t updates[] = {
+      {.byte_length = 4096,
+       .memory = sources_[0],
+       .access = AMDF_MEMORY_ACCESS_READ},
+      {.target_byte_offset = 4096,
+       .byte_length = 4096,
+       .memory = sources_[1],
+       .access = AMDF_MEMORY_ACCESS_READ},
+  };
+  bool started = false;
+  ASSERT_EQ(amdf_gpu_umd_memory_reservation_update(reservation_, 0, 2, updates,
+                                                   &started),
+            AMDF_STATUS_OK);
+  ASSERT_TRUE(started);
+  ASSERT_EQ(native_.mutations.size(), 2u);
+  EXPECT_EQ(native_.mutations[0].flags, AMDGPU_VM_DELAY_UPDATE |
+                                            AMDGPU_VM_PAGE_READABLE |
+                                            AMDGPU_VM_MTYPE_UC);
+  EXPECT_EQ(native_.mutations[1].flags,
+            AMDGPU_VM_DELAY_UPDATE | AMDGPU_VM_PAGE_READABLE);
+}
 
 TEST_F(KfdMemoryReservationTest, PublishesEachBackingOnceWithExactMappings) {
   ASSERT_NO_FATAL_FAILURE(Create());
