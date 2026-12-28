@@ -988,6 +988,33 @@ iree_status_t loom_index_add_canonicalize(loom_op_t* op,
     return iree_ok_status();
   }
 
+  // Cancel a complementary subtraction: (x - y) + y -> x and
+  // x + (y - x) -> y. Both forms keep the original value's type and facts.
+  loom_op_t* cancel_lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
+  if (loom_index_sub_isa(cancel_lhs_def)) {
+    const loom_value_id_t inner_lhs = loom_index_sub_lhs(cancel_lhs_def);
+    if (loom_rewriter_values_equal(rewriter, loom_index_sub_rhs(cancel_lhs_def),
+                                   rhs) &&
+        loom_type_equal(
+            result_type,
+            loom_module_value_type(rewriter->module, inner_lhs))) {
+      return loom_index_replace_single_result_with_value(op, rewriter,
+                                                         inner_lhs);
+    }
+  }
+  loom_op_t* cancel_rhs_def = loom_rewriter_value_defining_op(rewriter, rhs);
+  if (loom_index_sub_isa(cancel_rhs_def)) {
+    const loom_value_id_t inner_lhs = loom_index_sub_lhs(cancel_rhs_def);
+    if (loom_rewriter_values_equal(rewriter, loom_index_sub_rhs(cancel_rhs_def),
+                                   lhs) &&
+        loom_type_equal(
+            result_type,
+            loom_module_value_type(rewriter->module, inner_lhs))) {
+      return loom_index_replace_single_result_with_value(op, rewriter,
+                                                         inner_lhs);
+    }
+  }
+
   bool folded_scaled_radix = false;
   IREE_RETURN_IF_ERROR(loom_index_try_fold_scaled_radix_reconstruction(
       op, rewriter, lhs, rhs, &folded_scaled_radix));
@@ -1040,6 +1067,40 @@ iree_status_t loom_index_sub_canonicalize(loom_op_t* op,
       loom_module_value_type(rewriter->module, loom_index_sub_result(op));
   if (!loom_index_type_is_index(result_type)) {
     return iree_ok_status();
+  }
+
+  // Cancel a complementary addition or subtraction: (x + y) - y -> x,
+  // (x + y) - x -> y and x - (x - y) -> y.
+  loom_op_t* cancel_lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
+  if (loom_index_add_isa(cancel_lhs_def)) {
+    const loom_value_id_t inner_lhs = loom_index_add_lhs(cancel_lhs_def);
+    const loom_value_id_t inner_rhs = loom_index_add_rhs(cancel_lhs_def);
+    if (loom_rewriter_values_equal(rewriter, inner_rhs, rhs) &&
+        loom_type_equal(
+            result_type,
+            loom_module_value_type(rewriter->module, inner_lhs))) {
+      return loom_index_replace_single_result_with_value(op, rewriter,
+                                                         inner_lhs);
+    }
+    if (loom_rewriter_values_equal(rewriter, inner_lhs, rhs) &&
+        loom_type_equal(
+            result_type,
+            loom_module_value_type(rewriter->module, inner_rhs))) {
+      return loom_index_replace_single_result_with_value(op, rewriter,
+                                                         inner_rhs);
+    }
+  }
+  loom_op_t* cancel_rhs_def = loom_rewriter_value_defining_op(rewriter, rhs);
+  if (loom_index_sub_isa(cancel_rhs_def)) {
+    const loom_value_id_t inner_rhs = loom_index_sub_rhs(cancel_rhs_def);
+    if (loom_rewriter_values_equal(rewriter,
+                                   loom_index_sub_lhs(cancel_rhs_def), lhs) &&
+        loom_type_equal(
+            result_type,
+            loom_module_value_type(rewriter->module, inner_rhs))) {
+      return loom_index_replace_single_result_with_value(op, rewriter,
+                                                         inner_rhs);
+    }
   }
 
   bool folded_floor_multiple = false;

@@ -928,3 +928,78 @@ func.def target(@mixed_width) @index32_reject_outer_sub_chain(%coordinate_input:
   %adjusted = index.sub %subtracted, %outside : index
   func.return %adjusted : index
 }
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// Complementary symbolic additions and subtractions cancel without needing
+// an exact constant. The non-complementary sum remains observable.
+func.def target(@mixed_width) @index32_cancel_complementary_add(%x_input: index, %y_input: index) -> (index, index, index) {
+  %x = index.assume %x_input [range(%x_input, -100, 100)] : index
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  %diff = index.sub %x, %y : index
+  %sum = index.add %diff, %y : index
+  %reverse = index.add %y, %diff : index
+  %other = index.add %x, %diff : index
+  func.return %sum, %reverse, %other : index, index, index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_cancel_complementary_add(%x_input: index, %y_input: index) -> (index, index, index) {
+  %x = index.assume %x_input [range(%x_input, -100, 100)] : index
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  %diff = index.sub %x, %y : index
+  %other = index.add %x, %diff : index
+  func.return %x, %x, %other : index, index, index
+}
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// Both addends of a sum can be recovered by subtracting the other. The
+// nested non-complementary subtraction remains observable.
+func.def target(@mixed_width) @index32_cancel_complementary_sub(%x_input: index, %y_input: index) -> (index, index, index) {
+  %x = index.assume %x_input [range(%x_input, -100, 100)] : index
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  %sum = index.add %x, %y : index
+  %left = index.sub %sum, %y : index
+  %right = index.sub %sum, %x : index
+  %nested = index.sub %x, %sum : index
+  func.return %left, %right, %nested : index, index, index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_cancel_complementary_sub(%x_input: index, %y_input: index) -> (index, index, index) {
+  %x = index.assume %x_input [range(%x_input, -100, 100)] : index
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  %sum = index.add %x, %y : index
+  %nested = index.sub %x, %sum : index
+  func.return %x, %y, %nested : index, index, index
+}
+
+// ====
+
+test.target<quirky> @mixed_width
+
+// Subtracting a difference from its minuend recovers the subtrahend.
+func.def target(@mixed_width) @index32_cancel_nested_sub(%x_input: index, %y_input: index) -> (index) {
+  %x = index.assume %x_input [range(%x_input, -100, 100)] : index
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  %diff = index.sub %x, %y : index
+  %nested = index.sub %x, %diff : index
+  func.return %nested : index
+}
+
+// ----
+test.target<quirky> @mixed_width
+
+func.def target(@mixed_width) @index32_cancel_nested_sub(%x_input: index, %y_input: index) -> (index) {
+  %y = index.assume %y_input [range(%y_input, -100, 100)] : index
+  func.return %y : index
+}

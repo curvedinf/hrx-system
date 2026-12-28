@@ -109,6 +109,12 @@ test. No end-to-end performance claim is made in this revision.
   nonempty without speculation, preserving loop-carried semantics. Tests:
   `//loom/src/loom/transforms/loop/test:licm`,
   `//loom/src/loom/transforms/loop/test:licm_fact_identity`.
+- **Phase 12 symbolic address simplification:** complementary symbolic
+  additions and subtractions cancel without exact constants:
+  `(x - y) + y -> x`, `x + (y - x) -> y`, `(x + y) - y -> x`,
+  `(x + y) - x -> y` and `x - (x - y) -> y`. The original value type and
+  facts are retained; non-complementary forms stay observable. Test:
+  `//loom/src/loom/ops/index/test:adjacent_add`.
 - **Phase 12 device differential qualification:**
   `tools/mi100/device_qualification.py` runs the eight gfx908 differential
   fixtures through `loom-test`, records fixture and binary hashes, and fails on
@@ -216,7 +222,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **40 of 239 task items checked**, 199
+Checklist status after this revision: **41 of 239 task items checked**, 198
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -434,7 +440,7 @@ hardware-qualifying those capabilities.
 
 - [x] Broader common-subexpression elimination across inlined regions.
 - [x] Further loop-invariant code motion.
-- [ ] Symbolic address simplification.
+- [x] Symbolic address simplification.
 - [x] Remaining integer division and remainder reductions.
 - [ ] Expanded packed integer and FP16 arithmetic selection.
 - [ ] More complete native dot-product recognition.
