@@ -130,8 +130,15 @@ def _cdna_register_move_overlays(
                 immediate_fields=("SRC0",),
                 immediates=(immediate,),
                 fixed_encoding_fields=(("OP_SEL_HI", 7),),
-                constraints=(Constraint(ConstraintKind.REMATERIALIZABLE, 0),),
-                flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                constraints=()
+                if isa_generation == 1
+                else (Constraint(ConstraintKind.REMATERIALIZABLE, 0),),
+                # CDNA1 cannot copy an accumulator within its own register
+                # bank. Coalescing equal initializers into one physical value
+                # would require that copy to assemble a contiguous tuple.
+                flags=(DescriptorFlag.DEAD_REMOVABLE, DescriptorFlag.UNIQUE_IDENTITY)
+                if isa_generation == 1
+                else (DescriptorFlag.DEAD_REMOVABLE,),
             )
         )
     return tuple(overlays)

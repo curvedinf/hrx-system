@@ -128,6 +128,16 @@ static iree_status_t loom_amdgpu_ensure_memory_store_payload_vgpr(
     }
     return iree_ok_status();
   }
+  // A matrix result can remain in the accumulator bank up to a plain
+  // vector store. Convert only the packet being written to memory.
+  if (loom_low_type_is_register(low_type) &&
+      loom_amdgpu_reg_class_id_is_agpr(
+          loom_low_register_type_class_id(low_type)) &&
+      loom_low_register_type_unit_count(low_type) ==
+          access->payload_register_count) {
+    return loom_amdgpu_materialize_low_vgpr_b32_registers(
+        context, source_op, low_value, out_low_value);
+  }
   const bool is_sgpr = loom_amdgpu_low_type_is_register_class(
       context, low_type, LOOM_AMDGPU_REG_CLASS_ID_SGPR);
   if (is_sgpr && loom_low_register_type_unit_count(low_type) ==

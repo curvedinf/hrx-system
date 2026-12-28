@@ -819,6 +819,12 @@ static iree_status_t loom_amdgpu_encode_move(
                  "verified structural transfer must have a native move");
   const loom_low_descriptor_t* descriptor =
       loom_amdgpu_descriptor_ref_descriptor(descriptor_set, descriptor_ref);
+  if (!descriptor) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "no native move between AMDGPU register classes %u and %u",
+        source->descriptor_reg_class_id, destination->descriptor_reg_class_id);
+  }
   const loom_low_descriptor_layout_t* descriptor_layout =
       loom_low_descriptor_layout(descriptor_set, descriptor);
   loom_amdgpu_encoding_field_value_t

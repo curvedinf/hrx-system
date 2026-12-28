@@ -390,6 +390,41 @@ iree_status_t loom_amdgpu_cache_agpr_materialization(
       agpr_value);
 }
 
+// Match the current Low tuple after binding, including words that have
+// already been CSE'd. Source facts expire before Low emission begins.
+static bool loom_amdgpu_is_zero_vgpr_tuple(
+    const loom_module_t* module,
+    const loom_low_descriptor_set_t* descriptor_set, const loom_value_t* value,
+    uint32_t count) {
+  if (!value || loom_value_is_block_arg(value)) {
+    return false;
+  }
+  const loom_op_t* concat = loom_value_def_op(value);
+  if (!concat || !loom_low_concat_isa(concat)) {
+    return false;
+  }
+  const loom_value_slice_t words = loom_low_concat_sources(concat);
+  if (words.count != count) {
+    return false;
+  }
+  const uint32_t mov = loom_amdgpu_descriptor_ref_ordinal(
+      descriptor_set, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32);
+  for (uint32_t i = 0; i < count; ++i) {
+    const loom_value_t* word = loom_module_value(module, words.values[i]);
+    if (!word || loom_value_is_block_arg(word)) {
+      return false;
+    }
+    const loom_op_t* def = loom_value_def_op(word);
+    if (!def || !loom_low_const_isa(def) ||
+        loom_low_const_descriptor(def) != mov ||
+        loom_attr_as_i64(
+            loom_amdgpu_v_mov_b32_imm32(loom_low_const_attrs(def))) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_value_id_t source_value, loom_value_id_t* out_low_value) {
@@ -438,11 +473,36 @@ iree_status_t loom_amdgpu_lookup_or_materialize_agpr_registers(
   const uint32_t unit_count = loom_low_register_type_unit_count(low_type);
   const loom_type_t agpr_type = loom_low_register_type(
       descriptor_set->stable_id, agpr_class_id, unit_count);
-  loom_op_t* copy_op = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_low_copy_build(loom_low_lower_context_builder(context), low_value,
-                          false, agpr_type, source_op->location, &copy_op));
-  *out_low_value = loom_low_copy_result(copy_op);
+  // A matrix seed is often a zero splat. Writing the immediate directly
+  // avoids constructing a VGPR tuple as wide as the accumulator. Check the
+  // physical words so that -0.0 and nonzero packed lanes keep their bits.
+  const loom_amdgpu_descriptor_ref_t write_zero =
+      LOOM_AMDGPU_DESCRIPTOR_REF_V_ACCVGPR_WRITE_B32_INLINE_I32;
+  loom_value_id_t words[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
+  const bool zero =
+      unit_count > 1 && unit_count <= IREE_ARRAYSIZE(words) &&
+      loom_amdgpu_descriptor_ref_descriptor(descriptor_set, write_zero) &&
+      loom_amdgpu_is_zero_vgpr_tuple(module, descriptor_set, low_value_info,
+                                     unit_count);
+  if (zero) {
+    const loom_type_t word_type =
+        loom_low_register_type(descriptor_set->stable_id, agpr_class_id, 1);
+    for (uint32_t i = 0; i < unit_count; ++i) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
+          context, source_op, write_zero, 0, word_type, &words[i]));
+    }
+    loom_op_t* concat = NULL;
+    IREE_RETURN_IF_ERROR(loom_low_concat_build(
+        loom_low_lower_context_builder(context), words, unit_count, agpr_type,
+        source_op->location, &concat));
+    *out_low_value = loom_low_concat_result(concat);
+  } else {
+    loom_op_t* copy_op = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_low_copy_build(loom_low_lower_context_builder(context), low_value,
+                            false, agpr_type, source_op->location, &copy_op));
+    *out_low_value = loom_low_copy_result(copy_op);
+  }
   return loom_amdgpu_cache_register_materialization(
       context, LOOM_AMDGPU_REGISTER_MATERIALIZATION_DOMAIN_AGPR, source_value,
       *out_low_value);

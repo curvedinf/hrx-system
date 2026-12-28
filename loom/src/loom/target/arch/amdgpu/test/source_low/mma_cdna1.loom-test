@@ -165,3 +165,192 @@ low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @f32_mfma_two_lo
   %50 = copy %acc_b : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
   return %49, %50
 }
+
+// ====
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @zero_accumulator(%a: vector<1xf32>, %b: vector<1xf32>) -> (vector<4xf32>) {
+  %c = vector.splatf 0.0 : vector<16xf32>
+  %w = index.constant 32 : index
+  %m = index.constant 16 : index
+  %k = index.constant 2 : index
+  %q = index.constant 4 : index
+  %x = vector.fragment<lhs> %a shape [%w, %k] : vector<1xf32>
+  %y = vector.fragment<rhs> %b shape [%k, %w] : vector<1xf32>
+  %z = vector.fragment<init> %c shape [%w, %w] : vector<16xf32>
+  %wide = vector.mma %x, %y, %z : vector<1xf32>, vector<1xf32>, vector<16xf32>
+  %part = vector.slice %wide[8] : vector<16xf32> -> vector<4xf32>
+  %left = vector.fragment<lhs> %a shape [%m, %q] : vector<1xf32>
+  %right = vector.fragment<rhs> %b shape [%q, %m] : vector<1xf32>
+  %init = vector.fragment<init> %part shape [%m, %m] : vector<4xf32>
+  %tile = vector.mma %left, %right, %init : vector<1xf32>, vector<1xf32>, vector<4xf32>
+  func.return %tile : vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @zero_accumulator(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x4>) asm {
+  %37 = v_accvgpr_write_b32_inline_i32 0
+  %38 = v_accvgpr_write_b32_inline_i32 0
+  %39 = v_accvgpr_write_b32_inline_i32 0
+  %40 = v_accvgpr_write_b32_inline_i32 0
+  %41 = v_accvgpr_write_b32_inline_i32 0
+  %42 = v_accvgpr_write_b32_inline_i32 0
+  %43 = v_accvgpr_write_b32_inline_i32 0
+  %44 = v_accvgpr_write_b32_inline_i32 0
+  %45 = v_accvgpr_write_b32_inline_i32 0
+  %46 = v_accvgpr_write_b32_inline_i32 0
+  %47 = v_accvgpr_write_b32_inline_i32 0
+  %48 = v_accvgpr_write_b32_inline_i32 0
+  %49 = v_accvgpr_write_b32_inline_i32 0
+  %50 = v_accvgpr_write_b32_inline_i32 0
+  %51 = v_accvgpr_write_b32_inline_i32 0
+  %52 = v_accvgpr_write_b32_inline_i32 0
+  %53 = concat(%37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52) : (reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>) -> reg<amdgpu.agpr x16>
+  %wide = v_mfma_f32_32x32x2f32 %left, %right, %53
+  %init = slice %wide[8] : reg<amdgpu.agpr x16> -> reg<amdgpu.agpr x4>
+  %tile = v_mfma_f32_16x16x4f32 %left, %right, %init
+  %57 = copy %tile : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %57
+}
+
+// ====
+// RUN: emit amdgpu-assembly @zero_accumulator
+
+amdgpu.target<gfx908> @target
+
+low.func.def target<amdgpu.cdna1.core>(@target) @zero_accumulator(%left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %base: reg<amdgpu.sgpr x2>) asm {
+  %37 = v_accvgpr_write_b32_inline_i32 0
+  %38 = v_accvgpr_write_b32_inline_i32 0
+  %39 = v_accvgpr_write_b32_inline_i32 0
+  %40 = v_accvgpr_write_b32_inline_i32 0
+  %41 = v_accvgpr_write_b32_inline_i32 0
+  %42 = v_accvgpr_write_b32_inline_i32 0
+  %43 = v_accvgpr_write_b32_inline_i32 0
+  %44 = v_accvgpr_write_b32_inline_i32 0
+  %45 = v_accvgpr_write_b32_inline_i32 0
+  %46 = v_accvgpr_write_b32_inline_i32 0
+  %47 = v_accvgpr_write_b32_inline_i32 0
+  %48 = v_accvgpr_write_b32_inline_i32 0
+  %49 = v_accvgpr_write_b32_inline_i32 0
+  %50 = v_accvgpr_write_b32_inline_i32 0
+  %51 = v_accvgpr_write_b32_inline_i32 0
+  %52 = v_accvgpr_write_b32_inline_i32 0
+  %53 = concat(%37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, %48, %49, %50, %51, %52) : (reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>) -> reg<amdgpu.agpr x16>
+  %wide = v_mfma_f32_32x32x2f32 %left, %right, %53
+  %init = slice %wide[8] : reg<amdgpu.agpr x16> -> reg<amdgpu.agpr x4>
+  %tile = v_mfma_f32_16x16x4f32 %left, %right, %init
+  %57 = copy %tile : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  global_store_dwordx4_saddr %address, %57, %base
+  return
+}
+
+// ----
+  v_accvgpr_write_b32 acc0, 0
+  v_accvgpr_write_b32 acc1, 0
+  v_accvgpr_write_b32 acc2, 0
+  v_accvgpr_write_b32 acc3, 0
+  v_accvgpr_write_b32 acc4, 0
+  v_accvgpr_write_b32 acc5, 0
+  v_accvgpr_write_b32 acc6, 0
+  v_accvgpr_write_b32 acc7, 0
+  v_accvgpr_write_b32 acc8, 0
+  v_accvgpr_write_b32 acc9, 0
+  v_accvgpr_write_b32 acc10, 0
+  v_accvgpr_write_b32 acc11, 0
+  v_accvgpr_write_b32 acc12, 0
+  v_accvgpr_write_b32 acc13, 0
+  v_accvgpr_write_b32 acc14, 0
+  v_accvgpr_write_b32 acc15, 0
+  s_nop 1
+  v_mfma_f32_32x32x2f32 acc[0:15], v0, v1, acc[0:15]
+  s_nop 15
+  v_mfma_f32_16x16x4f32 acc[8:11], v0, v1, acc[8:11]
+  s_nop 10
+  v_accvgpr_read_b32 v4, acc8
+  v_accvgpr_read_b32 v5, acc9
+  v_accvgpr_read_b32 v6, acc10
+  v_accvgpr_read_b32 v7, acc11
+  global_store_dwordx4 v2, v[4:7], s[0:1] offset:0
+  s_waitcnt vmcnt(0) lgkmcnt(15)
+  s_endpgm
+
+// ====
+// RUN: emit source-low @negative_zero_mfma target=amdgpu:gfx908 output=low
+
+amdgpu.target<gfx908> @target
+
+func.def target(@target) @negative_zero_mfma(%lhs_data: vector<1xf32>, %rhs_data: vector<1xf32>) -> (vector<4xf32>) {
+  %init_data = vector.splatf -0.0 : vector<4xf32>
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 4 : index
+  %lhs = vector.fragment<lhs> %lhs_data shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%k, %n] : vector<1xf32>
+  %init = vector.fragment<init> %init_data shape [%m, %n] : vector<4xf32>
+  %result = vector.mma %lhs, %rhs, %init : vector<1xf32>, vector<1xf32>, vector<4xf32>
+  func.return %result : vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core>(@target) abi(hal_kernel) @negative_zero_mfma(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x4>) asm {
+  %14 = v_mov_b32 2147483648
+  %init = concat(%14, %14, %14, %14) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  %19 = copy %init : reg<amdgpu.vgpr x4> -> reg<amdgpu.agpr x4>
+  %result = v_mfma_f32_16x16x4f32 %lhs, %rhs, %19
+  %21 = copy %result : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  return %21
+}
+
+// ====
+// RUN: emit source-low output=low
+
+amdgpu.target<gfx908> @execution
+
+kernel.def target(@execution) @matrix(%input: buffer, %output: buffer) {
+  %one = index.constant 1 : index
+  %wave = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%wave, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %m = index.constant 16 : index
+  %k = index.constant 4 : index
+  %i = index.mul %id, %k : index
+  %src = buffer.assume.memory_space<global> %input : buffer
+  %dst = buffer.assume.memory_space<global> %output : buffer
+  %in = buffer.view %src[%base] : buffer -> view<64xf32>
+  %out = buffer.view %dst[%base] : buffer -> view<256xf32>
+  %value = vector.load %in[%id] : view<64xf32> -> vector<1xf32>
+  %seed = vector.splatf 0.0 : vector<4xf32>
+  %lhs = vector.fragment<lhs> %value shape [%m, %k] : vector<1xf32>
+  %rhs = vector.fragment<rhs> %value shape [%k, %m] : vector<1xf32>
+  %init = vector.fragment<init> %seed shape [%m, %m] : vector<4xf32>
+  %result = vector.mma %lhs, %rhs, %init : vector<1xf32>, vector<1xf32>, vector<4xf32>
+  vector.store %result, %out[%i] : vector<4xf32>, view<256xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.cdna1.core>(@execution) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @matrix() asm {
+  %23 = live_in<amdgpu.workgroup_id.x> : reg<amdgpu.sgpr>
+  %24 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %in = resource<hal_binding> {extent = 256, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %out = resource<hal_binding> {extent = 1024, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %27 = v_mov_b32_copy %23
+  %28 = v_lshlrev_b32_src0_inline %27, 6
+  %id = v_add_u32 %28, %24
+  %30 = v_lshlrev_b32_src0_inline %id, 2
+  %rhs = global_load_dword_saddr %30, %in
+  %37 = v_accvgpr_write_b32_inline_i32 0
+  %38 = v_accvgpr_write_b32_inline_i32 0
+  %39 = v_accvgpr_write_b32_inline_i32 0
+  %40 = v_accvgpr_write_b32_inline_i32 0
+  %41 = concat(%37, %38, %39, %40) : (reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>, reg<amdgpu.agpr>) -> reg<amdgpu.agpr x4>
+  %result = v_mfma_f32_16x16x4f32 %rhs, %rhs, %41
+  %43 = copy %result : reg<amdgpu.agpr x4> -> reg<amdgpu.vgpr x4>
+  %44 = v_lshlrev_b32_src0_inline %id, 4
+  global_store_dwordx4_saddr %44, %43, %out
+  return
+}
