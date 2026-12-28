@@ -1712,6 +1712,9 @@ iree_status_t loom_target_compile_report_format_json(
           IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
               &row_object, IREE_SV("fused"), row->fused));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("expected_savings_ns"),
+              row->expected_savings_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("first_site"), row->first_site));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("second_site"), row->second_site));

@@ -84,8 +84,6 @@ typedef struct loom_cmd_fusion_site_t {
   loom_target_workgroup_size_t workgroup_size_static;
   // True when |workgroup_size_static| was resolved.
   bool has_static_workgroup_size;
-  // True when the site was consumed by a fused dispatch.
-  bool consumed;
 } loom_cmd_fusion_site_t;
 
 typedef struct loom_cmd_fusion_capture_t {
@@ -776,19 +774,15 @@ static loom_kernel_launch_site_t loom_cmd_fusion_endpoint(
       .workgroup_size = site->workgroup_size_static};
 }
 
-static iree_status_t loom_cmd_launch_fusion_realize_pair(
+static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
     loom_module_t* module, const loom_value_fact_table_t* facts,
     const loom_target_facts_t* target_facts, loom_cmd_fusion_site_t* first,
-    loom_cmd_fusion_site_t* second, loom_rewriter_t* rewriter,
-    loom_cmd_fusion_cache_t* cache,
+    loom_cmd_fusion_site_t* second, loom_cmd_fusion_cache_t* cache,
     loom_cmd_launch_fusion_source_t const* source,
     iree_diagnostic_emitter_t diagnostic_emitter,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
-    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
-    uint32_t* next_entry_name, uint32_t* next_rename_ordinal,
-    loom_cmd_launch_fusion_realization_t* out,
-    loom_cmd_launch_fusion_row_t* row, bool* out_fused) {
-  *out_fused = false;
+    iree_allocator_t host_allocator, loom_cmd_launch_fusion_realization_t* out,
+    loom_cmd_launch_fusion_row_t* row) {
   ++out->candidates_considered;
   *row = (loom_cmd_launch_fusion_row_t){
       .kind = LOOM_KERNEL_LAUNCH_FUSION_NONE,
@@ -865,10 +859,24 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
                       ? policy_decision.provider->name
                       : iree_string_view_empty();
 
-  if (source->fusion.analyze_only) {
-    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY;
-    return iree_ok_status();
-  }
+  row->expected_savings_ns = policy_decision.expected_savings_ns;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_launch_fusion_apply_pair(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
+    loom_rewriter_t* rewriter, loom_cmd_fusion_cache_t* cache,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
+    uint32_t* next_entry_name, uint32_t* next_rename_ordinal,
+    loom_cmd_launch_fusion_realization_t* out,
+    loom_cmd_launch_fusion_row_t* row) {
+  const loom_kernel_launch_fusion_kind_t kind = row->kind;
+  const uint32_t first_counts[] = {row->first_grid_x, row->first_grid_y,
+                                   row->first_grid_z};
+  const uint32_t second_counts[] = {row->second_grid_x, row->second_grid_y,
+                                    row->second_grid_z};
   loom_cmd_fusion_pair_slot_t* slot = loom_cmd_fusion_cache_slot(
       cache, first, second, kind, first_counts, second_counts);
   loom_cmd_launch_fusion_kernel_t* reuse =
@@ -901,8 +909,6 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
   if (!reuse) {
     slot->kernel_plus_one = out->kernel_count;
   }
-  first->consumed = true;
-  second->consumed = true;
   if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     ++out->vertical_fused;
   } else {
@@ -913,7 +919,6 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
   row->fused = true;
   row->launches_saved = 1;
   out->changed = true;
-  *out_fused = true;
   return iree_ok_status();
 }
 
@@ -1060,6 +1065,13 @@ iree_status_t loom_cmd_launch_fusion_realize(
   if (!pair_count) {
     return iree_ok_status();
   }
+  loom_kernel_fusion_edge_t* edges = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, pair_count, sizeof(*edges), (void**)&edges));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, pair_count, sizeof(*out_realization->rows),
+      (void**)&out_realization->rows));
+  out_realization->row_capacity = pair_count;
   loom_cmd_fusion_cache_t cache = {0};
   IREE_RETURN_IF_ERROR(
       loom_cmd_fusion_cache_initialize(module, facts, sites, site_count,
@@ -1076,10 +1088,6 @@ iree_status_t loom_cmd_launch_fusion_realize(
        ++i) {
     loom_cmd_fusion_site_t* first = &sites[pair_first[i]];
     loom_cmd_fusion_site_t* second = &sites[pair_second[i]];
-    if (first->consumed || second->consumed) {
-      continue;
-    }
-    bool fused = false;
     loom_cmd_launch_fusion_row_t row = {0};
     const loom_target_facts_t* target_facts = NULL;
     if (first->has_source && second->has_source) {
@@ -1109,37 +1117,40 @@ iree_status_t loom_cmd_launch_fusion_realize(
       }
     }
     if (row.reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE) {
-      status = loom_cmd_launch_fusion_realize_pair(
-          module, facts, target_facts, first, second, &rewriter, &cache, source,
+      status = loom_cmd_launch_fusion_evaluate_pair(
+          module, facts, target_facts, first, second, &cache, source,
           diagnostic_emitter, block_pool, scratch_arena, host_allocator,
-          &next_fusion_name, &next_entry_name, &next_rename_ordinal,
-          out_realization, &row, &fused);
+          out_realization, &row);
     }
-    if (iree_status_is_ok(status)) {
-      row.first_site = pair_first[i];
-      row.second_site = pair_second[i];
-      row.first_entry = first->entry_ref.symbol_id;
-      row.second_entry = second->entry_ref.symbol_id;
-      if (out_realization->row_count >= out_realization->row_capacity) {
-        const iree_host_size_t new_capacity =
-            out_realization->row_capacity == 0
-                ? 64
-                : out_realization->row_capacity * 2;
-        loom_cmd_launch_fusion_row_t* grown = NULL;
-        status = iree_arena_allocate_array(scratch_arena, new_capacity,
-                                           sizeof(*grown), (void**)&grown);
-        if (iree_status_is_ok(status)) {
-          if (out_realization->row_count != 0) {
-            memcpy(grown, out_realization->rows,
-                   out_realization->row_count * sizeof(*grown));
-          }
-          out_realization->rows = grown;
-          out_realization->row_capacity = new_capacity;
-        }
-      }
-      if (iree_status_is_ok(status)) {
-        out_realization->rows[out_realization->row_count++] = row;
-      }
+    row.first_site = pair_first[i];
+    row.second_site = pair_second[i];
+    row.first_entry = first->entry_ref.symbol_id;
+    row.second_entry = second->entry_ref.symbol_id;
+    edges[i] = (loom_kernel_fusion_edge_t){
+        .first_site = row.first_site,
+        .expected_savings_ns = row.expected_savings_ns};
+    out_realization->rows[out_realization->row_count++] = row;
+  }
+  if (iree_status_is_ok(status)) {
+    loom_kernel_fusion_plan_pairs(edges, pair_count);
+  }
+  for (iree_host_size_t i = 0; i < pair_count && iree_status_is_ok(status);
+       ++i) {
+    loom_cmd_launch_fusion_row_t* row = &out_realization->rows[i];
+    if (row->reason != LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE) {
+      continue;
+    }
+    if (!edges[i].selected) {
+      row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OVERLAP;
+      ++out_realization->rejected;
+    } else if (source->fusion.analyze_only) {
+      row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY;
+    } else {
+      status = loom_cmd_launch_fusion_apply_pair(
+          module, facts, &sites[row->first_site], &sites[row->second_site],
+          &rewriter, &cache, block_pool, scratch_arena, host_allocator,
+          &next_fusion_name, &next_entry_name, &next_rename_ordinal,
+          out_realization, row);
     }
   }
   loom_rewriter_deinitialize(&rewriter);

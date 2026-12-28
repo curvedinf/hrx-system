@@ -450,6 +450,30 @@ bool loom_kernel_fusion_select_host_size(const uint32_t first[3],
   return false;
 }
 
+uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
+                                       iree_host_size_t count) {
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    loom_kernel_fusion_edge_t* edge = &edges[i];
+    const bool overlap =
+        i > 0 && edges[i - 1].first_site + 1 == edge->first_site;
+    const uint64_t skip = i ? edges[i - 1].best_prefix_ns : 0;
+    const uint64_t take =
+        (overlap ? (i > 1 ? edges[i - 2].best_prefix_ns : 0) : skip) +
+        edge->expected_savings_ns;
+    edge->selected = take > skip;
+    edge->best_prefix_ns = edge->selected ? take : skip;
+  }
+  // On equal totals keep the earliest solution. Clear any tentative choice
+  // displaced by a more profitable neighbor during forward evaluation.
+  for (iree_host_size_t i = count; i > 1; --i) {
+    if (edges[i - 1].selected &&
+        edges[i - 2].first_site + 1 == edges[i - 1].first_site) {
+      edges[i - 2].selected = false;
+    }
+  }
+  return count ? edges[count - 1].best_prefix_ns : 0;
+}
+
 iree_status_t loom_kernel_fusion_policy_decide(
     const loom_target_facts_t* target_facts,
     const loom_kernel_body_summary_t* first,
@@ -474,7 +498,6 @@ iree_status_t loom_kernel_fusion_policy_decide(
           loom_kernel_fusion_pair_structural_hash(first, second, kind),
       .shape_class = shape_class,
       .launches_saved = 0,
-      .score = -1.0,
   };
 
   const loom_kernel_fusion_provider_t* provider =
@@ -633,25 +656,45 @@ iree_status_t loom_kernel_fusion_policy_decide(
     }
   }
 
-  // Cost estimate: launch savings vs structural remap/guard overhead.
-  double cost = 1.0;
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL) {
-    if (size_remap) {
-      cost += 0.15;
+  // The unfused schedule has zero incremental cost. These are estimates,
+  // never legality proofs. The gfx908 bands use per-occurrence deltas from
+  // 132 matched decode rank-steps (tools/mi100/dispatch_delta.py). Round
+  // down toward zero and retain the baseline for multi-wave barrier losses.
+  int64_t gain = 1000;
+  if (provider->subgroup_size == 64) {
+    if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+      gain = host_threads <= 64 ? 900 : -1100;
+    } else if (host_threads == 256 &&
+               (out_decision->match ==
+                    LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE ||
+                out_decision->match ==
+                    LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN ||
+                out_decision->match == LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN)) {
+      const uint64_t groups = first_workgroups + second_workgroups;
+      gain = groups <= 32     ? 7400
+             : groups <= 160  ? 5600
+             : groups >= 1024 ? 100
+                              : 1000;
     }
-    if (has_guard) {
-      cost += 0.10;
-    }
-    if (out_decision->match == LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN) {
-      cost += 0.05;
-    }
-  } else {
-    cost += 0.10;
+  }
+  // Portable priors for coordinate remapping and inactive work-items.
+  if (size_remap) {
+    gain -= 150;
+  }
+  if (has_guard) {
+    gain -= 100;
+  }
+  if (out_decision->match == LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN) {
+    gain -= 50;
+  }
+  if (gain <= 0) {
+    out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE;
+    return iree_ok_status();
   }
   out_decision->allowed = true;
   out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
   out_decision->launches_saved = 1;
-  out_decision->score = 1.0 - cost;
+  out_decision->expected_savings_ns = (uint32_t)gain;
   return iree_ok_status();
 }
 
@@ -698,6 +741,10 @@ iree_string_view_t loom_kernel_fusion_reason_name(
       return IREE_SV("occupancy-cliff");
     case LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED:
       return IREE_SV("verification-failed");
+    case LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE:
+      return IREE_SV("unprofitable");
+    case LOOM_KERNEL_LAUNCH_FUSION_REASON_OVERLAP:
+      return IREE_SV("overlap");
     case LOOM_KERNEL_LAUNCH_FUSION_REASON_DISABLED:
       return IREE_SV("disabled");
     case LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY:

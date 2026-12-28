@@ -124,9 +124,24 @@ typedef struct loom_kernel_fusion_decision_t {
   loom_kernel_fusion_shape_class_t shape_class;
   // Estimated launch savings when allowed (1 replaced launch).
   uint32_t launches_saved;
-  // Deterministic cost score (lower is better), non-positive on rejection.
-  double score;
+  // Estimated device time saved relative to the original two dispatches.
+  uint32_t expected_savings_ns;
 } loom_kernel_fusion_decision_t;
+
+// One alternative for adjacent launches [first_site, first_site + 1].
+// The zero-cost baseline leaves both dispatches intact.
+typedef struct loom_kernel_fusion_edge_t {
+  uint32_t first_site;
+  uint32_t expected_savings_ns;
+  // Solver scratch and result. Neither is retained in the IR.
+  uint64_t best_prefix_ns;
+  bool selected;
+} loom_kernel_fusion_edge_t;
+
+// Maximizes estimated total savings in linear time. Inputs are in strictly
+// increasing launch order. Gaps separate independent chains.
+uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
+                                       iree_host_size_t count);
 
 // Derives geometry, guard and shape facts from both validated endpoints.
 iree_status_t loom_kernel_fusion_evaluate(

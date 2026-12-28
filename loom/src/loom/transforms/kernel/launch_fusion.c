@@ -162,11 +162,10 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
       loom_launch_fusion_statistics(pass);
   statistics->sites_visited += (int64_t)graph.site_count;
 
-  uint8_t* consumed = NULL;
-  if (graph.site_count != 0) {
+  loom_kernel_fusion_edge_t* edges = NULL;
+  if (graph.candidate_count) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        pass->arena, graph.site_count, sizeof(*consumed), (void**)&consumed));
-    memset(consumed, 0, graph.site_count);
+        pass->arena, graph.candidate_count, sizeof(*edges), (void**)&edges));
   }
   loom_symbol_fact_table_t symbols;
   loom_symbol_fact_table_initialize(&symbols, pass->arena);
@@ -178,6 +177,8 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
   for (iree_host_size_t i = 0;
        i < graph.candidate_count && iree_status_is_ok(status); ++i) {
     loom_kernel_launch_fusion_candidate_t* candidate = &graph.candidates[i];
+    edges[i] = (loom_kernel_fusion_edge_t){.first_site =
+                                               candidate->first_site_ordinal};
     if (candidate->legal) {
       loom_kernel_fusion_decision_t decision;
       const loom_target_facts_t* target_facts = NULL;
@@ -202,7 +203,15 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
       if (!iree_status_is_ok(status)) {
         break;
       }
+      edges[i].expected_savings_ns = decision.expected_savings_ns;
     }
+  }
+  if (iree_status_is_ok(status)) {
+    loom_kernel_fusion_plan_pairs(edges, graph.candidate_count);
+  }
+  for (iree_host_size_t i = 0;
+       i < graph.candidate_count && iree_status_is_ok(status); ++i) {
+    loom_kernel_launch_fusion_candidate_t* candidate = &graph.candidates[i];
     ++statistics->candidates_considered;
     if (!candidate->legal) {
       ++statistics->rejected;
@@ -214,9 +223,8 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
     }
     const uint32_t first_ordinal = candidate->first_site_ordinal;
     const uint32_t second_ordinal = candidate->second_site_ordinal;
-    if (first_ordinal >= graph.site_count ||
-        second_ordinal >= graph.site_count || consumed[first_ordinal] ||
-        consumed[second_ordinal]) {
+    if (!edges[i].selected) {
+      candidate->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OVERLAP;
       ++statistics->rejected;
       status = loom_launch_fusion_report_candidate(
           pass, &graph.sites[candidate->first_site_ordinal],
@@ -249,8 +257,6 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
     if (!iree_status_is_ok(status)) {
       break;
     }
-    consumed[first_ordinal] = 1;
-    consumed[second_ordinal] = 1;
     changed = true;
     if (candidate->kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
       ++statistics->vertical_fused;

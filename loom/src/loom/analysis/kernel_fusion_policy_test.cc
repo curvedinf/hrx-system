@@ -150,6 +150,61 @@ TEST(KernelFusionPolicyTest, MatchesCanonicalIdiomsAndStructuralHash) {
                 &row, &row, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL));
 }
 
+TEST(KernelFusionPolicyTest, PairPlanMatchesExhaustiveSearch) {
+  // Include gaps, zero-gain edges, ties and locally tempting middle pairs.
+  for (unsigned pattern = 0; pattern < 1024; ++pattern) {
+    loom_kernel_fusion_edge_t edges[5] = {};
+    for (unsigned i = 0; i < 5; ++i) {
+      edges[i].first_site = i + (i == 4);
+      edges[i].expected_savings_ns = (pattern >> (2 * i)) & 3;
+    }
+    uint64_t expected = 0;
+    for (unsigned mask = 0; mask < 32; ++mask) {
+      if ((mask & (mask << 1) & 15) != 0) {
+        continue;
+      }
+      uint64_t cost = 0;
+      for (unsigned i = 0; i < 5; ++i) {
+        if ((mask >> i) & 1) {
+          cost += edges[i].expected_savings_ns;
+        }
+      }
+      if (cost > expected) {
+        expected = cost;
+      }
+    }
+    EXPECT_EQ(loom_kernel_fusion_plan_pairs(edges, 5), expected);
+    uint64_t realized = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+      if (!edges[i].selected) {
+        continue;
+      }
+      ASSERT_GT(edges[i].expected_savings_ns, 0u);
+      if (i && i != 4) {
+        ASSERT_FALSE(edges[i - 1].selected);
+      }
+      realized += edges[i].expected_savings_ns;
+    }
+    EXPECT_EQ(realized, expected);
+  }
+  EXPECT_EQ(loom_kernel_fusion_plan_pairs(nullptr, 0), 0u);
+}
+
+TEST(KernelFusionPolicyTest, PreservesBaselineAcrossExpensiveBarrier) {
+  FakeTarget target;
+  auto body = RowSummary(false);
+  const uint32_t grid[] = {1, 1, 1};
+  const uint32_t size[] = {128, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &body, &body, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, size, size, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false, false,
+      &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE);
+  EXPECT_EQ(decision.expected_savings_ns, 0u);
+}
+
 TEST(KernelFusionPolicyTest, AcceptsRowHorizontalWithTargetProvider) {
   FakeTarget target;
   loom_kernel_body_summary_t first = RowSummary(false);
@@ -170,7 +225,7 @@ TEST(KernelFusionPolicyTest, AcceptsRowHorizontalWithTargetProvider) {
                                      IREE_SV("gfx908-wave64-row-horizontal")));
   EXPECT_GT(decision.launches_saved, 0u);
   EXPECT_NE(decision.structural_hash, 0u);
-  EXPECT_GT(decision.score, -1.0);
+  EXPECT_GT(decision.expected_savings_ns, 0u);
 }
 
 TEST(KernelFusionPolicyTest, RejectsOccupancyAndResourceRegressions) {

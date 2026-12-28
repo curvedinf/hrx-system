@@ -71,6 +71,7 @@ typedef struct loom_cmd_launch_fusion_row_t {
   // Number of dispatches eliminated by the decision.
   uint32_t launches_saved;
   // Stable ordinals within the normalized plan and static dispatch grids.
+  uint32_t expected_savings_ns;
   uint32_t first_site;
   uint32_t second_site;
   uint32_t first_entry;
