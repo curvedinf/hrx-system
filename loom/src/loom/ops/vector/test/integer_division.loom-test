@@ -1,0 +1,150 @@
+// RUN: pass canonicalize
+
+// An unsigned power-of-two divisor is a shift and its remainder a mask.
+func.def @power_of_two_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %divisors = vector.splati 16 : vector<4xi32>
+  %quotients = vector.divui %values, %divisors : vector<4xi32>
+  %remainders = vector.remui %values, %divisors : vector<4xi32>
+  func.return %quotients, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @power_of_two_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %8 = vector.splati 4 : vector<4xi32>
+  %quotients = vector.shrui %values, %8 : vector<4xi32>
+  %6 = vector.splati 15 : vector<4xi32>
+  %remainders = vector.andi %values, %6 : vector<4xi32>
+  func.return %quotients, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// A divisor of one leaves the quotient and zeroes the remainder.
+func.def @unity_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %divisors = vector.splati 1 : vector<4xi32>
+  %quotients = vector.divsi %values, %divisors : vector<4xi32>
+  %remainders = vector.remui %values, %divisors : vector<4xi32>
+  func.return %quotients, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @unity_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %remainders = vector.splati 0 : vector<4xi32>
+  func.return %values, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// A signed divisor of minus one negates the quotient and zeroes the remainder.
+func.def @negative_unity_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %divisors = vector.splati -1 : vector<4xi32>
+  %quotients = vector.divsi %values, %divisors : vector<4xi32>
+  %remainders = vector.remsi %values, %divisors : vector<4xi32>
+  func.return %quotients, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @negative_unity_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %quotients = vector.negi %values : vector<4xi32>
+  %remainders = vector.splati 0 : vector<4xi32>
+  func.return %quotients, %remainders : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// A masking bound keeps every lane non-negative, so a signed power-of-two
+// divisor reduces through its unsigned form.
+func.def @non_negative_signed_dividend(%bytes: vector<4xi32>) -> (vector<4xi32>) {
+  %mask = vector.splati 255 : vector<4xi32>
+  %values = vector.andi %bytes, %mask : vector<4xi32>
+  %divisors = vector.splati 4 : vector<4xi32>
+  %quotients = vector.divsi %values, %divisors : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ----
+func.def @non_negative_signed_dividend(%bytes: vector<4xi32>) -> (vector<4xi32>) {
+  %mask = vector.splati 255 : vector<4xi32>
+  %values = vector.andi %bytes, %mask : vector<4xi32>
+  %7 = vector.splati 2 : vector<4xi32>
+  %quotients = vector.shrui %values, %7 : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ====
+
+// Setting the low bit proves every lane nonzero, so a value divides itself.
+func.def @self_quotient_of_nonzero(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %one = vector.splati 1 : vector<4xi32>
+  %odd = vector.ori %values, %one : vector<4xi32>
+  %quotients = vector.divui %odd, %odd : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ----
+func.def @self_quotient_of_nonzero(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %quotients = vector.splati 1 : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ====
+
+// A zero dividend over a proven nonzero divisor is zero.
+func.def @zero_dividend(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %zero = vector.splati 0 : vector<4xi32>
+  %one = vector.splati 1 : vector<4xi32>
+  %divisors = vector.ori %values, %one : vector<4xi32>
+  %remainders = vector.remui %zero, %divisors : vector<4xi32>
+  func.return %remainders : vector<4xi32>
+}
+
+// ----
+func.def @zero_dividend(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %remainders = vector.splati 0 : vector<4xi32>
+  func.return %remainders : vector<4xi32>
+}
+
+// ====
+
+// A dividend below its unsigned divisor is unchanged by the remainder.
+func.def @remainder_below_divisor(%bytes: vector<4xi32>) -> (vector<4xi32>) {
+  %mask = vector.splati 7 : vector<4xi32>
+  %values = vector.andi %bytes, %mask : vector<4xi32>
+  %divisors = vector.splati 8 : vector<4xi32>
+  %remainders = vector.remui %values, %divisors : vector<4xi32>
+  func.return %remainders : vector<4xi32>
+}
+
+// ----
+func.def @remainder_below_divisor(%bytes: vector<4xi32>) -> (vector<4xi32>) {
+  %mask = vector.splati 7 : vector<4xi32>
+  %values = vector.andi %bytes, %mask : vector<4xi32>
+  func.return %values : vector<4xi32>
+}
+
+// ====
+
+// The sign of the dividend is unknown, so a signed power-of-two divisor
+// cannot become a shift.
+func.def @signed_divisor_of_unknown_sign(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %divisors = vector.splati 8 : vector<4xi32>
+  %quotients = vector.divsi %values, %divisors : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ====
+
+// A divisor that is not a power of two keeps the division.
+func.def @odd_divisor(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %divisors = vector.splati 10 : vector<4xi32>
+  %quotients = vector.divui %values, %divisors : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
+// ====
+
+// A lane may be zero, so a value cannot be proven to divide itself.
+func.def @self_quotient_of_unknown(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %quotients = vector.divui %values, %values : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}

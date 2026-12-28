@@ -19,8 +19,8 @@ func.def @facts() -> (i32, i32) {
 
 // ====
 
-// Uniform exact divisors expose the ordinary vector operations so target
-// vector recipes and strength reductions remain available independently.
+// A uniform power-of-two divisor splits into the ordinary quotient and
+// remainder, which then reduce to a shift and a mask.
 func.def @exact_divisor(%values: vector<2xi32>) -> (vector<2xi32>, vector<2xi32>) {
   %divisors = vector.splati 8 : vector<2xi32>
   %quotients, %remainders = vector.divremui %values, %divisors : vector<2xi32>
@@ -29,9 +29,10 @@ func.def @exact_divisor(%values: vector<2xi32>) -> (vector<2xi32>, vector<2xi32>
 
 // ----
 func.def @exact_divisor(%values: vector<2xi32>) -> (vector<2xi32>, vector<2xi32>) {
-  %divisors = vector.splati 8 : vector<2xi32>
-  %quotients = vector.divui %values, %divisors : vector<2xi32>
-  %remainders = vector.remui %values, %divisors : vector<2xi32>
+  %10 = vector.splati 3 : vector<2xi32>
+  %quotients = vector.shrui %values, %10 : vector<2xi32>
+  %8 = vector.splati 7 : vector<2xi32>
+  %remainders = vector.andi %values, %8 : vector<2xi32>
   func.return %quotients, %remainders : vector<2xi32>, vector<2xi32>
 }
 

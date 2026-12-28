@@ -3107,7 +3107,7 @@ vector_divsi = _lanewise_binary(
     eager_execution_cost=0,
     facts="loom_vector_divsi_facts",
     facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
+    canonicalize="loom_vector_integer_division_canonicalize",
 )
 
 vector_divui = _lanewise_binary(
@@ -3119,7 +3119,7 @@ vector_divui = _lanewise_binary(
     eager_execution_cost=0,
     facts="loom_vector_divui_facts",
     facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
+    canonicalize="loom_vector_integer_division_canonicalize",
 )
 
 vector_divremsi = Op(
@@ -3180,7 +3180,7 @@ vector_remsi = _lanewise_binary(
     eager_execution_cost=0,
     facts="loom_vector_remsi_facts",
     facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
+    canonicalize="loom_vector_integer_division_canonicalize",
 )
 
 vector_remui = _lanewise_binary(
@@ -3192,7 +3192,7 @@ vector_remui = _lanewise_binary(
     eager_execution_cost=0,
     facts="loom_vector_remui_facts",
     facts_from_operands=True,
-    canonicalize="loom_vector_binary_identity_canonicalize",
+    canonicalize="loom_vector_integer_division_canonicalize",
 )
 
 vector_ceildivsi = _lanewise_binary(

@@ -1576,6 +1576,199 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
   return iree_ok_status();
 }
 
+//===----------------------------------------------------------------------===//
+// Integer division and remainder
+//===----------------------------------------------------------------------===//
+
+// True when every lane of |value_id| carries |predicate|. A uniform element
+// covers symbolic splats; otherwise each small static lane must carry it.
+static bool loom_vector_uniform_lanes_satisfy(
+    const loom_rewriter_t* rewriter, loom_value_id_t value_id,
+    bool (*predicate)(loom_value_facts_t)) {
+  if (!rewriter->fact_table) {
+    return false;
+  }
+  const loom_fact_context_t* context = &rewriter->fact_table->context;
+  const loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value_id);
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return predicate(uniform.element);
+  }
+  loom_value_fact_small_static_lanes_t lanes = {0};
+  if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+      lanes.count == 0) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < lanes.count; ++i) {
+    if (!predicate(lanes.lanes[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool loom_vector_lanes_are_non_zero(const loom_rewriter_t* rewriter,
+                                           loom_value_id_t value_id) {
+  return loom_vector_uniform_lanes_satisfy(rewriter, value_id,
+                                           loom_value_facts_is_non_zero);
+}
+
+static bool loom_vector_lanes_are_non_negative(const loom_rewriter_t* rewriter,
+                                               loom_value_id_t value_id) {
+  return loom_vector_uniform_lanes_satisfy(
+      rewriter, value_id, loom_value_facts_is_non_negative);
+}
+
+// Replaces the result of |op| with a splat of |value|.
+static iree_status_t loom_vector_replace_single_result_with_i64_splat(
+    loom_op_t* op, loom_rewriter_t* rewriter, int64_t value,
+    loom_type_t result_type) {
+  const loom_attribute_t attr =
+      loom_type_element_type(result_type) == LOOM_SCALAR_TYPE_I1
+          ? loom_attr_bool(value != 0)
+          : loom_attr_i64(value);
+  return loom_vector_replace_single_result_with_constant_attr(
+      op, rewriter, result_type, attr);
+}
+
+// Forwards the result of |op| to |replacement|, which was built after
+// |checkpoint|, and moves the result names with it.
+static iree_status_t loom_vector_forward_division_result(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_value_id_t replacement,
+    loom_value_id_t checkpoint) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  return loom_vector_replace_single_result_with_value(op, rewriter,
+                                                      replacement);
+}
+
+// Reduces a lanewise integer division or remainder with a uniform divisor to
+// an identity, a cheaper operation or its unsigned form. The guards match the
+// scalar rules: a quotient by itself needs a nonzero lane and a zero dividend
+// needs a nonzero divisor.
+static iree_status_t loom_vector_canonicalize_integer_division(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  loom_type_t result_type = {0};
+  if (!loom_vector_get_single_result_type(rewriter, op, &result_type)) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_value_id_t lhs = operands[0];
+  const loom_value_id_t rhs = operands[1];
+  const bool is_remainder =
+      op->kind == LOOM_OP_VECTOR_REMUI || op->kind == LOOM_OP_VECTOR_REMSI;
+  const bool is_signed =
+      op->kind == LOOM_OP_VECTOR_DIVSI || op->kind == LOOM_OP_VECTOR_REMSI;
+  const bool divisor_is_non_zero =
+      loom_vector_lanes_are_non_zero(rewriter, rhs);
+  const int64_t identity = is_remainder ? 0 : 1;
+  loom_value_id_t checkpoint = LOOM_VALUE_ID_INVALID;
+  loom_op_t* replacement_op = NULL;
+  loom_op_t* constant_op = NULL;
+
+  // x / x -> 1 and x % x -> 0 once a zero divisor lane is excluded.
+  if (loom_rewriter_values_equal(rewriter, lhs, rhs) &&
+      (divisor_is_non_zero ||
+       loom_vector_lanes_are_non_zero(rewriter, lhs))) {
+    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_i64_splat(
+        op, rewriter, identity, result_type));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // 0 / x -> 0 and 0 % x -> 0.
+  if (divisor_is_non_zero &&
+      loom_vector_value_is_all_exact_i64(rewriter, lhs, 0)) {
+    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_i64_splat(
+        op, rewriter, 0, result_type));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // x / 1 -> x and x % 1 -> 0.
+  if (loom_vector_value_is_all_exact_i64(rewriter, rhs, 1)) {
+    if (is_remainder) {
+      IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_i64_splat(
+          op, rewriter, 0, result_type));
+    } else {
+      IREE_RETURN_IF_ERROR(
+          loom_vector_replace_single_result_with_value(op, rewriter, lhs));
+    }
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // x / -1 -> -x and x % -1 -> 0.
+  if (is_signed && loom_vector_value_is_all_exact_i64(rewriter, rhs, -1)) {
+    if (is_remainder) {
+      IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_i64_splat(
+          op, rewriter, 0, result_type));
+      *out_changed = true;
+      return iree_ok_status();
+    }
+    loom_builder_set_before(&rewriter->builder, op);
+    checkpoint = loom_rewriter_value_checkpoint(rewriter);
+    IREE_RETURN_IF_ERROR(loom_vector_negi_build(
+        &rewriter->builder, lhs, result_type, op->location, &replacement_op));
+    IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+        op, rewriter, loom_vector_negi_result(replacement_op), checkpoint));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // A dividend below its unsigned divisor is unchanged by the remainder.
+  if (op->kind == LOOM_OP_VECTOR_REMUI &&
+      loom_vector_unsigned_remainder_is_identity(
+          rewriter, operands, loom_type_element_type(result_type))) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_replace_single_result_with_value(op, rewriter, lhs));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // Non-negative operands divide the same way in both signednesses.
+  if (is_signed && loom_vector_lanes_are_non_negative(rewriter, lhs) &&
+      loom_vector_lanes_are_non_negative(rewriter, rhs)) {
+    loom_builder_set_before(&rewriter->builder, op);
+    checkpoint = loom_rewriter_value_checkpoint(rewriter);
+    if (is_remainder) {
+      IREE_RETURN_IF_ERROR(loom_vector_remui_build(
+          &rewriter->builder, lhs, rhs, result_type, op->location,
+          &replacement_op));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_vector_divui_build(
+          &rewriter->builder, lhs, rhs, result_type, op->location,
+          &replacement_op));
+    }
+    IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+        op, rewriter, loom_op_const_results(replacement_op)[0], checkpoint));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  // An unsigned power-of-two divisor is a shift, and its remainder a mask.
+  int64_t divisor = 0;
+  if (is_signed ||
+      !loom_vector_query_all_exact_i64(rewriter, rhs, &divisor) ||
+      divisor <= 1 || (divisor & (divisor - 1)) != 0) {
+    return iree_ok_status();
+  }
+  const int64_t shift = (int64_t)iree_math_floor_log2_u64((uint64_t)divisor);
+  loom_builder_set_before(&rewriter->builder, op);
+  checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, is_remainder ? divisor - 1 : shift, result_type,
+      op->location, &constant_op));
+  if (is_remainder) {
+    IREE_RETURN_IF_ERROR(loom_vector_andi_build(
+        &rewriter->builder, lhs, loom_vector_splati_result(constant_op),
+        result_type, op->location, &replacement_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_shrui_build(
+        &rewriter->builder, lhs, loom_vector_splati_result(constant_op),
+        result_type, op->location, &replacement_op));
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+      op, rewriter, loom_op_const_results(replacement_op)[0], checkpoint));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_canonicalize_rotation(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
   *out_changed = false;
@@ -2527,6 +2720,12 @@ iree_status_t loom_vector_rotation_canonicalize(loom_op_t* op,
                                                 loom_rewriter_t* rewriter) {
   return loom_vector_canonicalize_uniform_then(
       op, rewriter, loom_vector_canonicalize_rotation);
+}
+
+iree_status_t loom_vector_integer_division_canonicalize(
+    loom_op_t* op, loom_rewriter_t* rewriter) {
+  return loom_vector_canonicalize_uniform_then(
+      op, rewriter, loom_vector_canonicalize_integer_division);
 }
 
 iree_status_t loom_vector_addf_canonicalize(loom_op_t* op,

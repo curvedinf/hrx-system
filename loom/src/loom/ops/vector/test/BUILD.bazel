@@ -32,6 +32,7 @@ loom_check_test_suite(
         "facts.loom-test",
         "fast_math_facts.loom-test",
         "float_conversion_facts.loom-test",
+        "integer_division.loom-test",
         "integer_extrema_facts.loom-test",
         "integer_modular_facts.loom-test",
         "integer_partial_facts.loom-test",
