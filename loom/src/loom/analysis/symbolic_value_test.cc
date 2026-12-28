@@ -105,43 +105,6 @@ TEST_F(SymbolicValueTest, ProvenScalarSelectInfersOnlyTheChosenArm) {
   }
 }
 
-TEST_F(SymbolicValueTest, MultidimensionalIndexVectorsMatchComponentwise) {
-  const loom_value_id_t base = DefineIndexValue();
-  const loom_value_id_t one = loom_index_constant_result(BuildIndexConstant(1));
-  const loom_value_id_t two = loom_index_constant_result(BuildIndexConstant(2));
-  const loom_value_id_t three =
-      loom_index_constant_result(BuildIndexConstant(3));
-  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
-  loom_op_t* left_op = nullptr;
-  IREE_ASSERT_OK(loom_index_add_build(&builder_, base, one, index_type,
-                                      LOOM_LOCATION_UNKNOWN, &left_op));
-  ComputeFacts(left_op);
-  const loom_value_id_t left = loom_index_add_result(left_op);
-  loom_op_t* right_op = nullptr;
-  IREE_ASSERT_OK(loom_index_add_build(&builder_, one, base, index_type,
-                                      LOOM_LOCATION_UNKNOWN, &right_op));
-  ComputeFacts(right_op);
-  const loom_value_id_t right = loom_index_add_result(right_op);
-
-  const loom_value_id_t left_vector[] = {left, two, three};
-  const loom_value_id_t same_vector[] = {right, two, three};
-  bool equal = false;
-  IREE_ASSERT_OK(loom_symbolic_index_vectors_equal(
-      &expression_context_, left_vector, same_vector, 3, &equal));
-  EXPECT_TRUE(equal);
-  const loom_value_id_t different_vector[] = {right, two, one};
-  IREE_ASSERT_OK(loom_symbolic_index_vectors_equal(
-      &expression_context_, left_vector, different_vector, 3, &equal));
-  EXPECT_FALSE(equal);
-  IREE_ASSERT_OK(loom_symbolic_index_vectors_equal(
-      &expression_context_, nullptr, nullptr, 0, &equal));
-  EXPECT_TRUE(equal);
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_symbolic_index_vectors_equal(&expression_context_, left_vector,
-                                        nullptr, 3, &equal));
-}
-
 TEST_F(SymbolicValueTest, UnprovenSelectInfersBothArms) {
   const loom_value_id_t condition = DefineI1Value();
   DefineFacts(condition, loom_value_facts_make(0, 1, 1));

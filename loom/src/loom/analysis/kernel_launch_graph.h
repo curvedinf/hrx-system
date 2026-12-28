@@ -157,10 +157,6 @@ typedef struct loom_kernel_body_summary_t {
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;
-  // Canonical hash over the body's pure expression graph. Commutative operands
-  // are ordered by their canonical subexpression hashes and constant payloads
-  // are included, so independently authored equivalent expressions agree.
-  uint64_t canonical_expression_hash;
   // Memory endpoints recorded in body traversal order.
   const loom_kernel_memory_endpoint_t* memory_endpoints;
   uint16_t memory_endpoint_count;

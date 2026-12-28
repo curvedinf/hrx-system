@@ -646,28 +646,6 @@ iree_status_t loom_symbolic_values_match(loom_symbolic_expr_context_t* context,
                                                  right_value, out_match);
 }
 
-iree_status_t loom_symbolic_index_vectors_equal(
-    loom_symbolic_expr_context_t* context, const loom_value_id_t* left,
-    const loom_value_id_t* right, iree_host_size_t count, bool* out_equal) {
-  IREE_ASSERT_ARGUMENT(context);
-  IREE_ASSERT_ARGUMENT(out_equal);
-  *out_equal = false;
-  if ((left == NULL) != (right == NULL) || (count != 0 && left == NULL)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "index vectors must have the same shape");
-  }
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    bool matches = false;
-    IREE_RETURN_IF_ERROR(
-        loom_symbolic_values_match(context, left[i], right[i], &matches));
-    if (!matches) {
-      return iree_ok_status();
-    }
-  }
-  *out_equal = true;
-  return iree_ok_status();
-}
-
 typedef struct loom_symbolic_semantic_match_frame_t {
   // Left SSA value compared by this frame.
   loom_value_id_t left_value;

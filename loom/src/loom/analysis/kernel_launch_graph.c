@@ -1067,10 +1067,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
   loom_region_for_each_block(region, block) {
     loom_op_t* op = NULL;
     loom_block_for_each_op(block, op) {
-      const uint64_t canonical_op_hash = loom_launch_canonical_op_hash(
-          &context->canonical, op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
-      summary->canonical_expression_hash +=
-          loom_launch_hash_split(canonical_op_hash);
       if (block == body_block) {
         loom_launch_record_endpoint(context, block, op);
       }
@@ -1261,7 +1257,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary) {
   *out_summary = (loom_kernel_body_summary_t){
       .structural_hash = UINT64_C(1469598103934665603),
-      .canonical_expression_hash = UINT64_C(0x243f6a8885a308d3),
   };
   if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
     return iree_ok_status();

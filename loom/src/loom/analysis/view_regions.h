@@ -393,20 +393,6 @@ bool loom_view_region_intervals_are_disjoint(
     const loom_view_region_table_t* table, const loom_view_region_t* left,
     const loom_view_region_t* right);
 
-// Proves that the complete footprint of |inner| lies within |outer|. Both
-// regions must share a byte origin. The proof uses affine begin/end bounds and
-// never allocates.
-bool loom_view_region_interval_is_contained(
-    const loom_view_region_table_t* table, const loom_view_region_t* inner,
-    const loom_view_region_t* outer);
-
-// Attempts to prove that two same-origin footprints have a nonempty
-// intersection. The proof requires both strict begin/end ordering relations;
-// overlap that depends on unproven wrap or periodic behavior remains unknown.
-iree_status_t loom_view_regions_prove_overlap(
-    loom_view_region_table_t* table, const loom_view_region_t* left_region,
-    const loom_view_region_t* right_region, bool* out_overlap);
-
 // Proves that two ordinary memory observations cannot conflict using only
 // retained root and observation facts. Read-only pairs never conflict. A pair
 // involving a write is nonconflicting when its alias types are incompatible,
