@@ -794,8 +794,8 @@ wildcard fallback for unseen feature classes. `matrix_tiles` enumerates and
 ranks matrix tile and split-K candidates for later target legality checks.
 
 The compile-report `show` view now includes a launch-fusion section with
-decision counts grouped by rejection reason, provider and match class, forwarded
-bytes, eliminated stores and the predicted cost breakdown. When
+decision counts grouped by rejection reason, provider and match class and the
+bytes forwarded or stores eliminated by each selected fusion. When
 `dispatch_delta.py` receives `--compile-report`, its comparison also reports
 `prediction` rows joining predicted savings with observed pair deltas and
 prediction error.
@@ -812,14 +812,16 @@ comparison of one transformation into two compiler invocations.
 pipeline without that pass and reports an error if the pipeline never runs
 the key, so a misspelled name cannot silently measure the wrong thing.
 `loom-run` accepts the same flag with `--pipeline=default` to compile and
-execute a kernel through the default pipeline. Omitting a pass also removes
+execute a kernel through the default pipeline, and `loom-benchmark` accepts it
+for benchmarked kernels. Omitting a pass also removes
 the `if changed` cleanup body that the pass triggered, because that body can
 never run without it. List the keys a pipeline runs with
 `loom-opt --list-passes`.
 
 Two limits remain. Patterns inside the single `combine` pass, such as view
 load coalescing and vector gather sharing, have no separate control. And
-`loom-benchmark` and `loom-serve` do not expose the flag yet.
+`loom-serve` does not expose the flag yet, because the serving JIT cache
+identity would first need to include the disabled keys.
 
 ## Sparse expert reference on gfx908
 

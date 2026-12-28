@@ -16,16 +16,12 @@ checked item has an implementation that is connected to the compiler,
 runtime or tooling it describes and is covered by a CPU build and unit
 test. No end-to-end performance claim is made in this revision.
 
-- **Phase 1 analysis:** multidimensional index-vector equivalence and
-  view-region containment/overlap proofs
-  (`loom_symbolic_index_vectors_equal`, `loom_view_region_interval_is_contained`,
-  `loom_view_regions_prove_overlap`), consumed by launch forwarding and load
-  coalescing. Tests: `//loom/src/loom/analysis:symbolic_value_test`,
-  `:view_regions_test`.
 - **Phase 2/3 measurement:** pass reports carry per-invocation arena used and
-  reserved bytes. `tools/mi100/compiler_attribution.py` aggregates pass time,
-  memory and static/dynamic instruction mixes, checks compile budgets and
-  reports a deterministic bootstrap confidence interval. Tests:
+  reserved bytes. `tools/mi100/compiler_attribution.py` aggregates pass time
+  and memory, checks compile budgets, reports a deterministic bootstrap
+  confidence interval, and aggregates the existing static and dynamic
+  instruction mixes, which does not yet amount to a comprehensive breakdown.
+  Tests:
   `//loom/src/loom/pass:report_test`,
   `//tools/mi100:compiler_attribution_test`.
 - **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
@@ -34,9 +30,6 @@ test. No end-to-end performance claim is made in this revision.
   pair, in the command-plan fusion path. Tests:
   `launch_fusion_forward_multi.loom-test`,
   `launch_fusion_forward_private.loom-test`.
-- **Phase 11:** load coalescing crosses a non-adjacent same-view read whose
-  multidimensional index is provably different. Test:
-  `//loom/src/loom/transforms/view/test:load_coalescing`.
 - **Phase 21 tuning framework:** `tools/mi100/kernel_tuning.py` extracts
   features from compile reports, generates a bounded deterministic schedule
   space (threads, vector width, unroll, pipeline depth, prefetch, split-K,
@@ -44,11 +37,10 @@ test. No end-to-end performance claim is made in this revision.
   validates versioned tables, selects by measured gain with a deterministic
   fallback, and fits cost coefficients to measured observations. The compiler
   does not yet consume these tables. Test: `//tools/mi100:kernel_tuning_test`.
-- **Phase 22 diagnostics:** compile reports expose forwarded values, elided
-  stores and a component cost breakdown per fusion decision,
-  `loom/py/loom/reporting/compile_report_fusion.py` renders them, and
-  `tools/mi100/dispatch_delta.py` joins predicted savings with observed pair
-  deltas to report prediction error. Tests:
+- **Phase 22 diagnostics:** compile reports expose the forwarded values and
+  elided stores of each fusion decision, `loom/py/loom/reporting/compile_report_fusion.py`
+  renders them, and `tools/mi100/dispatch_delta.py` joins predicted savings
+  with observed pair deltas to report prediction error. Tests:
   `//loom/src/loom/target/reporting:format_test`,
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:dispatch_delta_test`.
@@ -56,15 +48,17 @@ test. No end-to-end performance claim is made in this revision.
 - **Phase 2 pass controls (partial):** every pass in a target pipeline can be
   omitted by key through the pipeline options, the
   `loomc_disabled_pass_options_t` option-chain descriptor and `--disable_pass`
-  on `loom-opt` and `loom-run`. The pipeline builder filters the built pass
+  on `loom-opt`, `loom-run` and `loom-benchmark`. The pipeline builder filters the built pass
   IR once, so the main, called and worker pipelines are covered together with
   the `pass.if_changed` body a removed pass triggered, and a key the pipeline
   never runs fails the request. Tests: `//loom/src/loom/target:pipeline_test`,
   `//loom/binding/c/test:target_test`,
   `//loom/src/loom/tools/loom-opt:execution_test`,
-  `//loom/src/loom/tools/loom-run:execution_test`. Still open: patterns inside
-  the single `combine` pass have no separate control, and `loom-benchmark` and
-  `loom-serve` do not expose the flag.
+  `//loom/src/loom/tools/loom-run:execution_test`,
+  `//loom/src/loom/tools/loom-benchmark:loom-benchmark_test`. Still open:
+  patterns inside the single `combine` pass have no separate control, and
+  `loom-serve` does not expose the flag because the serving JIT cache identity
+  would first need to include the disabled keys.
 
 - **Phase 12 vector division (partial):** `vector.divsi`, `divui`, `remsi` and
   `remui` reduce a uniform divisor with the scalar rules' guards. An unsigned
@@ -86,12 +80,17 @@ test. No end-to-end performance claim is made in this revision.
 Also landed but not sufficient to check an item: float and integer
 conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
 iota-base gather canonicalization and fact-proven uniform gather sharing
-(`ops/vector/test:canonicalize`, `transforms/vector/test:gather_share`), new
-launch-pair match classes used for provider selection and report labels, and
+(`ops/vector/test:canonicalize`, `transforms/vector/test:gather_share`), and
 `tools/mi100/counter_gate.py`. The conversion folding is scoped to immediate
-pairs inside one body, the match classes are coarse pair labels rather than
-computational recognition, and the reported cost components are fixed
-constants rather than a calibrated model.
+pairs inside one body. None of these rewrites has a hardware measurement.
+
+Reverted in this revision after review, because each changed compiler behavior
+without measurement or had no consumer: the launch-fusion policy edit that
+added nine gfx908 providers and let fixed cost constants decide marginal pairs
+(`2a24e12e19`; the measured gain bands are restored, and forwarding only changes
+the body of pairs the baseline already selects), a load-coalescing extension
+that reordered authored loads on XDNA (`6da509d6c1`), and unconsumed
+index-vector, view-region and expression-hash analyses (`ff03095344`).
 
 Standalone region, distributed, resource, collective, draft-depth and
 dispatch-barrier planners were written in this revision and then removed
@@ -100,7 +99,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **24 of 239 task items checked**, 215
+Checklist status after this revision: **19 of 239 task items checked**, 220
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -139,8 +138,8 @@ records all five rates and compilation measurements for both packages.
 The original major fusion correctness defects have received fixes. The
 analysis remains conservative on more complicated programs.
 
-- [x] General multidimensional symbolic index equivalence.
-- [x] Precise overlapping and disjoint subview interval analysis.
+- [ ] General multidimensional symbolic index equivalence.
+- [ ] Precise overlapping and disjoint subview interval analysis.
 - [ ] More general affine and strided memory-access proofs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
@@ -153,7 +152,7 @@ analysis remains conservative on more complicated programs.
 
 - [ ] Independent controls for every compiler transformation.
 - [x] Per-pass compilation time and memory attribution.
-- [x] Comprehensive generated-instruction breakdowns.
+- [ ] Comprehensive generated-instruction breakdowns.
 - [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [ ] Accurate dynamic dispatch geometry attribution.
 - [ ] Comparable external references for every major computational family.
@@ -309,7 +308,7 @@ hardware-qualifying those capabilities.
 - [ ] Additional profitable swizzling and padding strategies.
 - [ ] Cache-aware traversal and cache-hint selection.
 - [ ] Cross-region transient allocation reuse.
-- [x] Broader legal memory-operation reordering.
+- [ ] Broader legal memory-operation reordering.
 - [ ] Compulsory versus avoidable traffic measurements for every major kernel family.
 
 ### Phase 12. Scalar, vector and packed arithmetic
@@ -546,7 +545,7 @@ schedules remains incomplete.
 #### Diagnostics
 
 - [ ] Complete implementation alternatives for every candidate.
-- [x] Detailed predicted execution cost breakdown.
+- [ ] Detailed predicted execution cost breakdown.
 - [ ] Estimated versus observed memory savings.
 - [ ] Predicted versus actual resource consumption.
 - [ ] Detailed fallback explanations across all optimization families.
