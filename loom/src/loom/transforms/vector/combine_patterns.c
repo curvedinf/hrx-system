@@ -13,10 +13,13 @@
 #include "loom/ir/module.h"
 #include "loom/ops/elementwise_fold.h"
 #include "loom/ops/index/carrier.h"
+#include "loom/ops/index/ops.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
+#include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/vector/table.h"
+#include "loom/ops/view/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/cleanup/patterns.h"
 #include "loom/transforms/conversion/chain.h"
@@ -644,7 +647,125 @@ static iree_status_t loom_vector_select_combine_pattern(
   return loom_select_combine_integer_extremum(op, rewriter, out_changed);
 }
 
+// Repeated route IDs in a gather name the same logical element in every
+// lane. Compute the signed offset once, load the element and broadcast it.
+// A partial mask could suppress every read, and volatile reads retain their
+// original multiplicity. Leave both cases to the memory legalizer.
+static iree_status_t loom_vector_repeated_gather_pattern(
+    const loom_rewrite_pattern_t* pattern, void* context, loom_op_t* op,
+    loom_rewriter_t* rewriter, bool* out_changed) {
+  (void)pattern;
+  (void)context;
+  *out_changed = false;
+  if (!loom_vector_gather_isa(op) ||
+      iree_any_bit_set(loom_vector_gather_memory_flags(op),
+                       ~(LOOM_MEMORY_ACCESS_FLAG_ROOT_IN_BOUNDS |
+                         LOOM_MEMORY_ACCESS_FLAG_TYPE_DISJOINT))) {
+    return iree_ok_status();
+  }
+  const loom_op_t* offsets =
+      loom_rewriter_value_defining_op(rewriter, loom_vector_gather_offsets(op));
+  if (!offsets ||
+      (!loom_vector_splat_isa(offsets) && !loom_vector_splati_isa(offsets))) {
+    return iree_ok_status();
+  }
+  const loom_type_t result_type =
+      loom_module_value_type(rewriter->module, loom_vector_gather_result(op));
+  uint64_t count = 0;
+  if (!loom_type_static_element_count(result_type, &count) || count < 2) {
+    return iree_ok_status();
+  }
+  const loom_attribute_t origins = loom_vector_gather_static_indices(op);
+  const loom_value_slice_t indices = loom_vector_gather_indices(op);
+  loom_vector_memory_cache_policy_t cache = {0};
+  if (origins.count == 0 || origins.count > LOOM_TYPE_MAX_RANK ||
+      !loom_vector_memory_cache_policy_from_op(rewriter->module, op, &cache)) {
+    return iree_ok_status();
+  }
+  const uint8_t last = origins.count - 1;
+  int64_t literals[LOOM_TYPE_MAX_RANK];
+  loom_value_id_t dynamic[LOOM_TYPE_MAX_RANK];
+  uint16_t n = 0;
+  for (uint8_t axis = 0; axis < last; ++axis) {
+    literals[axis] = origins.i64_array[axis];
+    if (literals[axis] == INT64_MIN) {
+      dynamic[n] = indices.values[n];
+      ++n;
+    }
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  const loom_type_t offset_type =
+      loom_type_scalar(loom_type_element_type(loom_module_value_type(
+          rewriter->module, loom_vector_gather_offsets(op))));
+  loom_value_id_t offset;
+  if (loom_vector_splat_isa(offsets)) {
+    offset = loom_vector_splat_scalar(offsets);
+  } else {
+    loom_op_t* constant = NULL;
+    const loom_attribute_t value =
+        loom_attr_i64(loom_vector_splati_value(offsets));
+    if (loom_type_equal(offset_type, index_type)) {
+      IREE_RETURN_IF_ERROR(loom_index_constant_build(
+          &rewriter->builder, value, index_type, op->location, &constant));
+      offset = loom_index_constant_result(constant);
+    } else {
+      IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
+          &rewriter->builder, value, offset_type, op->location, &constant));
+      offset = loom_scalar_constant_result(constant);
+    }
+  }
+  if (!loom_type_equal(offset_type, index_type)) {
+    loom_op_t* cast = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_cast_build(&rewriter->builder, offset,
+                                               offset_type, index_type,
+                                               op->location, &cast));
+    offset = loom_index_cast_result(cast);
+  }
+  if (origins.i64_array[last] != 0) {
+    loom_value_id_t base;
+    if (origins.i64_array[last] == INT64_MIN) {
+      base = indices.values[n];
+    } else {
+      loom_op_t* constant = NULL;
+      IREE_RETURN_IF_ERROR(loom_index_constant_build(
+          &rewriter->builder, loom_attr_i64(origins.i64_array[last]),
+          index_type, op->location, &constant));
+      base = loom_index_constant_result(constant);
+    }
+    loom_op_t* sum = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_add_build(&rewriter->builder, base, offset,
+                                              index_type, op->location, &sum));
+    offset = loom_index_add_result(sum);
+  }
+  literals[last] = INT64_MIN;
+  dynamic[n++] = offset;
+  loom_op_t* load = NULL;
+  IREE_RETURN_IF_ERROR(loom_view_load_build(
+      &rewriter->builder, cache.build_flags,
+      loom_vector_gather_memory_flags(op), loom_vector_gather_view(op), dynamic,
+      n, literals, origins.count, cache.cache_scope, cache.cache_temporal,
+      loom_type_scalar(loom_type_element_type(result_type)), op->location,
+      &load));
+  loom_op_t* splat = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_splat_build(&rewriter->builder, loom_view_load_result(load),
+                              result_type, op->location, &splat));
+  const loom_value_id_t replacement = loom_vector_splat_result(splat);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, checkpoint));
+  IREE_RETURN_IF_ERROR(
+      loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
+    {
+        .root_kind = LOOM_OP_VECTOR_GATHER,
+        .match_and_rewrite = loom_vector_repeated_gather_pattern,
+    },
     {
         .root_kind = LOOM_OP_VECTOR_ORI,
         .match_and_rewrite = loom_vector_pack_halves_pattern,

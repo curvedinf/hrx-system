@@ -1,0 +1,79 @@
+// RUN: pass combine
+
+func.def @route_value(%scores: view<512xf32>, %route: index) -> (vector<8xf32>) {
+  %routes = vector.splat %route : vector<8xindex>
+  %score = vector.gather %scores[0][%routes] : view<512xf32>, vector<8xindex> -> vector<8xf32>
+  func.return %score : vector<8xf32>
+}
+
+// ----
+func.def @route_value(%scores: view<512xf32>, %route: index) -> (vector<8xf32>) {
+  %5 = view.load %scores[%route] : view<512xf32> -> f32
+  %score = vector.splat %5 : vector<8xf32>
+  func.return %score : vector<8xf32>
+}
+
+// ====
+
+func.def @batched_route(%scores: view<4x512xf32>, %batch: index, %base: index, %delta: i32) -> (vector<4xf32>) {
+  %routes = vector.splat %delta : vector<4xi32>
+  %score = vector.gather %scores[%batch, %base][%routes] {cache_scope = device, cache_temporal = non_temporal} : view<4x512xf32>, vector<4xi32> -> vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ----
+func.def @batched_route(%scores: view<4x512xf32>, %batch: index, %base: index, %delta: i32) -> (vector<4xf32>) {
+  %7 = index.cast %delta : i32 to index
+  %8 = index.add %base, %7 : index
+  %9 = view.load %scores[%batch, %8] {cache_scope = device, cache_temporal = non_temporal} : view<4x512xf32> -> f32
+  %score = vector.splat %9 : vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ====
+
+func.def @padded_route(%scores: view<512xf32>, %route: index, %mask: vector<4xi1>, %old: vector<4xf32>) -> (vector<4xf32>) {
+  %routes = vector.splat %route : vector<4xindex>
+  %score = vector.gather.mask %scores[0][%routes], %mask, %old : view<512xf32>, vector<4xindex>, vector<4xi1>, vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ====
+
+func.def @static_origin(%scores: view<512xf32>, %route: index) -> (vector<4xf32>) {
+  %routes = vector.splat %route : vector<4xindex>
+  %score = vector.gather<type_disjoint> %scores[2][%routes] : view<512xf32>, vector<4xindex> -> vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ----
+func.def @static_origin(%scores: view<512xf32>, %route: index) -> (vector<4xf32>) {
+  %5 = index.constant 2 : index
+  %6 = index.add %5, %route : index
+  %7 = view.load<type_disjoint> %scores[%6] : view<512xf32> -> f32
+  %score = vector.splat %7 : vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ====
+
+func.def @distinct_routes(%scores: view<512xf32>, %routes: vector<4xindex>) -> (vector<4xf32>) {
+  %score = vector.gather %scores[0][%routes] : view<512xf32>, vector<4xindex> -> vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ====
+
+func.def @negative_delta(%scores: view<16xf32>) -> (vector<4xf32>) {
+  %routes = vector.splati -2 : vector<4xi32>
+  %score = vector.gather %scores[6][%routes] : view<16xf32>, vector<4xi32> -> vector<4xf32>
+  func.return %score : vector<4xf32>
+}
+
+// ----
+func.def @negative_delta(%scores: view<16xf32>) -> (vector<4xf32>) {
+  %10 = index.constant 4 : index
+  %8 = view.load %scores[%10] : view<16xf32> -> f32
+  %score = vector.splat %8 : vector<4xf32>
+  func.return %score : vector<4xf32>
+}
