@@ -722,6 +722,17 @@ iree_status_t loom_kernel_fusion_policy_decide(
              : groups <= 160  ? 5600
              : groups >= 1024 ? 100
                               : 1000;
+      // At saturation, asymmetric reduction branches can cost more than
+      // the launch they replace. The 3:2 and 2:1 grids lost time over 104
+      // gfx908 rank submissions, including a competing 3:2 edge that only
+      // becomes profitable to the planner after excluding the 2:1 pairs.
+      // A 2:1 split at 288 groups still benefited. Compare against half
+      // the smaller grid, rounded up, without multiplying either count.
+      const uint64_t larger = iree_max(first_workgroups, second_workgroups);
+      const uint64_t smaller = iree_min(first_workgroups, second_workgroups);
+      if (groups >= 1024 && larger - smaller >= smaller - smaller / 2) {
+        gain = 0;
+      }
     }
   }
   // Portable priors for coordinate remapping and inactive work-items.

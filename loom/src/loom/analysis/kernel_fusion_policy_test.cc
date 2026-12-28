@@ -374,6 +374,43 @@ TEST(KernelFusionPolicyTest, RejectsLargeImbalancedRowFusion) {
   EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
 }
 
+TEST(KernelFusionPolicyTest, PriceSaturatedReductionPairsSymmetrically) {
+  FakeTarget target;
+  target.snapshot.subgroup_size = 64;
+  target.snapshot.max_workgroup_count = {65536, 65536, 65536};
+  auto reduction = RowSummary(true);
+  auto check = [&](uint32_t a, uint32_t b, bool profitable) {
+    const uint32_t first[] = {a, 1, 1};
+    const uint32_t second[] = {b, 1, 1};
+    const uint32_t size[] = {256, 1, 1};
+    loom_kernel_fusion_decision_t decision = {};
+    IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+        &target.facts, &reduction, &reduction,
+        LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, first, second, size, size,
+        LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false, false, &decision));
+    EXPECT_EQ(decision.allowed, profitable);
+    EXPECT_EQ(decision.expected_savings_ns > 0, profitable);
+    EXPECT_EQ(decision.reason,
+              profitable ? LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE
+                         : LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE);
+  };
+  check(768, 384, false);
+  check(384, 768, false);
+  check(2304, 1152, false);
+  check(1152, 2304, false);
+  check(768, 1152, false);
+  check(1152, 768, false);
+  check(769, 1153, true);
+  check(769, 1154, false);
+  check(192, 96, true);
+  check(96, 192, true);
+  check(768, 1024, true);
+  check(512, 512, true);
+  // No measured penalty for portable targets.
+  target.snapshot.subgroup_size = 32;
+  check(768, 384, true);
+}
+
 TEST(KernelFusionPolicyTest, RowShapeIsSymmetric) {
   FakeTarget target;
   target.snapshot.max_workgroup_count = {65536, 65536, 65536};

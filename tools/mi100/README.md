@@ -303,3 +303,39 @@ prefill chunk, large all-reduce time per rank went from 131.13 to 56.27 ms
 and total span from 324.28 to 284.96 ms. These traces differ in both
 compiler build and placement. Device timings exclude host overhead and are
 separate from C1 throughput.
+
+## Calibrating saturated reductions on gfx908
+
+The [dispatch comparisons](results/2026-12-28-dispatch.csv) use 26 decode
+submissions on each of four ranks. The Round 40 comparisons share one
+fusion-off capture of the pre-calibration build. The three candidate
+captures use `both`, with coherent memory throughout. The Round 46 row
+compares the two earlier deployment profiles, including the change in
+placement. Server hashes are from the profiling builds. The profile ring
+size differs from the served tests. Each row repeats the *whole* submission
+span. A negative pair delta means the pair saved time. Ranks, repeated
+steps and repeated layers in one capture are correlated observations.
+
+| Round 40 policy | Dispatches per step | Mean rank span |
+|---|---:|---:|
+| Fusion off | 1,277 | 27.95 ms |
+| Before calibration | 1,129 | 30.02 ms |
+| Reject saturated ratios of 2 or more | 1,161 | 31.04 ms |
+| Reject saturated ratios of 1.5 or more | 1,193 | 27.76 ms |
+
+With fusion off, the 2,304 and 1,152 workgroup launches together took
+84.58 µs. Fusion took 133.56 µs. A nested pair of 768 and 384 took
+36.77 µs separately and 46.43 µs fused. Rejecting only those ratios left
+a competing pair of 768 and 1,152 at 78.92 µs fused versus 52.49 µs
+separately. Other work also slowed in that capture. The ratio threshold
+applies only to gfx908 horizontal row reductions and dot products with
+256 threads and at least 1,024 combined workgroups. The 192 and 96
+workgroup pair remains eligible. The threshold is a hardware heuristic.
+It does not depend on kernel symbols or model metadata.
+
+To recompute each comparison from its two raw JSONL captures, run
+
+```bash
+python3 -m tools.mi100.dispatch_delta control.jsonl candidate.jsonl \
+  --steps 26 --minimum-dispatches 500
+```
