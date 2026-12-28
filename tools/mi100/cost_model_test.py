@@ -9,7 +9,9 @@ import unittest
 from tools.mi100.cost_model import (
     CostModelError,
     estimate_execution_cost,
+    instruction_mix_breakdown,
     validate_cost_coefficients,
+    validate_instruction_class_costs,
 )
 
 
@@ -27,6 +29,14 @@ def _report():
                     "function": "kernel",
                     "dynamic_instruction_mix": {
                         "descriptor_count": 10,
+                        "scalar_alu_count": 2,
+                        "vector_alu_count": 3,
+                        "matrix_count": 1,
+                        "global_memory_count": 1,
+                        "local_memory_count": 1,
+                        "conversion_count": 1,
+                        "control_count": 1,
+                        "register_move_count": 1,
                         "memory_read_byte_count": 4,
                         "memory_write_byte_count": 2,
                         "execution_barrier_count": 1,
@@ -51,6 +61,17 @@ _COEFFICIENTS = {
     "instruction_ns": 0.5,
     "memory_ns": 0.25,
     "sync_ns": 10.0,
+}
+
+_CLASS_COSTS = {
+    "scalar_alu": 1.0,
+    "vector_alu": 2.0,
+    "matrix": 10.0,
+    "memory": 5.0,
+    "conversion": 1.0,
+    "control": 1.0,
+    "register_move": 0.5,
+    "other": 0.25,
 }
 
 
@@ -114,6 +135,52 @@ class CostModelTest(unittest.TestCase):
             validate_cost_coefficients({**_COEFFICIENTS, "fixed_ns": float("nan")})
         with self.assertRaisesRegex(CostModelError, "out of range"):
             estimate_execution_cost(_report(), _COEFFICIENTS, entry_index=1)
+
+    def test_instruction_class_costs_weight_the_mix(self):
+        entry = _report()["entries"]["rows"][0]
+        breakdown = instruction_mix_breakdown(entry, _CLASS_COSTS)
+        self.assertEqual(breakdown["basis"], "dynamic_instruction_mix")
+        self.assertEqual(
+            breakdown["counts"],
+            {
+                "scalar_alu": 2,
+                "vector_alu": 3,
+                "matrix": 1,
+                "memory": 2,
+                "conversion": 1,
+                "control": 1,
+                "register_move": 1,
+                "other": 0,
+            },
+        )
+        self.assertEqual(breakdown["total_ns"], 2 + 6 + 10 + 10 + 1 + 1 + 0.5)
+        result = estimate_execution_cost(
+            _report(), _COEFFICIENTS, instruction_class_costs=_CLASS_COSTS
+        )
+        self.assertTrue(result["available"])
+        self.assertEqual(
+            result["breakdown_ns"]["instruction"],
+            breakdown["total_ns"] * result["dispatch_workitem_count"],
+        )
+        self.assertEqual(
+            result["basis"]["instruction"], "dynamic_instruction_mix_class_weighted"
+        )
+        self.assertEqual(result["instruction_class_breakdown"], breakdown)
+        self.assertEqual(result["instruction_class_costs"], _CLASS_COSTS)
+
+    def test_instruction_class_costs_are_optional_and_validated(self):
+        result = estimate_execution_cost(_report(), _COEFFICIENTS)
+        self.assertNotIn("instruction_class_breakdown", result)
+        self.assertIsNone(result["instruction_class_costs"])
+        self.assertEqual(result["basis"]["instruction"], "dynamic")
+        with self.assertRaisesRegex(CostModelError, "missing matrix"):
+            validate_instruction_class_costs(
+                {key: value for key, value in _CLASS_COSTS.items() if key != "matrix"}
+            )
+        with self.assertRaisesRegex(CostModelError, "non-negative"):
+            validate_instruction_class_costs({**_CLASS_COSTS, "memory": -1.0})
+        with self.assertRaisesRegex(CostModelError, "expected object"):
+            instruction_mix_breakdown(_report()["entries"]["rows"][0], None)
 
 
 if __name__ == "__main__":

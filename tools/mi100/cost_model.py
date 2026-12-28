@@ -27,6 +27,43 @@ class CostModelError(ValueError):
     """Raised when compile-report evidence or cost coefficients are invalid."""
 
 
+INSTRUCTION_CLASS_KEYS = (
+    "scalar_alu",
+    "vector_alu",
+    "matrix",
+    "memory",
+    "conversion",
+    "control",
+    "register_move",
+    "other",
+)
+
+
+def validate_instruction_class_costs(
+    value: object,
+) -> dict[str, float] | None:
+    """Validates optional per-class instruction costs, or returns None."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CostModelError("instruction class costs: expected object")
+    missing = [key for key in INSTRUCTION_CLASS_KEYS if key not in value]
+    if missing:
+        raise CostModelError("instruction class costs: missing " + ", ".join(missing))
+    result: dict[str, float] = {}
+    for key in INSTRUCTION_CLASS_KEYS:
+        cost = value[key]
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            raise CostModelError(f"instruction class costs.{key}: expected number")
+        number = float(cost)
+        if not math.isfinite(number) or number < 0.0:
+            raise CostModelError(
+                f"instruction class costs.{key}: expected finite non-negative number"
+            )
+        result[key] = number
+    return result
+
+
 def validate_cost_coefficients(
     coefficients: Mapping[str, object],
 ) -> dict[str, float]:
@@ -186,15 +223,75 @@ def _sync_effects(entry: Mapping[str, object]) -> tuple[int | None, str | None]:
     return None, None
 
 
+def _instruction_mix(
+    entry: Mapping[str, object],
+) -> tuple[Mapping[str, object] | None, str | None]:
+    for field, basis in (
+        ("dynamic_instruction_mix", "dynamic"),
+        ("static_instruction_mix", "static"),
+    ):
+        mix = entry.get(field)
+        if isinstance(mix, Mapping) and "descriptor_count" in mix:
+            return mix, f"{field}"
+    return None, None
+
+
+def _mix_count(mix: Mapping[str, object], field: str, path: str) -> int:
+    return _unsigned(mix.get(field, 0), f"{path}.{field}")
+
+
+def instruction_mix_breakdown(
+    entry: Mapping[str, object], class_costs: object
+) -> dict[str, object]:
+    """Returns a per-workitem instruction-class latency breakdown."""
+    normalized = validate_instruction_class_costs(class_costs)
+    if normalized is None:
+        raise CostModelError("instruction class costs: expected object")
+    mix, basis = _instruction_mix(entry)
+    if mix is None:
+        raise CostModelError("entry: missing instruction mix")
+    path = f"entry.{basis}"
+    counts = {
+        "scalar_alu": _mix_count(mix, "scalar_alu_count", path),
+        "vector_alu": _mix_count(mix, "vector_alu_count", path),
+        "matrix": _mix_count(mix, "matrix_count", path),
+        "memory": (
+            _mix_count(mix, "global_memory_count", path)
+            + _mix_count(mix, "flat_memory_count", path)
+            + _mix_count(mix, "local_memory_count", path)
+            + _mix_count(mix, "scalar_memory_count", path)
+            + _mix_count(mix, "private_memory_count", path)
+            + _mix_count(mix, "generic_memory_count", path)
+        ),
+        "conversion": _mix_count(mix, "conversion_count", path),
+        "control": _mix_count(mix, "control_count", path),
+        "register_move": _mix_count(mix, "register_move_count", path),
+        "other": (
+            _mix_count(mix, "atomic_count", path)
+            + _mix_count(mix, "cache_count", path)
+            + _mix_count(mix, "unknown_count", path)
+        ),
+    }
+    cost_ns = {key: counts[key] * normalized[key] for key in INSTRUCTION_CLASS_KEYS}
+    return {
+        "basis": basis,
+        "counts": counts,
+        "cost_ns": cost_ns,
+        "total_ns": float(sum(cost_ns.values())),
+    }
+
+
 def estimate_execution_cost(
     report: Mapping[str, object],
     coefficients: Mapping[str, object],
     *,
     entry_index: int = 0,
+    instruction_class_costs: object = None,
 ) -> dict[str, object]:
     """Returns a source-traced linear cost breakdown or missing evidence."""
     report = _object(report, "report")
     normalized_coefficients = validate_cost_coefficients(coefficients)
+    normalized_class_costs = validate_instruction_class_costs(instruction_class_costs)
     entries_value = report.get("entries")
     if not isinstance(entries_value, Mapping):
         raise CostModelError("report.entries: expected object")
@@ -226,6 +323,15 @@ def estimate_execution_cost(
     sync_per_workitem, sync_basis = _sync_effects(entry)
     if sync_per_workitem is None:
         missing.append("synchronization_count")
+    instruction_class_breakdown = None
+    if normalized_class_costs is not None:
+        mix, _ = _instruction_mix(entry)
+        if mix is None:
+            missing.append("instruction_mix")
+        else:
+            instruction_class_breakdown = instruction_mix_breakdown(
+                entry, normalized_class_costs
+            )
     if missing:
         return {
             "available": False,
@@ -233,17 +339,22 @@ def estimate_execution_cost(
             "entry_index": entry_index,
             "missing_evidence": missing,
             "cost_coefficients": normalized_coefficients,
+            "instruction_class_costs": normalized_class_costs,
         }
     assert workitems is not None and instruction_per_workitem is not None
     assert memory_bytes is not None and sync_per_workitem is not None
     instruction_effects = instruction_per_workitem * workitems
     sync_effects = sync_per_workitem * workitems
     fixed_ns = normalized_coefficients["fixed_ns"]
-    instruction_ns = normalized_coefficients["instruction_ns"] * instruction_effects
+    if instruction_class_breakdown is not None:
+        instruction_ns = float(instruction_class_breakdown["total_ns"]) * workitems
+        instruction_basis = f"{instruction_class_breakdown['basis']}_class_weighted"
+    else:
+        instruction_ns = normalized_coefficients["instruction_ns"] * instruction_effects
     memory_ns = normalized_coefficients["memory_ns"] * memory_bytes
     sync_ns = normalized_coefficients["sync_ns"] * sync_effects
     total_ns = fixed_ns + instruction_ns + memory_ns + sync_ns
-    return {
+    result: dict[str, object] = {
         "available": True,
         "function": function,
         "entry_index": entry_index,
@@ -278,7 +389,11 @@ def estimate_execution_cost(
             "measurement": "predicted_not_measured",
         },
         "cost_coefficients": normalized_coefficients,
+        "instruction_class_costs": normalized_class_costs,
     }
+    if instruction_class_breakdown is not None:
+        result["instruction_class_breakdown"] = instruction_class_breakdown
+    return result
 
 
 def main() -> None:
@@ -298,7 +413,10 @@ def main() -> None:
     print(
         json.dumps(
             estimate_execution_cost(
-                report, table["cost_coefficients"], entry_index=args.entry
+                report,
+                table["cost_coefficients"],
+                entry_index=args.entry,
+                instruction_class_costs=table.get("instruction_class_costs"),
             ),
             indent=2,
         )

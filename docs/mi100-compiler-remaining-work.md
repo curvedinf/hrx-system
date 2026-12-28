@@ -158,6 +158,11 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:cost_model_test`,
   `//tools/mi100:memory_delta_test`.
+- **Phase 5 instruction-mix costing:** `tools/mi100/cost_model.py` optionally
+  weights the per-workitem instruction mix by scalar, vector, matrix, memory,
+  conversion, control, register-move and other latency classes, scales the
+  class breakdown by dispatch workitems, and retains the flat four-coefficient
+  model as a fallback. Test: `//tools/mi100:cost_model_test`.
 - **Phase 22 fallback explanations:** the compile-report show view aggregates
   fallback and rejection reasons across fusion, boundary projection, memory,
   residency, scalarization, economics, suggestions, subgroup access, bank
@@ -222,7 +227,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **41 of 239 task items checked**, 198
+Checklist status after this revision: **42 of 239 task items checked**, 197
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -326,7 +331,7 @@ several demonstrated regressions. The cost model still relies heavily on
 geometry thresholds and measured heuristic bands.
 
 - [ ] General execution-time cost model.
-- [ ] Instruction latency and instruction-mix costing.
+- [x] Instruction latency and instruction-mix costing.
 - [ ] Actual register-pressure prediction.
 - [ ] VGPR and AGPR occupancy-tier costing.
 - [ ] Memory hierarchy and cache-reuse costing.
