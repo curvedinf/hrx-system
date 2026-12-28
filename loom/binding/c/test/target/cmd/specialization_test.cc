@@ -998,4 +998,62 @@ TEST(TargetCmdSpecializationTest, KernelRequestsTrackDistinctKernels) {
   }
 }
 
+// A dispatch whose grid is proven empty is omitted before kernel requests are
+// published, so its specialization product is never materialized.
+TEST(TargetCmdSpecializationTest, EmptyWorkgroupGridPublishesNoRequest) {
+  TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+  ContextPtr context = CreateAmdgpuContext(target_environment.get());
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr source = CreateTextSource("empty_grid.loom", R"(
+kernel.def @live() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+kernel.def @empty() {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c0, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @program() launch() {
+  kernel.launch @empty() : ()
+  kernel.launch @live() : ()
+  command.return
+}
+)");
+  LinkIndexPtr index = CreateLinkIndex(context.get(), {source.get()});
+  CommandCompilerPtr command_compiler = CreateCommandCompiler(index.get());
+
+  KernelRequestCapture request_capture;
+  const loomc_cmd_program_product_options_t product_options = {
+      .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_PRODUCT_OPTIONS,
+      .structure_size = sizeof(product_options),
+      .next = nullptr,
+      .compiler = command_compiler.get(),
+      .root_symbol_ordinals = nullptr,
+      .root_symbol_count = 0,
+      .flags = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+      .config = {},
+      .request_sink =
+          {
+              .publish = CaptureKernelRequest,
+              .user_data = &request_capture,
+          },
+  };
+  loomc_product_t* product = nullptr;
+  loomc_result_t* product_result = nullptr;
+  LOOMC_ASSERT_OK(loomc_cmd_program_product_build(
+      workspace.get(), &product_options, loomc_allocator_system(), &product,
+      &product_result));
+  ProductPtr product_ptr(product);
+  ResultPtr product_result_ptr(product_result);
+  ExpectSucceededResult(product_result_ptr.get());
+  EXPECT_EQ(request_capture.requests.size(), 1u);
+}
+
 }  // namespace

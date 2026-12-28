@@ -12,6 +12,7 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 #include "loom/ir/ir.h"
+#include "loom/util/fact_table.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -110,11 +111,13 @@ typedef struct loom_cmd_schedule_plan_t {
 // dataflow is ignored because it emits no command; later placement consumes its
 // resolved SSA facts directly. Other residual source operations must have been
 // specialized away and are rejected. Issue rows classify command forms once so
-// later command planning never needs to rediscover them.
-iree_status_t loom_cmd_schedule_plan_build(const loom_module_t* module,
-                                           loom_region_t* program_body,
-                                           iree_arena_allocator_t* arena,
-                                           loom_cmd_schedule_plan_t* out_plan);
+// later command planning never needs to rediscover them. When |facts| proves a
+// direct dispatch has a zero grid dimension, that command is omitted before
+// wave assignment.
+iree_status_t loom_cmd_schedule_plan_build(
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_region_t* program_body, iree_arena_allocator_t* arena,
+    loom_cmd_schedule_plan_t* out_plan);
 
 #ifdef __cplusplus
 }  // extern "C"

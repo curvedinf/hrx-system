@@ -55,6 +55,8 @@ typedef struct loom_cmd_schedule_command_build_t {
 typedef struct loom_cmd_schedule_build_t {
   // Source module used to inspect operation traits and names.
   const loom_module_t* module;
+  // Source value facts used to prove empty direct dispatches.
+  const loom_value_fact_table_t* facts;
   // Arena owning traversal and command tables.
   iree_arena_allocator_t* arena;
   // Non-recursive structured-region traversal stack.
@@ -174,9 +176,43 @@ static loom_cmd_schedule_source_action_t loom_cmd_schedule_source_action(
   }
 }
 
+// A direct dispatch with a statically zero grid dimension executes no work
+// and has no observable effects. Omit it before wave assignment so it also
+// drops out of later kernel request publication and transient liveness.
+static bool loom_cmd_schedule_dispatch_is_empty(
+    const loom_cmd_schedule_build_t* build, const loom_op_t* op) {
+  if (!build->facts || loom_kernel_dispatch_workgroup_size(op).count != 0) {
+    return false;
+  }
+  const loom_value_slice_t counts =
+      loom_kernel_dispatch_workgroup_counts(op);
+  if (counts.count == 0) {
+    return false;
+  }
+  const loom_type_t first_count_type =
+      loom_module_value_type(build->module, counts.values[0]);
+  if (loom_type_is_view(first_count_type)) {
+    return false;
+  }
+  for (uint16_t i = 0; i < counts.count; ++i) {
+    int64_t value = 0;
+    if (loom_value_facts_as_exact_i64(
+            loom_value_fact_table_lookup(build->facts, counts.values[i]),
+            &value) &&
+        value == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static iree_status_t loom_cmd_schedule_append_command(
     loom_cmd_schedule_build_t* build, loom_cmd_schedule_frame_t* frame,
     const loom_op_t* op, loom_cmd_schedule_source_action_t action) {
+  if (action == LOOM_CMD_SCHEDULE_SOURCE_ACTION_KERNEL_DISPATCH &&
+      loom_cmd_schedule_dispatch_is_empty(build, op)) {
+    return iree_ok_status();
+  }
   loom_cmd_schedule_command_t command = {
       .source_op = op,
   };
@@ -397,10 +433,10 @@ static iree_status_t loom_cmd_schedule_group_waves(
   return iree_ok_status();
 }
 
-iree_status_t loom_cmd_schedule_plan_build(const loom_module_t* module,
-                                           loom_region_t* program_body,
-                                           iree_arena_allocator_t* arena,
-                                           loom_cmd_schedule_plan_t* out_plan) {
+iree_status_t loom_cmd_schedule_plan_build(
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_region_t* program_body, iree_arena_allocator_t* arena,
+    loom_cmd_schedule_plan_t* out_plan) {
   IREE_ASSERT_ARGUMENT(module);
   IREE_ASSERT_ARGUMENT(program_body);
   IREE_ASSERT_ARGUMENT(arena);
@@ -409,6 +445,7 @@ iree_status_t loom_cmd_schedule_plan_build(const loom_module_t* module,
 
   loom_cmd_schedule_build_t build = {
       .module = module,
+      .facts = facts,
       .arena = arena,
   };
   iree_host_size_t wave_count = 0;

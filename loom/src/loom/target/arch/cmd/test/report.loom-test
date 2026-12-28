@@ -1,5 +1,6 @@
 // The report preserves caller root order, duplicate roots, concurrent dispatch
-// order, exact zero counts, and barriers folded into the following command.
+// order, and barriers folded into the following command while omitting a
+// statically empty dispatch.
 // RUN: emit command-program @second,@first,@second report
 
 kernel.entry.decl @work(%output: buffer)
@@ -24,7 +25,7 @@ command.def public @second() launch(%output: buffer) {
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=739
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=683
 command_program[0]: @second
   commands: 1
     dispatch_direct: 1
@@ -35,15 +36,14 @@ command_program[0]: @second
   command[0]: dispatch_direct @work arguments=1 workgroups=[1, 1, 1]
   binding[0]: rebindable[0]
 command_program[1]: @first
-  commands: 3
-    dispatch_direct: 3
+  commands: 2
+    dispatch_direct: 2
   barrier_before_count: 1
   resources: fixed=0 rebindable=1 executables=1 entries=1
   placement: bindings=1 parameter_roots=0 parameters=0
   transient: none
   command[0]: dispatch_direct @work arguments=1 workgroups=[1, 2, 3]
-  command[1]: dispatch_direct @work arguments=1 workgroups=[0, 1, 1]
-  command[2]: dispatch_direct barrier_before(dispatch -> dispatch) @work arguments=1 workgroups=[2, 1, 1]
+  command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @work arguments=1 workgroups=[2, 1, 1]
   binding[0]: rebindable[0]
 command_program[2]: @second
   commands: 1

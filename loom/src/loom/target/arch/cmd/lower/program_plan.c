@@ -991,9 +991,9 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   for (iree_host_size_t i = 0;
        valid && i < program_count && iree_status_is_ok(status); ++i) {
     loom_cmd_program_root_build_t* root = &root_builds[i];
-    status = loom_cmd_schedule_plan_build(plan_module,
-                                          loom_func_like_body(root->program),
-                                          &scratch_arena, &root->schedule);
+    status = loom_cmd_schedule_plan_build(
+        plan_module, &source_facts, loom_func_like_body(root->program),
+        &scratch_arena, &root->schedule);
     if (iree_status_is_ok(status)) {
       if (root->schedule.command_count >
           (iree_host_size_t)UINT32_MAX - entry_requirement_capacity) {
