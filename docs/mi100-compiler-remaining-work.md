@@ -41,6 +41,11 @@ test. No end-to-end performance claim is made in this revision.
   programs; whether that covers compilation-plan reuse depends on what the
   plan item means, so that item stays open. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 4 recurrent recognition:** kernel body summaries recognize a
+  read-modify-write of one parameter inside a loop and the carried form with
+  a load before the loop and a store after it, report the `recurrent` idiom,
+  and keep the row-like fusion match class for those bodies. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_match`.
 - **Phase 12 CSE:** common-subexpression elimination hashes and compares the
   two operands of a commutative binary operation as an unordered pair, so
   identical expressions from inlined calls with swapped operands share one
@@ -125,7 +130,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **24 of 239 task items checked**, 215
+Checklist status after this revision: **25 of 239 task items checked**, 214
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -215,7 +220,7 @@ planned computational provider architecture remains open.
 - [ ] Quantization and dequantization pipeline recognition.
 - [ ] Shared-input projection recognition across differing geometry.
 - [ ] Scatter, routing and top-k recognition.
-- [ ] Recurrent state-update recognition.
+- [x] Recurrent state-update recognition.
 - [ ] Distributed collective recognition.
 - [ ] Multiple competing executable providers per computational idiom.
 - [ ] Equivalent-opportunity testing for independently authored programs.
