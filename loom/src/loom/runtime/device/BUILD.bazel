@@ -22,7 +22,10 @@ exports_files(
 loom_cc_library(
     name = "device",
     srcs = ["device.c"],
-    hdrs = ["device.h"],
+    hdrs = [
+        "collective_layout.h",
+        "device.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":pool",

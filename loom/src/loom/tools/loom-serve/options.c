@@ -16,6 +16,16 @@
 IREE_FLAG(string, launch_fusion, "both",
           "Command compiler launch fusion: off, analyze, horizontal, vertical, "
           "both, overlap (without fusion), both-overlap.");
+IREE_FLAG(int32_t, collective_control_bytes, 0,
+          "Size of the collective arena prefix requiring system atomic access. "
+          "A positive value enables device-local peer placement for the "
+          "remaining ordinary payload. Zero keeps the entire arena coherent.");
+IREE_FLAG(int32_t, collective_slots, 0,
+          "Repeat the coherent prefix in each equally sized slot of a "
+          "collective ring. Zero selects a single slot.");
+IREE_FLAG(int32_t, collective_stripe_bytes, 0,
+          "Stripe ordinary peer payloads across rank devices at this page "
+          "multiple in bytes. Zero selects a single owner.");
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
 IREE_FLAG(string, devices, "",
@@ -247,6 +257,22 @@ iree_status_t loom_serve_device_group_allocate(
     iree_hal_driver_t* handle;
   } drivers[IREE_HAL_TOPOLOGY_MAX_DEVICE_COUNT] = {0};
   iree_host_size_t driver_count = 0;
+  if (FLAG_collective_slots < 0 ||
+      (FLAG_collective_slots && !FLAG_collective_control_bytes)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "collective slots require a control prefix and a nonnegative count");
+  }
+  if (FLAG_collective_stripe_bytes < 0 ||
+      (FLAG_collective_stripe_bytes && !FLAG_collective_control_bytes)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "collective stripe requires a control prefix and a nonnegative size");
+  }
+  if (FLAG_collective_control_bytes < 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "collective_control_bytes must be nonnegative");
+  }
   loom_runtime_device_options_t* options = configuration->options;
   for (iree_host_size_t i = 0;
        i < configuration->count && iree_status_is_ok(status); ++i) {
@@ -276,6 +302,10 @@ iree_status_t loom_serve_device_group_allocate(
     options[i].driver = drivers[driver_index].handle;
     options[i].retain_profile_metadata = retain_profile_metadata;
     options[i].kernel_sanitizer = sanitizer;
+    options[i].collective_control_bytes =
+        (uint32_t)FLAG_collective_control_bytes;
+    options[i].collective_slots = (uint32_t)FLAG_collective_slots;
+    options[i].collective_stripe_bytes = (uint32_t)FLAG_collective_stripe_bytes;
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_device_group_allocate(

@@ -7,8 +7,72 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/runtime/device/collective_layout.h"
 
 namespace {
+
+TEST(CollectiveLayoutTest, PreservesByteOrderAndControlPageForEveryStripe) {
+  for (auto members : {2u, 3u, 4u, 8u}) {
+    for (auto stripe : {0u, 4096u, 16384u, 131072u}) {
+      loom_runtime_collective_layout_t layout;
+      IREE_ASSERT_OK(loom_runtime_collective_layout_plan(
+          33 * 4096 + 77, 4352, 4096, members, stripe, 0, &layout));
+      ASSERT_EQ(layout.extent, 34 * 4096);
+      ASSERT_EQ(layout.sizes[0], 8192u);
+      iree_device_size_t offsets[9] = {};
+      iree_device_size_t cursor = 0;
+      for (size_t i = 0; i < layout.count; ++i) {
+        const auto range = layout.ranges[i];
+        ASSERT_LE(range.pool, members);
+        EXPECT_EQ(range.pool, i ? 1 + (i - 1) % members : 0);
+        EXPECT_EQ(range.offset, cursor);
+        EXPECT_NE(range.length, 0u);
+        EXPECT_EQ(range.length % 4096, 0u);
+        EXPECT_EQ(range.source_offset, offsets[range.pool]);
+        cursor += range.length;
+        offsets[range.pool] += range.length;
+      }
+      EXPECT_EQ(cursor, layout.extent);
+      for (size_t i = 0; i <= members; ++i) {
+        EXPECT_EQ(offsets[i], layout.sizes[i]);
+      }
+    }
+  }
+}
+
+TEST(CollectiveLayoutTest, SlotBoundariesAndPartialPages) {
+  loom_runtime_collective_layout_t layout;
+  const uint32_t stride = 16 * 4096 + 128;
+  IREE_ASSERT_OK(loom_runtime_collective_layout_plan(2 * stride, 4096, 4096, 4,
+                                                     0, 2, &layout));
+  ASSERT_EQ(layout.count, 4u);
+  EXPECT_EQ(layout.ranges[2].pool, 0u);
+  EXPECT_EQ(layout.ranges[2].offset, 16 * 4096);
+  EXPECT_EQ(layout.ranges[2].source_offset, 4096u);
+  EXPECT_EQ(layout.ranges[2].length, 8192u);
+  EXPECT_EQ(layout.sizes[0] + layout.sizes[1], layout.extent);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_collective_layout_plan(20480, 8192, 4096, 4, 0, 2, &layout));
+}
+
+TEST(CollectiveLayoutTest, RejectsUnsafeOrExcessiveGeometry) {
+  loom_runtime_collective_layout_t layout;
+  for (auto invalid : {0u, 8192u, 9000u}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          loom_runtime_collective_layout_plan(
+                              8192, invalid, 4096, 4, 0, 0, &layout));
+  }
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_collective_layout_plan(
+                            IREE_DEVICE_SIZE_MAX, 256, 4096, 4, 0, 0, &layout));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_collective_layout_plan(8192, 256, 4096, 4,
+                                                            1000, 0, &layout));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        loom_runtime_collective_layout_plan(
+                            1u << 20, 256, 4096, 4, 4096, 0, &layout));
+}
 
 TEST(DeviceGroupTest, ExternallyOwnedResourcesHaveNoProgressObligations) {
   loom_runtime_device_group_set_observer(nullptr, {});

@@ -57,6 +57,13 @@ typedef struct loom_runtime_device_options_t {
   // Standalone compiler policy for all kernels on this device, copied at
   // creation. NULL leaves checks and reporting at their compiler defaults.
   const loomc_sanitizer_options_t* kernel_sanitizer;
+  // Opt in to peer payload storage. All system-scope control words must
+  // fall in this prefix. Zero preserves the full coherent arena.
+  uint32_t collective_control_bytes;
+  // Peer payload striping granularity. Zero selects one memory owner.
+  uint32_t collective_stripe_bytes;
+  // Repeat the coherent prefix across equal-sized slots. Zero means one.
+  uint32_t collective_slots;
 } loom_runtime_device_options_t;
 
 // Creates every requested HAL device from its application-selected driver,
@@ -127,10 +134,11 @@ iree_status_t loom_runtime_device_group_create_pool(
     loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
     const loom_runtime_pool_options_t* options, loom_runtime_pool_t** out_pool);
 
-// Ensures the group-owned shared collective arena. Creates a fixed pool over
-// every device in |device_mask| with uncached host-coherent backing and
-// system-scope program atomics, allocates |byte_length| bytes, and resolves one
-// common device address. Repeated requests reuse the existing arena when the
+// Allocates |byte_length| bytes at one common address on every member of
+// |device_mask|. The default is uncached host-coherent storage with system
+// atomics. Opt-in peer placement retains that contract on each control
+// prefix and uses uncached device storage for ordinary payload accesses.
+// Repeated requests reuse the existing arena when the
 // mask matches and the extent fits. The group owns the arena through teardown;
 // |out_arena| borrows it.
 iree_status_t loom_runtime_device_group_ensure_shared_arena(
