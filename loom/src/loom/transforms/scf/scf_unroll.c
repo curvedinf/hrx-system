@@ -53,10 +53,21 @@ LOOM_PASS_STATISTICS_DEFINE(loom_scf_unroll_statistics,
                             loom_scf_unroll_statistics_t,
                             LOOM_SCF_UNROLL_STATISTICS)
 
+static const loom_pass_option_def_t kScfUnrollOptions[] = {
+    {IREE_SVL("auto-factor"),
+     IREE_SVL("Implicit unroll factor for eligible loops. Zero disables "
+              "automatic unrolling.")},
+    {IREE_SVL("auto-narrow-factor"),
+     IREE_SVL("Implicit unroll factor for loops with narrow vector bodies. "
+              "Zero disables automatic narrow unrolling.")},
+};
+
 static const loom_pass_info_t loom_scf_unroll_pass_info_storage = {
     .name = IREE_SVL("unroll-scf-for"),
     .description = IREE_SVL("Consume local scf.for unroll policies."),
     .kind = LOOM_PASS_FUNCTION,
+    .option_defs = kScfUnrollOptions,
+    .option_count = IREE_ARRAYSIZE(kScfUnrollOptions),
     .statistic_layout = &loom_scf_unroll_statistics_layout,
 };
 

@@ -52,11 +52,19 @@ LOOM_PASS_STATISTICS_DEFINE(loom_scf_pipeline_statistics,
                             loom_scf_pipeline_statistics_t,
                             LOOM_SCF_PIPELINE_STATISTICS)
 
+static const loom_pass_option_def_t kScfPipelineOptions[] = {
+    {IREE_SVL("auto-depth"),
+     IREE_SVL("Implicit read-ahead depth for eligible policy-free loops. Zero "
+              "disables automatic read-ahead.")},
+};
+
 static const loom_pass_info_t loom_scf_pipeline_pass_info_storage = {
     .name = IREE_SVL("pipeline-scf-for"),
     .description =
         IREE_SVL("Materialize explicit scf.for read-ahead schedules."),
     .kind = LOOM_PASS_FUNCTION,
+    .option_defs = kScfPipelineOptions,
+    .option_count = IREE_ARRAYSIZE(kScfPipelineOptions),
     .statistic_layout = &loom_scf_pipeline_statistics_layout,
 };
 
