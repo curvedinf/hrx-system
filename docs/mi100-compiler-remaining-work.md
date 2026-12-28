@@ -1,0 +1,527 @@
+# Remaining work — original 22-phase Loom compiler plan for MI100
+
+This checklist covers the implementation at `294cf458b1` on the `gfx908`
+branch as of 2026-12-28. Every phase received implementation work. Several
+phases cover only a narrow subset of their intended functionality. Open
+items include both missing capabilities and existing optimizations that
+need broader integration or hardware qualification.
+
+The largest outstanding work is **automatic computational optimization,
+adaptive kernel generation, whole-region planning, and distributed execution**.
+
+## Current performance gap
+
+The qualification workload is NemoChonk UD-Q4_K_XL on four AMD Instinct
+MI100 GPUs at 105 W each. The measurements below use one logical stream
+and the unmodified Round 46 package in the greedy C1 diagnostic.
+
+| Metric | Measured candidate | Target | Required speedup |
+|---|---:|---:|---:|
+| Decode | 65.96 tok/s | 400 tok/s | 6.06× |
+| Warmed decode | 62.72 tok/s | 400 tok/s | 6.38× |
+| Prefill | 1,625.14 tok/s | 4,000 tok/s | 2.46× |
+| Long-context prefill | 1,464.00 tok/s | 4,000 tok/s | 2.73× |
+| Decode latency | 15.16 ms | 2.50 ms | 6.06× |
+
+**Both final qualification gates failed.** The frozen Round 40 candidate
+regressed on cold and shared-prefix prefill. The Round 46 candidate
+regressed on shared-prefix decode, from 62.12 to 61.91 tok/s. Its 14.09%
+cold-prefill gain included opt-in peer-memory placement. Each final
+comparison used two fresh servers per arm in A–B–B–A order. The
+[final compiler replay](../tools/mi100/README.md#final-compiler-replay)
+records all five rates and compilation measurements for both packages.
+
+## Part I — Compiler infrastructure
+
+### Phase 1. Unified analysis and correctness
+
+**Status — Substantially implemented, incomplete generalization**
+
+The original major fusion correctness defects have received fixes. The
+analysis remains conservative on more complicated programs.
+
+- [ ] General multidimensional symbolic index equivalence.
+- [ ] Precise overlapping and disjoint subview interval analysis.
+- [ ] More general affine and strided memory-access proofs.
+- [ ] Dependency classification across complex control flow.
+- [ ] Generalized synchronization-scope inference.
+- [ ] Broader differential coverage of standalone and command-plan equivalence.
+- [ ] Expanded specialization, predicate and aliasing edge-case coverage.
+
+### Phase 2. Performance measurement infrastructure
+
+**Status — Substantially implemented**
+
+- [ ] Independent controls for every compiler transformation.
+- [ ] Per-pass compilation time and memory attribution.
+- [ ] Comprehensive generated-instruction breakdowns.
+- [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.
+- [ ] Accurate dynamic dispatch geometry attribution.
+- [ ] Comparable external references for every major computational family.
+- [ ] Automated qualification against both deployment tracks.
+- [ ] Larger sample sizes and statistical confidence reporting.
+
+### Phase 3. Specialization and compilation efficiency
+
+**Status — Substantially implemented**
+
+The original compilation explosion has largely been addressed. Round 46
+compiled 2,132 kernels against 2,131 in the reference build, with comparable
+startup times.
+
+- [ ] Broader compilation-plan reuse beyond individual command plans.
+- [ ] Further lazy materialization of unused specialization products.
+- [ ] Elimination of residual repeated analysis and IR traversal.
+- [ ] Compilation memory regression thresholds.
+- [ ] Stress testing specialization growth across larger programs.
+
+## Part II — Automatic computational fusion
+
+### Phase 4. Structural matcher and provider registry
+
+**Status — Partial**
+
+The current matcher recognizes several structural patterns. Much of the
+planned computational provider architecture remains open.
+
+- [ ] Full computational expression canonicalization.
+- [ ] General activation and residual recognition.
+- [ ] General normalization recognition.
+- [ ] Complete GEMV and GEMM structural recognition.
+- [ ] Quantization and dequantization pipeline recognition.
+- [ ] Shared-input projection recognition across differing geometry.
+- [ ] Scatter, routing and top-k recognition.
+- [ ] Recurrent state-update recognition.
+- [ ] Distributed collective recognition.
+- [ ] Multiple competing executable providers per computational idiom.
+- [ ] Equivalent-opportunity testing for independently authored programs.
+
+### Phase 5. Profitability planner
+
+**Status — Partial**
+
+The dynamic programming solver and calibrated rejection rules address
+several demonstrated regressions. The cost model still relies heavily on
+geometry thresholds and measured heuristic bands.
+
+- [ ] General execution-time cost model.
+- [ ] Instruction latency and instruction-mix costing.
+- [ ] Actual register-pressure prediction.
+- [ ] VGPR and AGPR occupancy-tier costing.
+- [ ] Memory hierarchy and cache-reuse costing.
+- [ ] Synchronization and communication costing.
+- [ ] Execution-frequency-weighted decisions.
+- [ ] Multi-operation and independent-branch selection.
+- [ ] Automated calibration from hardware measurements.
+
+### Phase 6. Register-level producer-consumer fusion
+
+**Status — Partial, critical remaining work**
+
+The current implementation supports narrow scalar forwarding proofs. It
+deliberately retains observable producer stores.
+
+- [ ] General vector store-to-load forwarding.
+- [ ] Multiple forwarded values between kernels.
+- [ ] Intermediate allocation elimination.
+- [ ] Dead intermediate store elimination.
+- [ ] General redundant load elimination across fused bodies.
+- [ ] General epilogue inlining.
+- [ ] Conversion folding across kernel boundaries.
+- [ ] Precision-aware forwarding through reduced-width storage.
+- [ ] General activation, bias, scaling and residual fusion.
+- [ ] Normalization and reduction epilogue fusion.
+- [ ] Quantization and packing fusion.
+
+### Phase 7. Subgroup and LDS fusion
+
+**Status — Early implementation**
+
+The implemented broadcast cases cover a limited subset of possible exchanges.
+
+- [ ] Arbitrary lane-to-lane exchange recognition.
+- [ ] Shuffle and permutation selection.
+- [ ] General reduction-result forwarding.
+- [ ] Vector-valued subgroup exchanges.
+- [ ] Workgroup-local intermediate allocation.
+- [ ] LDS lifetime sharing between fused operations.
+- [ ] Bank-conflict-aware intermediate placement.
+- [ ] Barrier minimization across fused regions.
+- [ ] Resource-aware selection between registers, shuffles and LDS.
+- [ ] Hardware profitability qualification across representative kernels.
+
+### Phase 8. Shared-input and horizontal computational fusion
+
+**Status — Partial, critical remaining work**
+
+The shared-projection fixture achieved a **1.76×** speedup. Generalization
+to production projection geometry remains outstanding.
+
+- [ ] Shared activation staging across output rows.
+- [ ] Shared reduction traversal.
+- [ ] Multi-output projection generation.
+- [ ] Shared weight decoding and dequantization.
+- [ ] Reuse of computed quantization scales.
+- [ ] Fusion involving three or more operations.
+- [ ] Differing output geometry with common reduction dimensions.
+- [ ] Cache-aware selection between staging and independent loads.
+- [ ] General competition among separate, combined-grid and computationally fused implementations.
+
+## Part III — GPU code generation
+
+Phases 9–13 already had significant infrastructure before this project.
+Their remaining work consists primarily of extending, integrating and
+hardware-qualifying those capabilities.
+
+### Phase 9. Register allocation and occupancy
+
+**Status — Partial**
+
+- [ ] More aggressive profitable live-range splitting.
+- [ ] Joint VGPR, SGPR and AGPR lifetime optimization.
+- [ ] Pressure-aware instruction scheduling improvements.
+- [ ] More comprehensive rematerialization.
+- [ ] Spill avoidance integrated with transformation selection.
+- [ ] Occupancy-aware fusion and tiling decisions.
+- [ ] Joint workgroup, wave, unroll and vector-width selection.
+- [ ] Throughput-based occupancy calibration.
+
+### Phase 10. Instruction scheduling and latency hiding
+
+**Status — Partial**
+
+- [ ] General multi-stage software pipelining.
+- [ ] Adaptive prefetch distance.
+- [ ] Independent accumulator-chain generation.
+- [ ] Target-latency-driven instruction scheduling.
+- [ ] More aggressive wait-state minimization.
+- [ ] Load-to-use distance optimization across larger regions.
+- [ ] Loop rotation and peeling integration.
+- [ ] Adaptive pipeline-depth selection.
+- [ ] Double and multi-buffered execution.
+
+### Phase 11. Memory hierarchy optimization
+
+**Status — Partial**
+
+- [ ] General cross-kernel layout propagation.
+- [ ] Register-resident reuse across larger computational regions.
+- [ ] Adaptive LDS staging.
+- [ ] Additional profitable swizzling and padding strategies.
+- [ ] Cache-aware traversal and cache-hint selection.
+- [ ] Cross-region transient allocation reuse.
+- [ ] Broader legal memory-operation reordering.
+- [ ] Compulsory versus avoidable traffic measurements for every major kernel family.
+
+### Phase 12. Scalar, vector and packed arithmetic
+
+**Status — Partial**
+
+- [ ] Broader common-subexpression elimination across inlined regions.
+- [ ] Further loop-invariant code motion.
+- [ ] Symbolic address simplification.
+- [ ] Remaining integer division and remainder reductions.
+- [ ] Expanded packed integer and FP16 arithmetic selection.
+- [ ] More complete native dot-product recognition.
+- [ ] Additional bitfield, permutation and fused arithmetic idioms.
+- [ ] Redundant conversion elimination across computational regions.
+- [ ] Precision-sensitive differential qualification.
+
+### Phase 13. Matrix and contraction optimization
+
+**Status — Partial, critical for prefill**
+
+- [ ] Automatic matrix fragment layout selection.
+- [ ] Adaptive register and workgroup tiling.
+- [ ] Automatic tile-size selection from actual shape classes.
+- [ ] General compiler-driven split-K planning.
+- [ ] Persistent operand staging.
+- [ ] Multi-stage MFMA pipelining.
+- [ ] LDS-to-register scheduling improvements.
+- [ ] General fused matrix epilogues.
+- [ ] Multi-output matrix operations.
+- [ ] Specialized matrix tails.
+- [ ] Adaptive small-batch and irregular-shape implementations.
+- [ ] Hardware-derived selection tables.
+
+## Part IV — Workload-driven compiler capabilities
+
+### Phase 14. Quantized GEMV optimization
+
+**Status — Partial, critical for decode**
+
+The matched Q8 benchmark shows approximately **1% geometric-mean
+improvement** from the recent compiler changes. Loom beat the fastest
+tested HIP reference on four of eight shapes.
+
+- [ ] General activation reuse across output rows.
+- [ ] Optimized weight-streaming schedules.
+- [ ] Automatic fused weight decoding.
+- [ ] Fused dequantization and accumulation.
+- [ ] Comprehensive packed scale extraction.
+- [ ] Direct packed arithmetic for additional quantization representations.
+- [ ] Adaptive subgroup and workgroup reduction selection.
+- [ ] Automatic multi-row workgroup generation.
+- [ ] Long-K and short-K specialization.
+- [ ] General projection fusion.
+- [ ] Narrow-output specialization.
+- [ ] Sustainable bandwidth qualification for each deployed quantization format.
+
+### Phase 15. MoE and sparse execution optimization
+
+**Status — Early implementation, critical for prefill**
+
+The AITER measurements established that different execution strategies
+win at different token counts. Loom still needs to discover and generate
+those alternatives automatically. The affine INT4 reference and the
+deployed MXFP4 experts require separate crossover measurements.
+
+- [ ] General sparse execution recognition.
+- [ ] Live-row compaction.
+- [ ] Whole-dispatch empty-work elimination.
+- [ ] Expert grouping and scheduling.
+- [ ] Routing and top-k fusion.
+- [ ] Gather-compute-scatter fusion.
+- [ ] Shared activation preparation.
+- [ ] Expert weight reuse.
+- [ ] Adaptive grouped matrix generation.
+- [ ] Dynamic expert work distribution.
+- [ ] Padding-aware irregular workload planning.
+- [ ] Elimination of redundant inactive-row computation across complete regions.
+
+### Phase 16. Recurrent and attention optimization
+
+**Status — Early implementation**
+
+The recurrent-state microbenchmarks achieved approximately **3.7×**
+improvement. The complete production recurrent and attention transformations
+remain outstanding.
+
+#### Recurrent computation
+
+- [ ] General recurrent-state residency across operations.
+- [ ] Automatic chunked execution.
+- [ ] Parallel prefix generation.
+- [ ] Associative scan recognition and lowering.
+- [ ] General recurrent update fusion.
+- [ ] State traffic elimination across chunks.
+- [ ] Numerically qualified matrix-based recurrence transformation.
+
+#### Attention
+
+- [ ] Complete tiled attention recognition.
+- [ ] Sparse attention indexing optimization.
+- [ ] Fused score computation.
+- [ ] Online softmax generation.
+- [ ] Selection and reduction fusion.
+- [ ] KV-cache layout and traversal optimization.
+- [ ] Query and key reuse.
+- [ ] Adaptive split and merge planning.
+- [ ] Context-length specialization.
+- [ ] Independent numerical qualification of alternative reduction algorithms.
+
+## Part V — Execution graph and distributed optimization
+
+### Phase 17. Whole-region execution planning
+
+**Status — Early implementation, critical**
+
+The current planner optimizes endpoint-disjoint pairs within a maximum
+distance of three launches. The planned whole-region solver needs to
+consider complete dependency graphs.
+
+- [ ] Complete region dependency DAG.
+- [ ] Intermediate lifetime analysis.
+- [ ] Memory placement planning.
+- [ ] Region-wide resource estimation.
+- [ ] Synchronization and communication representation.
+- [ ] Available parallelism analysis.
+- [ ] Multi-operation fusion-boundary selection.
+- [ ] Recomputation versus materialization decisions.
+- [ ] Independent computation overlap planning.
+- [ ] Workgroup mapping across regions.
+- [ ] Communication-boundary selection.
+- [ ] Region-level implementation selection.
+
+### Phase 18. Dispatch and scheduling architecture
+
+**Status — Partial, critical**
+
+Command-buffer replay and independent dispatch grouping exist. The tested
+overlap configuration regressed and remains opt-in.
+
+- [ ] More aggressive command graph consolidation.
+- [ ] Reusable execution schedules across compatible requests.
+- [ ] Larger submission batches.
+- [ ] General redundant dispatch-barrier elimination.
+- [ ] Device-side execution planning.
+- [ ] Persistent GPU execution.
+- [ ] Persistent workgroups.
+- [ ] GPU-resident scheduling.
+- [ ] Dynamic dispatch-count elimination.
+- [ ] Reduced host-device interaction.
+- [ ] Cross-rank scheduling coordination.
+- [ ] Demonstrably profitable concurrent dispatch execution.
+
+### Phase 19. Multi-GPU optimization
+
+**Status — Partial, critical**
+
+The vLLM reference demonstrated **46.19 µs** for a four-rank,
+393,216-element two-stage FP32 all-reduce. The corresponding original
+Loom host-coherent implementation took **659.83 µs**. Placement and
+algorithm differences both contribute to that gap. The comparison does
+not predict the serving gain over Loom's opt-in peer placement.
+
+#### Compiler
+
+- [ ] Sharding-aware dependency analysis.
+- [ ] General collective recognition.
+- [ ] Communication volume costing.
+- [ ] Collective fusion.
+- [ ] Communication scheduling.
+- [ ] Computation and communication overlap.
+- [ ] Distributed layout propagation.
+- [ ] Redundant distributed synchronization elimination.
+- [ ] Reduction placement.
+- [ ] Automatic tensor-parallel planning.
+
+#### Runtime
+
+- [ ] Direct rank-local peer-input collective implementations.
+- [ ] Adaptive one-stage versus two-stage reduction selection.
+- [ ] Optimized reduce-scatter and all-gather.
+- [ ] Topology-aware peer placement.
+- [ ] Pipelined collective execution.
+- [ ] Further host-coherent traffic elimination.
+- [ ] Rank-skew minimization.
+- [ ] GPU-side synchronization where hardware supports it.
+- [ ] Automatic safe adoption of profitable peer placement.
+
+### Phase 20. Advanced execution strategies
+
+**Status — Early implementation**
+
+Adaptive draft backoff and accounting exist. Full-model speculative
+performance remains unmeasured.
+
+- [ ] Persistent execution regions.
+- [ ] Multi-operation GPU programs.
+- [ ] Device-resident intermediate state across dispatches.
+- [ ] Cross-layer data reuse.
+- [ ] Adaptive execution geometry.
+- [ ] Verification-batch optimization.
+- [ ] Full-model speculative decoding integration and qualification.
+- [ ] Multi-token prediction integration.
+- [ ] Dynamic execution strategy selection.
+- [ ] Accepted-token throughput measurement on the deployed model.
+
+## Part VI — Automatic tuning and qualification
+
+### Phase 21. Target-aware tuning framework
+
+**Status — Partial**
+
+Current tools can compare compiler builds, launch modes and placement
+configurations. Automatic generation and selection of arbitrary kernel
+schedules remains incomplete.
+
+- [ ] General feature extraction for computational idioms, shapes, layouts and quantization.
+- [ ] Automatic candidate schedule generation.
+- [ ] Workgroup and wave-count tuning.
+- [ ] Register and matrix tile tuning.
+- [ ] Vector-width tuning.
+- [ ] Pipeline-depth and prefetch-distance tuning.
+- [ ] Unroll-factor tuning across production kernels.
+- [ ] Split-K tuning.
+- [ ] Memory layout and placement tuning.
+- [ ] Collective algorithm tuning.
+- [ ] Hardware-derived cost coefficients.
+- [ ] General validated tuning tables consumed directly by the JIT.
+- [ ] Deterministic fallback for unseen workload classes.
+
+### Phase 22. Diagnostics and regression prevention
+
+**Status — Substantial infrastructure, incomplete qualification**
+
+#### Diagnostics
+
+- [ ] Complete implementation alternatives for every candidate.
+- [ ] Detailed predicted execution cost breakdown.
+- [ ] Estimated versus observed memory savings.
+- [ ] Predicted versus actual resource consumption.
+- [ ] Detailed fallback explanations across all optimization families.
+- [ ] Prediction accuracy tracking.
+
+#### Qualification
+
+- [ ] Resolve frozen Round 40 prefill regressions.
+- [ ] Resolve Round 46 prefix-decode regression.
+- [ ] Establish repeatable end-to-end fusion gains.
+- [ ] Full W1–W5 workload qualification.
+- [ ] Hardware regression coverage for every new implementation family.
+- [ ] Production-scale numerical validation beyond generated output digests.
+- [ ] Additional unmodified upstream models.
+- [ ] Cross-target portability qualification.
+- [ ] Continuous compilation-time and memory regression enforcement.
+- [ ] Reach the 400 decode and 4,000 prefill tok/s performance objectives.
+
+## Remaining work prioritized by actual measurements
+
+The [hardware profiles](../tools/mi100/README.md#dispatch-time-by-launch-geometry)
+identify the following largest individual costs. Each entry sums all
+occurrences in the graph and averages over rank submissions.
+
+| Decode operation | Measured time per step |
+|---|---:|
+| All-reduce | 1.425 ms |
+| Tiled Q8 GEMV | 0.921 ms |
+| Grouped MXFP4 GEMV | 0.832 ms |
+| **Combined** | **3.178 ms** |
+| **Entire decode target** | **2.500 ms** |
+
+| Prefill operation | Measured time per 512-token chunk |
+|---|---:|
+| Grouped MXFP4 matrix multiplication | 64.436 ms |
+| Large all-reduce | 54.827 ms |
+| Chunked recurrence | 39.161 ms |
+| **Combined** | **158.424 ms** |
+| **Entire prefill target** | **128.000 ms** |
+
+Collective durations include rank waiting. The measured submissions showed
+no overlap. The three largest operations in each graph already exceed
+the entire latency budget for that graph.
+
+## Recommended remaining implementation order
+
+| Priority | Work | Phases |
+|---|---|---|
+| P0 | Direct XGMI collectives and communication scheduling | 19 |
+| P0 | Quantized GEMV generation and adaptive execution geometry | 14 |
+| P0 | Whole-region planning and dispatch elimination | 17, 18 |
+| P0 | General computational fusion and intermediate elimination | 4–8 |
+| P0 | Adaptive grouped MXFP4 and sparse execution | 13, 15 |
+| P1 | Recurrent and attention algorithm generation | 16 |
+| P1 | MFMA pipeline and matrix tiling improvements | 13 |
+| P1 | Register allocation, scheduling and memory hierarchy | 9–12 |
+| P1 | Automatic schedule generation and hardware tuning | 21 |
+| P2 | Persistent execution and advanced decoding | 20 |
+| Continuous | Measurement, correctness and regression prevention | 1–3, 22 |
+
+## Evidence
+
+- [Benchmark report and reproduction instructions](../tools/mi100/README.md)
+- [Full-model measurements](../tools/mi100/results/2026-12-28-c1.csv)
+- [Per-request timings](../tools/mi100/results/2026-12-28-c1-timings.csv)
+- [Compiler microbenchmarks](../tools/mi100/results/2026-12-28-micro.csv)
+- [Kernel geometry and timing measurements](../tools/mi100/results/2026-12-28-shapes.csv)
+- [Q8 reference comparisons](../tools/mi100/results/2026-12-28-q8-matched.csv)
+- [Four-GPU collective comparisons](../tools/mi100/results/2026-12-28-allreduce.csv)
+- [MoE reference comparisons](../tools/mi100/results/2026-12-28-moe.csv)
+- [Paged attention reference and diagnostic results](../tools/mi100/README.md#paged-int8-attention-on-gfx908)
+
+The original plan is still substantially unfinished. The compiler now has
+useful foundations, several demonstrated optimizations, and much better
+measurement infrastructure. The largest remaining engineering task is
+making Loom automatically generate and select the advanced computational
+implementations demonstrated by the reference projects.
