@@ -57,6 +57,8 @@ struct loom_runtime_native_domain_t {
   loom_runtime_native_domain_t* next;
   // Complete immutable compilation policy; retains its profile.
   loom_runtime_native_domain_options_t options;
+  // Owned copy of |options.disabled_passes_key|, or NULL.
+  char* disabled_passes_key_storage;
   // Serializes artifact and image indexing, references, and publication.
   iree_slim_mutex_t mutex;
   // Weak exact-input index, independent of device loading.
@@ -197,6 +199,8 @@ static bool loom_runtime_native_domain_equal(
          lhs->sanitizer_flags == rhs->sanitizer_flags &&
          lhs->sanitizer_reporting_mode == rhs->sanitizer_reporting_mode &&
          iree_string_view_equal(lhs->artifact_format, rhs->artifact_format) &&
+         iree_string_view_equal(lhs->disabled_passes_key,
+                                rhs->disabled_passes_key) &&
          loomc_target_profile_equal(lhs->profile, rhs->profile);
 }
 
@@ -218,13 +222,36 @@ iree_status_t loom_runtime_native_domain_acquire(
     status = iree_allocator_malloc(cache->host_allocator, sizeof(*domain),
                                    (void**)&domain);
     if (iree_status_is_ok(status)) {
+      // Copy the omitted-pass key before the domain is published, so a
+      // failed copy never leaves an unreferenced domain in the cache.
+      domain->disabled_passes_key_storage = NULL;
+      if (!iree_string_view_is_empty(options->disabled_passes_key)) {
+        status = iree_allocator_malloc(
+            cache->host_allocator, options->disabled_passes_key.size,
+            (void**)&domain->disabled_passes_key_storage);
+        if (iree_status_is_ok(status)) {
+          memcpy(domain->disabled_passes_key_storage,
+                 options->disabled_passes_key.data,
+                 options->disabled_passes_key.size);
+        }
+      }
+    }
+    if (iree_status_is_ok(status)) {
       iree_atomic_ref_count_init(&domain->ref_count);
       domain->cache = cache;
       domain->options = *options;
+      if (domain->disabled_passes_key_storage != NULL) {
+        domain->options.disabled_passes_key = iree_make_string_view(
+            domain->disabled_passes_key_storage,
+            options->disabled_passes_key.size);
+      }
       loomc_target_profile_retain(domain->options.profile);
       iree_slim_mutex_initialize(&domain->mutex);
       domain->next = cache->domains;
       cache->domains = domain;
+    } else {
+      iree_allocator_free(cache->host_allocator, domain);
+      domain = NULL;
     }
   }
   *out_domain = domain;
@@ -250,6 +277,8 @@ void loom_runtime_native_domain_release(loom_runtime_native_domain_t* domain) {
   if (last) {
     iree_allocator_free(cache->host_allocator, domain->artifacts.buckets);
     iree_allocator_free(cache->host_allocator, domain->images.buckets);
+    iree_allocator_free(cache->host_allocator,
+                        domain->disabled_passes_key_storage);
     loomc_target_profile_release(domain->options.profile);
     iree_slim_mutex_deinitialize(&domain->mutex);
     iree_allocator_free(cache->host_allocator, domain);

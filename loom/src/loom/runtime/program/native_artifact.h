@@ -39,6 +39,10 @@ typedef struct loom_runtime_native_domain_options_t {
   loomc_sanitizer_flags_t sanitizer_flags;
   // Validated target assertion reporting behavior.
   loomc_sanitizer_reporting_mode_t sanitizer_reporting_mode;
+  // Canonical sorted list of the pass keys omitted from the pipeline that
+  // produced this domain's artifacts. Empty omits nothing. |acquire| copies
+  // it into storage owned by the domain.
+  iree_string_view_t disabled_passes_key;
 } loom_runtime_native_domain_options_t;
 
 iree_status_t loom_runtime_native_cache_allocate(

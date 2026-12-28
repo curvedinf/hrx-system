@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
   IREE_CHECK_OK(
       loom_runtime_jit_create(loom_runtime_device_handle(device),
                               loom_runtime_device_dispatch_queue(device), host,
-                              &sources, nullptr, &report, system, &jit));
+                              &sources, nullptr, /*disabled_passes=*/nullptr, &report, system, &jit));
   loom_runtime_jit_stage_t* stage = nullptr;
   IREE_CHECK_OK(loom_runtime_jit_compile(jit, iree_make_cstring_view(argv[2]),
                                          &config, &stage));

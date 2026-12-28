@@ -11,11 +11,15 @@
 #include "iree/base/tooling/flags.h"
 #include "iree/io/file_contents.h"
 #include "iree/tooling/device_flags.h"
+#include "loom/tooling/cli/loomc_options.h"
 #include "loom/tooling/cli/sanitizer_flags.h"
 
 IREE_FLAG(string, launch_fusion, "both",
           "Command compiler launch fusion: off, analyze, horizontal, vertical, "
           "both, overlap (without fusion), both-overlap.");
+IREE_FLAG_LIST(string, disable_pass,
+               "Pass key omitted from every kernel pipeline. Repeat for "
+               "multiple passes. A key no pipeline runs fails the request.");
 IREE_FLAG(int32_t, collective_control_bytes, 0,
           "Size of the collective arena prefix requiring system atomic access. "
           "A positive value enables device-local peer placement for the "
@@ -245,6 +249,13 @@ iree_status_t loom_serve_device_group_allocate(
   const loomc_sanitizer_options_t* sanitizer = NULL;
   IREE_RETURN_IF_ERROR(loom_tooling_cli_loomc_sanitizer_options_from_flags(
       &sanitizer_storage, &sanitizer));
+  // The descriptor stands alone; the device links it ahead of the sanitizer.
+  loomc_disabled_pass_options_t disabled_pass_storage;
+  const iree_flag_string_list_t disabled_passes = FLAG_disable_pass_list();
+  const loomc_disabled_pass_options_t* disabled_passes_options =
+      loom_tooling_cli_make_loomc_disabled_pass_options(
+          disabled_passes.count, disabled_passes.values, /*next=*/NULL,
+          &disabled_pass_storage);
   bool retain_profile_metadata = false;
   IREE_RETURN_IF_ERROR(
       iree_hal_profiling_from_flags_requires_retained_command_buffer_metadata(
@@ -302,6 +313,7 @@ iree_status_t loom_serve_device_group_allocate(
     options[i].driver = drivers[driver_index].handle;
     options[i].retain_profile_metadata = retain_profile_metadata;
     options[i].kernel_sanitizer = sanitizer;
+    options[i].kernel_disabled_passes = disabled_passes_options;
     options[i].collective_control_bytes =
         (uint32_t)FLAG_collective_control_bytes;
     options[i].collective_slots = (uint32_t)FLAG_collective_slots;
@@ -330,6 +342,7 @@ iree_status_t loom_serve_device_group_allocate(
   for (iree_host_size_t i = 0; i < configuration->count; ++i) {
     options[i].driver = NULL;
     options[i].kernel_sanitizer = NULL;
+    options[i].kernel_disabled_passes = NULL;
   }
   return status;
 }

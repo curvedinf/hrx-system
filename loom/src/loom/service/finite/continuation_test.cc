@@ -102,7 +102,7 @@ class ContinuingSource {
     IREE_RETURN_IF_ERROR(loom_runtime_jit_create(
         loom_runtime_device_handle(device),
         loom_runtime_device_dispatch_queue(device),
-        loom_runtime_device_host(device), &sources, nullptr, &report_,
+        loom_runtime_device_host(device), &sources, nullptr, /*disabled_passes=*/nullptr, &report_,
         iree_allocator_system(), &jit_));
     loom_runtime::testing::loom_runtime_test_compilation_t compilation;
     compilation.jit = jit_;

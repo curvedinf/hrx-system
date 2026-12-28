@@ -190,7 +190,7 @@ class SharedJitTest : public loom_runtime::testing::JitTest {
         loom_runtime_device_handle(peer_device_),
         loom_runtime_device_dispatch_queue(peer_device_),
         loom_runtime_device_host(peer_device_), &sources, sanitizer,
-        &peer_report_, host_allocator_, &peer_);
+        /*disabled_passes=*/nullptr, &peer_report_, host_allocator_, &peer_);
   }
 
   void Execute(loom_runtime_jit_stage_t* stage, bool peer) {

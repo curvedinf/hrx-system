@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
   IREE_CHECK_OK(loom_runtime_jit_create(
       loom_runtime_device_handle(device),
       loom_runtime_device_dispatch_queue(device), host, &sources, nullptr,
-      &report, host_allocator, &jit));
+      /*disabled_passes=*/nullptr, &report, host_allocator, &jit));
   const loomc_config_binding_t config_bindings[] = {
       {loomc_make_cstring_view("increment.groups"),
        loomc_make_cstring_view("2")},

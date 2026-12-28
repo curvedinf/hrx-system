@@ -129,7 +129,7 @@ class ControlTest
         .values = providers,
     };
     IREE_ASSERT_OK(loom_runtime_jit_create(device_, dispatch, host_, &sources,
-                                           nullptr, &compilation_,
+                                           nullptr, /*disabled_passes=*/nullptr, &compilation_,
                                            host_allocator_, &jit_));
     IREE_ASSERT_OK(
         Prepare(family, "prefill_to_decode", nullptr, &commands_[0]));

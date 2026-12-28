@@ -15,6 +15,7 @@
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 #include "loomc/sanitizer.h"
+#include "loomc/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +58,10 @@ typedef struct loom_runtime_device_options_t {
   // Standalone compiler policy for all kernels on this device, copied at
   // creation. NULL leaves checks and reporting at their compiler defaults.
   const loomc_sanitizer_options_t* kernel_sanitizer;
+  // Standalone descriptor naming passes omitted from every kernel pipeline on
+  // this device, copied at creation. NULL disables nothing. Borrowed key
+  // storage must outlive the device.
+  const loomc_disabled_pass_options_t* kernel_disabled_passes;
   // Opt in to peer payload storage. All system-scope control words must
   // fall in this prefix. Zero preserves the full coherent arena.
   uint32_t collective_control_bytes;

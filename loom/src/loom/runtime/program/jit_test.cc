@@ -50,7 +50,7 @@ class JitConcurrentTest : public JitTest {
     };
     IREE_ASSERT_OK(loom_runtime_jit_create(
         device_, dispatch_, loom_runtime_device_host(device_owner_), &sources,
-        nullptr, &compilation_, {this, Allocate}, &jit_));
+        nullptr, /*disabled_passes=*/nullptr, &compilation_, {this, Allocate}, &jit_));
   }
 
   void HoldParents() {
@@ -545,6 +545,7 @@ TEST_P(JitTest, StageCacheSeparatesChecksAndReportingMode) {
   checked.checks = LOOMC_SANITIZER_CHECK_VALUE;
   const loomc_sanitizer_options_t* policies[] = {nullptr, &trap, &checked,
                                                  &trap};
+  const loomc_disabled_pass_options_t* disabled[IREE_ARRAYSIZE(policies)] = {};
   loom_runtime_jit_cache_t* cache = nullptr;
   IREE_ASSERT_OK(loom_runtime_jit_cache_allocate(
       loom_runtime_device_handle(device_owner_),
@@ -557,7 +558,7 @@ TEST_P(JitTest, StageCacheSeparatesChecksAndReportingMode) {
     loom_runtime_jit_t* catalog = nullptr;
     iree_status_t status = loom_runtime_jit_create_cached(
         cache, loom_runtime_device_host(device_owner_), &sources, policies[i],
-        &report, &catalog);
+        disabled[i], &report, &catalog);
     if (iree_status_is_ok(status)) {
       status = loom_runtime_jit_compile(catalog, IREE_SV("advance_groups"),
                                         &config, &stages[i]);
@@ -572,6 +573,112 @@ TEST_P(JitTest, StageCacheSeparatesChecksAndReportingMode) {
   for (auto* stage : stages) {
     loom_runtime_jit_stage_free(stage);
   }
+  loom_runtime_jit_cache_free(cache);
+}
+
+// Distinct omitted-pass sets name distinct compilation generations even
+// with identical sources and sanitizer policy, while key order does not.
+TEST_P(JitTest, StageCacheSeparatesDisabledPasses) {
+  const iree_string_view_t providers[] = {IREE_SV("config.loom"),
+                                          IREE_SV("stage.loom")};
+  const loom_runtime_sources_t sources = {
+      .base_directory = iree_make_cstring_view(directory_.c_str()),
+      .count = IREE_ARRAYSIZE(providers),
+      .values = providers,
+  };
+  const loomc_config_options_t config = {
+      nullptr, 0, {}, LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED};
+  const loomc_string_view_t cse_only[] = {loomc_make_cstring_view("cse")};
+  const loomc_string_view_t both[] = {loomc_make_cstring_view("cse"),
+                                      loomc_make_cstring_view("canonicalize")};
+  const loomc_string_view_t both_reordered[] = {
+      loomc_make_cstring_view("canonicalize"), loomc_make_cstring_view("cse")};
+  const loomc_disabled_pass_options_t first = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(first),
+      .keys = cse_only,
+      .count = IREE_ARRAYSIZE(cse_only),
+  };
+  const loomc_disabled_pass_options_t second = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(second),
+      .keys = both,
+      .count = IREE_ARRAYSIZE(both),
+  };
+  const loomc_disabled_pass_options_t reordered = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(reordered),
+      .keys = both_reordered,
+      .count = IREE_ARRAYSIZE(both_reordered),
+  };
+  const loomc_disabled_pass_options_t* policies[] = {nullptr, &first, &second,
+                                                     &reordered, &first};
+  loom_runtime_jit_cache_t* cache = nullptr;
+  IREE_ASSERT_OK(loom_runtime_jit_cache_allocate(
+      loom_runtime_device_handle(device_owner_),
+      loom_runtime_device_dispatch_queue(device_owner_), host_allocator_,
+      &cache));
+  loom_runtime_jit_stage_t* stages[IREE_ARRAYSIZE(policies)] = {};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(policies); ++i) {
+    SCOPED_TRACE(i);
+    loom_runtime_compilation_report_t report = {};
+    loom_runtime_jit_t* catalog = nullptr;
+    iree_status_t status = loom_runtime_jit_create_cached(
+        cache, loom_runtime_device_host(device_owner_), &sources, nullptr,
+        policies[i], &report, &catalog);
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_jit_compile(catalog, IREE_SV("advance_groups"),
+                                        &config, &stages[i]);
+    }
+    IREE_EXPECT_OK(status);
+    loom_runtime_jit_release(catalog);
+  }
+  EXPECT_NE(stages[0], stages[1]);
+  EXPECT_NE(stages[1], stages[2]);
+  EXPECT_NE(stages[0], stages[2]);
+  EXPECT_EQ(stages[2], stages[3]);
+  EXPECT_EQ(stages[1], stages[4]);
+  for (auto* stage : stages) {
+    loom_runtime_jit_stage_free(stage);
+  }
+  loom_runtime_jit_cache_free(cache);
+}
+
+// A descriptor that chains another option cannot take part in the identity
+// of a serving generation, so it is rejected before any compilation.
+TEST_P(JitTest, DisabledPassesMustBeStandalone) {
+  const iree_string_view_t providers[] = {IREE_SV("config.loom"),
+                                          IREE_SV("stage.loom")};
+  const loom_runtime_sources_t sources = {
+      .base_directory = iree_make_cstring_view(directory_.c_str()),
+      .count = IREE_ARRAYSIZE(providers),
+      .values = providers,
+  };
+  const loomc_sanitizer_options_t chained = {
+      .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
+      .structure_size = sizeof(chained),
+  };
+  const loomc_string_view_t keys[] = {loomc_make_cstring_view("cse")};
+  const loomc_disabled_pass_options_t descriptor = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(descriptor),
+      .next = &chained,
+      .keys = keys,
+      .count = IREE_ARRAYSIZE(keys),
+  };
+  loom_runtime_jit_cache_t* cache = nullptr;
+  IREE_ASSERT_OK(loom_runtime_jit_cache_allocate(
+      loom_runtime_device_handle(device_owner_),
+      loom_runtime_device_dispatch_queue(device_owner_), host_allocator_,
+      &cache));
+  loom_runtime_compilation_report_t report = {};
+  loom_runtime_jit_t* catalog = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_jit_create_cached(
+          cache, loom_runtime_device_host(device_owner_), &sources, nullptr,
+          &descriptor, &report, &catalog));
+  EXPECT_EQ(catalog, nullptr);
   loom_runtime_jit_cache_free(cache);
 }
 
@@ -680,7 +787,7 @@ TEST_P(JitTest, SourceFailureOutlivesUnconstructedCatalogAndVm) {
   };
   auto status = loom_runtime_jit_create(
       device_, dispatch_, loom_runtime_device_host(device_owner_), &sources,
-      nullptr, &report, host_allocator_, &invalid);
+      nullptr, /*disabled_passes=*/nullptr, &report, host_allocator_, &invalid);
   EXPECT_NE(iree_status_code(status), IREE_STATUS_OK);
   EXPECT_EQ(invalid, nullptr);
   EXPECT_GT(report.severities[LOOMC_DIAGNOSTIC_SEVERITY_ERROR], 0u);
@@ -726,7 +833,7 @@ TEST_P(JitTest, CompletedCatalogsRetireWithoutClosingSharedCompilerQueue) {
       .values = providers,
   };
   IREE_ASSERT_OK(loom_runtime_jit_create(device_, dispatch_, host, &sources,
-                                         nullptr, &peer_report, host_allocator_,
+                                         nullptr, /*disabled_passes=*/nullptr, &peer_report, host_allocator_,
                                          &peer));
   const loomc_config_options_t config = {
       nullptr, 0, {}, LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED};

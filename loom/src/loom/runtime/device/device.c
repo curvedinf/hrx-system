@@ -39,6 +39,9 @@ struct loom_runtime_device_t {
   // Owned standalone policy used to provision HAL and compile every catalog.
   // LOOMC_STRUCTURE_TYPE_NONE means no compiler override.
   loomc_sanitizer_options_t kernel_sanitizer;
+  // Owned copy of the omitted-pass descriptor. LOOMC_STRUCTURE_TYPE_NONE
+  // means no pass is omitted. Key storage stays borrowed from the caller.
+  loomc_disabled_pass_options_t kernel_disabled_passes;
 };
 
 struct loom_runtime_shared_arena_t {
@@ -128,6 +131,14 @@ static iree_status_t loom_runtime_device_open(
           "serving kernel sanitizer options must be a standalone descriptor");
     }
     device->kernel_sanitizer = *options->kernel_sanitizer;
+  }
+  if (options->kernel_disabled_passes) {
+    if (options->kernel_disabled_passes->next) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "serving disabled pass options must be a standalone descriptor");
+    }
+    device->kernel_disabled_passes = *options->kernel_disabled_passes;
   }
   return iree_hal_driver_create_device_by_uri(
       options->driver, options->uri, &params, device->owner->host_allocator,
@@ -1048,6 +1059,11 @@ iree_status_t loom_runtime_device_create_jit(
       device->kernel_sanitizer.type == LOOMC_STRUCTURE_TYPE_NONE
           ? NULL
           : &device->kernel_sanitizer;
+  const loomc_disabled_pass_options_t* disabled_passes =
+      device->kernel_disabled_passes.type == LOOMC_STRUCTURE_TYPE_NONE
+          ? NULL
+          : &device->kernel_disabled_passes;
   return loom_runtime_jit_create_cached(device->jit_cache, device->owner->host,
-                                        sources, sanitizer, report, out_jit);
+                                        sources, sanitizer, disabled_passes,
+                                        report, out_jit);
 }

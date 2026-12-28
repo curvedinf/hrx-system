@@ -170,8 +170,62 @@ static void loom_runtime_jit_compiler_deinitialize(
   loomc_target_environment_release(compiler->environment);
 }
 
+// Builds the canonical spelling of the omitted pass keys: sorted, unique and
+// length-framed, so the identity never depends on flag order or duplicates.
+static iree_status_t loom_runtime_jit_disabled_passes_key(
+    const loomc_disabled_pass_options_t* disabled_passes,
+    iree_allocator_t host_allocator, iree_string_builder_t* builder,
+    iree_string_view_t* out_key) {
+  *out_key = iree_string_view_empty();
+  if (disabled_passes == NULL) {
+    return iree_ok_status();
+  }
+  if (disabled_passes->type != LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS ||
+      disabled_passes->next != NULL || disabled_passes->count == 0 ||
+      disabled_passes->keys == NULL) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "serving disabled pass options must be a standalone descriptor naming "
+        "at least one pass");
+  }
+  iree_string_view_t* sorted = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      host_allocator, disabled_passes->count, sizeof(*sorted),
+      (void**)&sorted));
+  for (loomc_host_size_t i = 0; i < disabled_passes->count; ++i) {
+    sorted[i] = iree_string_view_from_loomc(disabled_passes->keys[i]);
+    loomc_host_size_t j = i;
+    while (j > 0 && iree_string_view_compare(sorted[j - 1], sorted[j]) > 0) {
+      const iree_string_view_t swap = sorted[j - 1];
+      sorted[j - 1] = sorted[j];
+      sorted[j] = swap;
+      --j;
+    }
+  }
+  iree_status_t status = iree_ok_status();
+  for (loomc_host_size_t i = 0;
+       iree_status_is_ok(status) && i < disabled_passes->count; ++i) {
+    if (i != 0 && iree_string_view_equal(sorted[i - 1], sorted[i])) {
+      continue;
+    }
+    status = iree_string_builder_append_format(builder, "%" PRIhsz ":%.*s",
+                                               sorted[i].size,
+                                               (int)sorted[i].size,
+                                               sorted[i].data);
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_string_builder_deinitialize(builder);
+  }
+  iree_allocator_free(host_allocator, sorted);
+  if (iree_status_is_ok(status)) {
+    *out_key = iree_string_builder_view(builder);
+  }
+  return status;
+}
+
 static iree_status_t loom_runtime_jit_compiler_initialize(
     const loomc_sanitizer_options_t* sanitizer,
+    const loomc_disabled_pass_options_t* disabled_passes,
     loomc_target_control_flow_lowering_t control_flow_lowering,
     loom_runtime_compilation_report_t* report,
     loom_runtime_jit_compiler_t* compiler, iree_allocator_t host_allocator) {
@@ -186,8 +240,17 @@ static iree_status_t loom_runtime_jit_compiler_initialize(
   IREE_RETURN_IF_ERROR(iree_status_from_loomc(
       loomc_compiler_create(compiler->context, NULL, ca, &compiler->compiler)));
   loomc_result_t* result = NULL;
+  // The descriptor leads the option chain so the sanitizer link stays on it.
+  // The chain is read before this function returns.
+  loomc_disabled_pass_options_t chained = {0};
+  const void* chain = sanitizer;
+  if (disabled_passes != NULL) {
+    chained = *disabled_passes;
+    chained.next = sanitizer;
+    chain = &chained;
+  }
   const loomc_target_pipeline_options_t pipeline_options = {
-      .next = sanitizer, .control_flow_lowering = control_flow_lowering};
+      .next = chain, .control_flow_lowering = control_flow_lowering};
   const loomc_status_t status = loomc_pass_program_create_from_target_pipeline(
       compiler->context, &pipeline_options, ca, &compiler->pipeline, &result);
   return loom_runtime_compilation_result(status, result, report);
@@ -221,7 +284,8 @@ static void loom_runtime_jit_identity_update_u64(loom_sha256_state_t* identity,
 static void loom_runtime_jit_identity_initialize(
     const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
-    const loom_runtime_target_t* target, loom_sha256_state_t* out_identity) {
+    iree_string_view_t disabled_passes_key, const loom_runtime_target_t* target,
+    loom_sha256_state_t* out_identity) {
   loom_sha256_initialize(out_identity);
   loom_runtime_jit_identity_update_view(
       out_identity, IREE_SV("loom.serve.compilation-generation.v2"));
@@ -245,6 +309,7 @@ static void loom_runtime_jit_identity_initialize(
                                        sanitizer ? sanitizer->flags : 0);
   loom_runtime_jit_identity_update_u64(
       out_identity, sanitizer ? sanitizer->reporting_mode : 0);
+  loom_runtime_jit_identity_update_view(out_identity, disabled_passes_key);
   loom_runtime_jit_identity_update_u64(out_identity, sources->count);
   if (sources->card) {
     const loom_model_selection_t* selection =
@@ -393,10 +458,17 @@ static iree_status_t loom_runtime_jit_create_impl(
     iree_hal_queue_t* dispatch, loom_runtime_host_t* host,
     const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
+    const loomc_disabled_pass_options_t* disabled_passes,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     loom_runtime_jit_t** out_jit) {
   *out_jit = NULL;
   loom_runtime_jit_t* jit = NULL;
+  iree_string_builder_t disabled_passes_builder;
+  iree_string_builder_initialize(host_allocator, &disabled_passes_builder);
+  iree_string_view_t disabled_passes_key = iree_string_view_empty();
+  IREE_RETURN_IF_ERROR(loom_runtime_jit_disabled_passes_key(
+      disabled_passes, host_allocator, &disabled_passes_builder,
+      &disabled_passes_key));
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*jit), (void**)&jit));
   iree_atomic_ref_count_init(&jit->ref_count);
@@ -443,8 +515,8 @@ static iree_status_t loom_runtime_jit_create_impl(
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_jit_compiler_initialize(
-        sanitizer, target.control_flow_lowering, report, &jit->kernel,
-        host_allocator);
+        sanitizer, disabled_passes, target.control_flow_lowering, report,
+        &jit->kernel, host_allocator);
   }
   if (iree_status_is_ok(status)) {
     // Successful pipeline construction accepts only one sanitizer descriptor;
@@ -456,15 +528,18 @@ static iree_status_t loom_runtime_jit_create_impl(
         .sanitizer_checks = sanitizer ? sanitizer->checks : 0,
         .sanitizer_flags = sanitizer ? sanitizer->flags : 0,
         .sanitizer_reporting_mode = sanitizer ? sanitizer->reporting_mode : 0,
+        .disabled_passes_key = disabled_passes_key,
     };
     status = loom_runtime_native_domain_acquire(native_cache, &options,
                                                 &jit->native_domain);
   }
   loom_sha256_state_t identity;
   if (iree_status_is_ok(status) && cache) {
-    loom_runtime_jit_identity_initialize(sources, sanitizer, &target,
+    loom_runtime_jit_identity_initialize(sources, sanitizer,
+                                         disabled_passes_key, &target,
                                          &identity);
   }
+  iree_string_builder_deinitialize(&disabled_passes_builder);
   loom_sha256_t source_identity;
   if (iree_status_is_ok(status)) {
     status = loom_runtime_source_index_create(
@@ -508,22 +583,25 @@ iree_status_t loom_runtime_jit_create(
     iree_hal_device_t* device, iree_hal_queue_t* dispatch,
     loom_runtime_host_t* host, const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
+    const loomc_disabled_pass_options_t* disabled_passes,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     loom_runtime_jit_t** out_jit) {
   return loom_runtime_jit_create_impl(NULL, device, dispatch, host, sources,
-                                      sanitizer, report, host_allocator,
-                                      out_jit);
+                                      sanitizer, disabled_passes, report,
+                                      host_allocator, out_jit);
 }
 
 iree_status_t loom_runtime_jit_create_cached(
     loom_runtime_jit_cache_t* cache, loom_runtime_host_t* host,
     const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
+    const loomc_disabled_pass_options_t* disabled_passes,
     loom_runtime_compilation_report_t* report, loom_runtime_jit_t** out_jit) {
   return loom_runtime_jit_create_impl(
       cache, loom_runtime_jit_cache_device(cache),
-      loom_runtime_jit_cache_dispatch(cache), host, sources, sanitizer, report,
-      loom_runtime_jit_cache_allocator(cache), out_jit);
+      loom_runtime_jit_cache_dispatch(cache), host, sources, sanitizer,
+      disabled_passes, report, loom_runtime_jit_cache_allocator(cache),
+      out_jit);
 }
 
 loom_runtime_compilation_report_t* loom_runtime_jit_report(
@@ -1799,8 +1877,10 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
   loom_runtime_jit_compiler_t compiler = {.environment = target_environment};
   loomc_target_environment_retain(compiler.environment);
   const loomc_allocator_t ca = loomc_allocator_from_iree(host_allocator);
+  // VM sources describe model logic rather than kernels and keep the whole
+  // pipeline.
   iree_status_t status = loom_runtime_jit_compiler_initialize(
-      NULL, LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG, report, &compiler,
+      NULL, NULL, LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG, report, &compiler,
       host_allocator);
   loomc_workspace_t* workspace = NULL;
   if (iree_status_is_ok(status)) {

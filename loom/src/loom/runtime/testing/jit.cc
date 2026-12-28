@@ -207,7 +207,7 @@ void JitTest::SetUp() {
   };
   IREE_ASSERT_OK(loom_runtime_jit_create(
       device_, dispatch_, loom_runtime_device_host(device_owner_), &sources,
-      nullptr, &compilation_, host_allocator_, &jit_));
+      nullptr, /*disabled_passes=*/nullptr, &compilation_, host_allocator_, &jit_));
 }
 
 void JitTest::TearDown() {

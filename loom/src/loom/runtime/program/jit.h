@@ -14,6 +14,7 @@
 #include "loom/runtime/program/sources.h"
 #include "loomc/config.h"
 #include "loomc/sanitizer.h"
+#include "loomc/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,9 @@ iree_status_t loom_runtime_jit_create(
     iree_hal_device_t* device, iree_hal_queue_t* dispatch,
     loom_runtime_host_t* host, const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
+    // Optional standalone descriptor naming passes omitted from every kernel
+    // pipeline. Its keys take part in the compilation identity.
+    const loomc_disabled_pass_options_t* disabled_passes,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     loom_runtime_jit_t** out_jit);
 
@@ -66,6 +70,9 @@ iree_status_t loom_runtime_jit_create_cached(
     loom_runtime_jit_cache_t* cache, loom_runtime_host_t* host,
     const loom_runtime_sources_t* sources,
     const loomc_sanitizer_options_t* sanitizer,
+    // Optional standalone descriptor naming passes omitted from every kernel
+    // pipeline. Its keys take part in the compilation identity.
+    const loomc_disabled_pass_options_t* disabled_passes,
     loom_runtime_compilation_report_t* report, loom_runtime_jit_t** out_jit);
 
 // Retains catalog ownership without retaining its borrowed host or report.
