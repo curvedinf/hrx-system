@@ -1561,7 +1561,8 @@ static iree_status_t loom_vector_canonicalize_binary_identity(
   // (x >> offset) & mask recovers one unsigned bitfield. An arithmetic shift
   // keeps the same low bits; mask width and offset keep the field in range.
   const int32_t bit_count = loom_scalar_type_bitwidth(element_type);
-  if (op->kind == LOOM_OP_VECTOR_ANDI && bit_count == 32) {
+  if (op->kind == LOOM_OP_VECTOR_ANDI && bit_count == 32 &&
+      loom_type_is_all_static(result_type)) {
     loom_value_id_t shift_value = LOOM_VALUE_ID_INVALID;
     int64_t mask_value = 0;
     if (loom_vector_query_all_exact_i64(rewriter, lhs, &mask_value) &&

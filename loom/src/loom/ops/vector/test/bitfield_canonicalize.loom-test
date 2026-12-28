@@ -74,3 +74,24 @@ func.def @high_field(%words: vector<4xi32>) -> (vector<4xi32>) {
   %field = vector.bitfield.extractu %words {offset = 1, width = 31} : vector<4xi32> -> vector<4xi32>
   func.return %field : vector<4xi32>
 }
+
+// ====
+
+// A dynamic lane shape keeps the shift and mask; only static carriers form the
+// bitfield operation.
+func.def @dynamic_shape(%words: vector<[%count]xi32>, %count: index) -> (vector<[%count]xi32>) {
+  %mask = vector.splati 255 : vector<[%count]xi32>
+  %shift = vector.splati 8 : vector<[%count]xi32>
+  %shifted = vector.shrui %words, %shift : vector<[%count]xi32>
+  %field = vector.andi %shifted, %mask : vector<[%count]xi32>
+  func.return %field : vector<[%count]xi32>
+}
+
+// ----
+func.def @dynamic_shape(%words: vector<[%count]xi32>, %count: index) -> (vector<[%count]xi32>) {
+  %mask = vector.splati 255 : vector<[%count]xi32>
+  %shift = vector.splati 8 : vector<[%count]xi32>
+  %shifted = vector.shrui %words, %shift : vector<[%count]xi32>
+  %field = vector.andi %shifted, %mask : vector<[%count]xi32>
+  func.return %field : vector<[%count]xi32>
+}
