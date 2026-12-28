@@ -738,3 +738,50 @@ done
 ROCR_VISIBLE_DEVICES=0 "$out/source" > "$out/source.csv" || test "$?" = 2
 ROCR_VISIBLE_DEVICES=0 "$out/max" > "$out/max.csv"
 ```
+
+## Sparse expert reference on gfx908
+
+The [expert measurements](results/2026-12-28-moe.csv) compare AITER
+FlyDSL at `c196c597f7` with route alignment from vLLM at `6382985c47`.
+Each synthetic token selects eight distinct experts from a pool of
+eight or 64. Width is 2,048 and hidden size is 128, with INT8 inputs,
+affine INT4 weights and groups of 128. A fused workgroup processes a
+route from input through SwiGLU and down projection. The grouped path
+uses two kernels with 64-row blocks and either reuses a prepared route
+plan or computes the plan on each replay. Timings exclude input and
+weight packing, selection of expert IDs and the final weighted sum.
+
+Each row compares FP16 results in original route order to a host
+calculation with exact integer dot products, rounded activation and
+requantized hidden values. The power-of-two input and weight scales
+remove ambiguity in scaling those dot products. All three strategies
+matched the host in all ten cases. More general weights and scales
+can introduce additional numerical differences.
+
+| Tokens | Active experts | Live / padded routes | Fused µs | Prepared µs | Dynamic µs |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 8 of 64 | 8 / 512 | 94.122 | 154.324 | 172.284 |
+| 16 | 58 of 64 | 128 / 3,712 | 178.704 | 267.866 | 283.887 |
+| 64 | 8 of 8 | 512 / 512 | 307.067 | 172.004 | 197.485 |
+| 64 | 64 of 64 | 512 / 4,096 | 542.233 | 271.367 | 300.307 |
+| 512 | 8 of 8 | 4,096 / 4,096 | 2,190.453 | 309.288 | 320.848 |
+| 512 | 64 of 64 | 4,096 / 6,080 | 3,471.463 | 376.029 | 385.509 |
+
+The fused implementation won at one and 16 tokens. Grouping won at
+64, 256 and 512 tokens even with dynamic alignment. Cost also depended
+on how many experts were active. Each median uses 24 event batches of
+four graph replays, running the strategies in forward and reverse order.
+These results apply to this affine format and geometry. NemoChonk's
+MXFP4 experts require their own crossover measurements.
+
+```bash
+out=$(mktemp -d)
+venv="$PWD/../int8-vllm/.venv"
+export PATH="/opt/rocm/bin:$venv/bin:$PATH"
+export LD_LIBRARY_PATH="/opt/rocm/lib:$venv/lib/python3.12/site-packages/torch/lib"
+export PYTHONPATH="$PWD/../int8-aiter:$PWD/../int8-vllm"
+export OPENBLAS_NUM_THREADS=3 MKL_NUM_THREADS=3 OMP_NUM_THREADS=3
+export TRITON_CACHE_DIR="$out/triton" TORCH_EXTENSIONS_DIR="$out/torch_ext"
+export TORCHINDUCTOR_CACHE_DIR="$out/inductor" VLLM_CACHE_ROOT="$out/vllm_cache"
+ROCR_VISIBLE_DEVICES=0 "$venv/bin/python" -B tools/mi100/moe_reference.py "$out/moe.csv"
+```
