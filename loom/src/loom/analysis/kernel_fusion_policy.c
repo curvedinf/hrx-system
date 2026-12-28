@@ -452,34 +452,64 @@ bool loom_kernel_fusion_select_host_size(const uint32_t first[3],
 
 uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
                                        iree_host_size_t count) {
+  // Bit d records a consumed endpoint d launches before the current site.
+  // Once an endpoint leaves the window, no later edge can refer to it.
+  // Crossing and nested edges are safe: ordering by second site can only
+  // reverse a first endpoint with launches it was proven to commute with.
+  // Bias reachable savings by one to distinguish the empty plan from an
+  // unreachable mask. Site and cost fields are both at most 32 bits.
+  enum { kStates = LOOM_KERNEL_FUSION_PLAN_STATES };
+  static_assert(kStates <= 128, "predecessor and selection must fit in a byte");
+  uint64_t scores[kStates] = {1};
+  uint32_t previous_site = 0;
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_kernel_fusion_edge_t* edge = &edges[i];
+    const uint32_t distance = edge->second_site - edge->first_site;
     IREE_ASSERT_LT(edge->first_site, edge->second_site);
-    IREE_ASSERT(!i || edges[i - 1].second_site <= edge->second_site);
-    // The earlier endpoint may move only if every intervening dispatch
-    // remains in place. Find the best prefix ending before that endpoint.
-    // The bounded window keeps this scan independent of region length.
-    iree_host_size_t prefix = i;
-    while (prefix && edges[prefix - 1].second_site >= edge->first_site) {
-      --prefix;
+    IREE_ASSERT_LE(distance, LOOM_KERNEL_LAUNCH_MAX_DISTANCE);
+    IREE_ASSERT_LE(previous_site, edge->second_site);
+    const uint32_t shift = iree_min(edge->second_site - previous_site,
+                                    LOOM_KERNEL_LAUNCH_MAX_DISTANCE + 1);
+    previous_site = edge->second_site;
+    const uint32_t endpoints = 1u | (1u << distance);
+    uint64_t next[kStates] = {0};
+    for (uint32_t mask = 0; mask < kStates; ++mask) {
+      if (!scores[mask]) {
+        continue;
+      }
+      const uint32_t kept = (mask << shift) & (kStates - 1);
+      // Keep the earlier alternative on equal gain, including when a
+      // competing edge ends at the same site.
+      if (scores[mask] >= next[kept]) {
+        next[kept] = scores[mask];
+        edge->predecessor[kept] = (uint8_t)(mask << 1);
+      }
+      if (!edge->expected_savings_ns || (kept & endpoints)) {
+        continue;
+      }
+      const uint32_t taken = kept | endpoints;
+      const uint64_t gain = scores[mask] + edge->expected_savings_ns;
+      if (gain > next[taken]) {
+        next[taken] = gain;
+        edge->predecessor[taken] = (uint8_t)((mask << 1) | 1);
+      }
     }
-    const uint64_t skip = i ? edges[i - 1].best_prefix_ns : 0;
-    const uint64_t take = (prefix ? edges[prefix - 1].best_prefix_ns : 0) +
-                          edge->expected_savings_ns;
-    edge->selected = take > skip;
-    edge->best_prefix_ns = edge->selected ? take : skip;
+    memcpy(scores, next, sizeof(scores));
   }
-  uint64_t boundary = UINT64_MAX;
+  uint32_t best = 0;
+  for (uint32_t mask = 1; mask < kStates; ++mask) {
+    if (scores[mask] > scores[best]) {
+      best = mask;
+    }
+  }
+  const uint64_t savings = scores[best] - 1;
   for (iree_host_size_t i = count; i > 0; --i) {
     loom_kernel_fusion_edge_t* edge = &edges[i - 1];
-    if (edge->second_site >= boundary) {
-      edge->selected = false;
-    }
-    if (edge->selected) {
-      boundary = edge->first_site;
-    }
+    const uint8_t path = edge->predecessor[best];
+    edge->selected = (path & 1) != 0;
+    best = path >> 1;
   }
-  return count ? edges[count - 1].best_prefix_ns : 0;
+  return savings;
 }
 
 iree_status_t loom_kernel_fusion_policy_decide(

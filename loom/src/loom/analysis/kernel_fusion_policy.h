@@ -128,18 +128,20 @@ typedef struct loom_kernel_fusion_decision_t {
   uint32_t expected_savings_ns;
 } loom_kernel_fusion_decision_t;
 
-// An alternative occupies the full interval [first_site, second_site].
-// The zero-cost baseline leaves both dispatches intact.
+// Every candidate has already proved the first launch can move past all
+// intervening launches. Only its two endpoints are consumed by the rewrite.
+#define LOOM_KERNEL_FUSION_PLAN_STATES \
+  (1u << (LOOM_KERNEL_LAUNCH_MAX_DISTANCE + 1))
 typedef struct loom_kernel_fusion_edge_t {
   uint32_t first_site;
   uint32_t second_site;
   uint32_t expected_savings_ns;
   // Solver scratch and result. Neither is retained in the IR.
-  uint64_t best_prefix_ns;
+  uint8_t predecessor[LOOM_KERNEL_FUSION_PLAN_STATES];
   bool selected;
 } loom_kernel_fusion_edge_t;
 
-// Maximize total savings over nonoverlapping intervals sorted by end site.
+// Maximize total savings over endpoint-disjoint pairs sorted by end site.
 // Emit shorter alternatives first at equal endpoints to prefer them on ties.
 uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
                                        iree_host_size_t count);

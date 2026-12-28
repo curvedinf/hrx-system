@@ -4,9 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import json
 import unittest
 
-from tools.mi100.dispatch_delta import Event, align, compare, decisions
+from tools.mi100.dispatch_delta import Event, align, compare, decisions, summarize
 
 
 class DeltaTest(unittest.TestCase):
@@ -14,6 +15,41 @@ class DeltaTest(unittest.TestCase):
         self.a = Event("first", (2, 1, 2), (64, 1, 1), 10, 17, 70, 1)
         self.b = Event("second", (3, 1, 1), (64, 1, 1), 21, 34, 130, 2)
         self.f = Event("__launch_fusion_4", (7, 1, 1), (64, 1, 1), 10, 29, 190, 1)
+
+    def test_single_capture_preserves_local_clocks_and_asymmetry(self):
+        def record(session, buffer, step, start, name):
+            return json.dumps(
+                dict(
+                    type="dispatch_event",
+                    session_id=session,
+                    command_buffer_id=buffer,
+                    submission_id=step,
+                    valid=True,
+                    duration_scale_available=True,
+                    key=name,
+                    workgroup_count=[8, 1, 1],
+                    workgroup_size=[64, 1, 1],
+                    start_tick=start,
+                    end_tick=start + 10,
+                    duration_ns=400,
+                    command_index=0,
+                )
+            )
+
+        rows = [
+            record(1, 1, 9, 20, "left"),
+            record(2, 4, 12, 5000, "left"),
+            record(2, 4, 13, 5050, "right"),
+        ]
+        paired, single = summarize(rows, 2)["graphs"]
+        self.assertTrue(paired["balanced_ranks"])
+        self.assertEqual(paired["mean_span_ns"], 400)
+        self.assertEqual(paired["kernels"][0]["calls_per_submission"], 1)
+        self.assertFalse(single["balanced_ranks"])
+        with self.assertRaisesRegex(ValueError, "ranks"):
+            summarize(rows, 4)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            summarize(rows + [rows[0]], 2)
 
     def test_attribution_and_aggregate_gap(self):
         report = compare({1: [[self.a, self.b]]}, {1: [[self.f]]})
@@ -78,6 +114,30 @@ class DeltaTest(unittest.TestCase):
         selected[2]["first_grid_x"] = 13
         with self.assertRaisesRegex(ValueError, "grid differs"):
             list(align(before, after, selected))
+
+    def test_crossing_and_nested_products(self):
+        fused = self.f._replace(grid=self.a.grid)
+        before = [self.a._replace(ns=x) for x in (1, 2, 4, 8)]
+        after = [fused, fused]
+        with self.assertRaisesRegex(ValueError, "3 possible"):
+            list(align(before, after))
+        for first, last, totals in ((0, 1, [5, 10]), (1, 0, [6, 9])):
+            report = self.report(first, 2, "horizontal", 4)
+            report["fusion"]["launches_saved"] = 2
+            report["fusion"]["rows"] += self.report(last, 3, "vertical", 1)["fusion"][
+                "rows"
+            ]
+            rows = list(align(before, after, decisions(report)))
+            self.assertEqual([row[1] for row in rows], totals)
+            report["fusion"]["rows"][1]["first_site"] = 2
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                decisions(report)
+
+    def test_crossing_without_report_requires_unique_geometry(self):
+        a, b = self.a, self.b
+        actual = [self.f._replace(grid=x.grid) for x in (a, b)]
+        result = list(align([a, b, a, b], actual))
+        self.assertEqual([row[1] for row in result], [140, 260])
 
     def test_incomplete_or_ambiguous_decisions(self):
         report = self.report(0, 1, "vertical", 1)

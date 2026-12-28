@@ -12,7 +12,6 @@ Report device busy time for transformed pairs separately from elapsed spans.
 
 import argparse
 import collections
-import itertools
 import json
 import math
 import statistics
@@ -30,7 +29,7 @@ class Event(NamedTuple):
     index: int
 
 
-def traces(lines, steps):
+def parse_buffers(lines):
     buffers = collections.defaultdict(lambda: collections.defaultdict(list))
     for line in lines:
         r = json.loads(line)
@@ -52,6 +51,11 @@ def traces(lines, steps):
                 r["command_index"],
             )
         )
+    return buffers
+
+
+def traces(lines, steps):
+    buffers = parse_buffers(lines)
     sessions = {}
     for (session, buf), submissions in buffers.items():
         if len(submissions) < steps:
@@ -109,64 +113,114 @@ def geometry(a, b, event):
 
 
 def decisions(report):
-    """Index selected nonoverlapping pairs for one complete command program."""
+    """Index endpoint-disjoint pairs for one complete command program."""
     selected = {}
+    used = set()
     for row in report["fusion"]["rows"]:
         if not row["fused"]:
             continue
-        end = row["second_site"]
-        if end in selected or row["kind"] not in ("horizontal", "vertical"):
+        first, end = row["first_site"], row["second_site"]
+        if (
+            not 0 <= first < end
+            or used.intersection((first, end))
+            or row["kind"] not in ("horizontal", "vertical")
+        ):
             raise ValueError("ambiguous compiler site")
+        used.update((first, end))
         selected[end] = row
     if len(selected) != report["fusion"]["launches_saved"]:
         raise ValueError("incomplete compiler decision rows")
     return selected
 
 
-def align(before, after, selected=None, distance=3):
-    # Realization erases the first launch and emits the product at the
-    # second. The product fixes the right endpoint regardless of distance.
-    # Enumerate only the left endpoints permitted by the planning window.
-    base = start = 0
-    seen = set()
-    for j, event in enumerate(after):
-        if not event.name.startswith("__launch_fusion_"):
-            continue
-        end = base + (j - start) + 1
-        if end >= len(before):
-            raise ValueError("truncated pair")
-        row = None if selected is None else selected.get(end)
-        if selected is not None and row is None:
-            raise ValueError("fused dispatch absent from compiler decisions")
-        b = before[end]
-        matches = []
-        for k in range(max(base, end - distance), end):
-            a = before[k]
-            kind = geometry(a, b, event)
-            if not kind:
+def infer_pairs(before, after, distance):
+    # A first site disappears before the corresponding product arrives.
+    # Keep all possible pending sets within the compiler window. Equal
+    # states share a suffix, so only their path count and one witness matter.
+    states = {(0, ()): (1, None)}
+    for site, source in enumerate(before):
+        next_states = {}
+
+        def advance(j, pending, count, path):
+            if pending and site - pending[0] >= distance:
+                return
+            prior = next_states.get((j, pending))
+            next_states[j, pending] = (count + (prior[0] if prior else 0), path)
+
+        for (j, pending), (count, path) in states.items():
+            if len(before) - site > len(after) - j:
+                advance(j, pending + (site,), count, path)
+            if j >= len(after):
                 continue
-            if row is not None:
-                if row["first_site"] != k:
-                    continue
-                if any(
-                    tuple(row[f"{prefix}_grid_{axis}"] for axis in "xyz") != source.grid
-                    for prefix, source in (("first", a), ("second", b))
-                ):
-                    raise ValueError("compiler grid differs from trace")
-                single = row["kind"] == "vertical" or row["exchange"] == 4
-                if (kind == "same-grid") != single:
-                    raise ValueError("compiler exchange differs from trace")
-                kind = row["kind"]
-            # Remove only this hypothetical first site. Every intermediary
-            # must remain in its original order before the fused dispatch.
-            kept = itertools.chain(before[base:k], before[k + 1 : end])
-            if all(unchanged(x, y) for x, y in zip(kept, after[start:j], strict=True)):
-                matches.append((k, kind))
-        if len(matches) != 1:
-            raise ValueError(f"{len(matches)} possible alignments ending at site {end}")
-        k, kind = matches[0]
-        a = before[k]
-        seen.add(end)
+            event = after[j]
+            if event.name.startswith("__launch_fusion_"):
+                for k, first in enumerate(pending):
+                    if geometry(before[first], source, event):
+                        advance(
+                            j + 1,
+                            pending[:k] + pending[k + 1 :],
+                            count,
+                            (site, first, path),
+                        )
+            elif unchanged(source, event):
+                advance(j + 1, pending, count, path)
+        states = next_states
+    count, path = states.get((len(after), ()), (0, None))
+    if count != 1:
+        raise ValueError(f"{count} possible alignments, provide compiler decisions")
+    pairs = {}
+    while path is not None:
+        site, first, path = path
+        pairs[site] = first
+    return pairs
+
+
+def align(before, after, selected=None, distance=3):
+    pairs = (
+        infer_pairs(before, after, distance)
+        if selected is None
+        else {end: row["first_site"] for end, row in selected.items()}
+    )
+    erased = set(pairs.values())
+    if (
+        len(erased) != len(pairs)
+        or erased.intersection(pairs)
+        or any(
+            not (0 <= first < end < len(before) and end - first <= distance)
+            for end, first in pairs.items()
+        )
+    ):
+        raise ValueError("invalid compiler endpoints")
+    j = 0
+    for end, b in enumerate(before):
+        if end in erased:
+            continue
+        if j >= len(after):
+            raise ValueError("missing dispatch")
+        event = after[j]
+        j += 1
+        if end not in pairs:
+            if event.name.startswith("__launch_fusion_"):
+                raise ValueError("fused dispatch absent from compiler decisions")
+            if not unchanged(b, event):
+                raise ValueError("unmatched dispatch")
+            continue
+        first = pairs[end]
+        a = before[first]
+        kind = geometry(a, b, event)
+        if not kind or not event.name.startswith("__launch_fusion_"):
+            raise ValueError("missing compiler-selected dispatch")
+        row = None if selected is None else selected[end]
+        if row is not None:
+            if any(
+                tuple(row[f"{prefix}_grid_{axis}"] for axis in "xyz") != source.grid
+                for prefix, source in (("first", a), ("second", b))
+            ):
+                raise ValueError("compiler grid differs from trace")
+            single = row["kind"] == "vertical" or row["exchange"] == 4
+            if (kind == "same-grid") != single:
+                raise ValueError("compiler exchange differs from trace")
+            kind = row["kind"]
         key = (
             kind,
             a.name,
@@ -176,17 +230,12 @@ def align(before, after, selected=None, distance=3):
             event.size,
             a.size,
             b.size,
-            end - k,
+            end - first,
             row["exchange"] if row else None,
         )
         yield key, a.ns + b.ns, event.ns
-        base, start = end + 1, j + 1
-    if len(before) - base != len(after) - start or not all(
-        unchanged(x, y) for x, y in zip(before[base:], after[start:])
-    ):
+    if j != len(after):
         raise ValueError("unmatched trailing launches")
-    if selected is not None and selected.keys() != seen:
-        raise ValueError("missing compiler-selected dispatch")
 
 
 def timing(events):
@@ -255,11 +304,77 @@ def compare(a, b, selected=None, distance=3):
     }
 
 
+def summarize(lines, ranks):
+    """Report complete command graphs without comparing independent clocks."""
+    groups = collections.defaultdict(list)
+    sessions = set()
+    for (session, buffer), submissions in parse_buffers(lines).items():
+        sessions.add(session)
+        for submission, events in sorted(submissions.items()):
+            if None in events or len({e.index for e in events}) != len(events):
+                raise ValueError("invalid or duplicate event in command graph")
+            # Buffer IDs and submission counters are session-local. Group by
+            # the command sequence; preserve the original IDs for audit.
+            events.sort(key=lambda e: e.index)
+            signature = tuple((e.index, e.name, e.grid, e.size) for e in events)
+            groups[signature].append((session, buffer, submission, events))
+    if ranks < 1 or len(sessions) != ranks:
+        raise ValueError("missing or extra ranks")
+    graphs = []
+    for signature, runs in sorted(
+        groups.items(), key=lambda item: (-len(item[0]), item[0])
+    ):
+        per_rank = collections.Counter(row[0] for row in runs)
+        # Different ranks may have legitimate asymmetric work. Mark it
+        # separately so a truncated trace cannot qualify as a full replay.
+        complete = set(per_rank) == sessions and len(set(per_rank.values())) == 1
+        totals = collections.Counter()
+        calls = collections.Counter()
+        details = []
+        for session, buffer, submission, events in runs:
+            details.append(
+                {
+                    "session": session,
+                    "buffer": buffer,
+                    "submission": submission,
+                    **timing(events),
+                }
+            )
+            for e in events:
+                totals[e.name] += e.ns
+                calls[e.name] += 1
+        graphs.append(
+            {
+                "dispatches": len(signature),
+                "rank_submissions": len(runs),
+                "balanced_ranks": complete,
+                "mean_span_ns": statistics.mean(row["span_ns"] for row in details),
+                "mean_busy_ns": statistics.mean(row["busy_ns"] for row in details),
+                "kernels": [
+                    {
+                        "name": name,
+                        "calls_per_submission": calls[name] // len(runs),
+                        "mean_total_ns": ns / len(runs),
+                        "mean_per_call_ns": ns / calls[name],
+                    }
+                    for name, ns in totals.most_common()
+                ],
+                "submissions": details,
+            }
+        )
+    return {"sessions": sorted(sessions), "graphs": graphs}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("baseline", type=Path)
-    ap.add_argument("candidate", type=Path)
-    ap.add_argument("--steps", type=int, required=True)
+    ap.add_argument("candidate", type=Path, nargs="?")
+    ap.add_argument(
+        "--summarize",
+        action="store_true",
+        help="report all graphs and per-kernel durations for one capture",
+    )
+    ap.add_argument("--steps", type=int)
     ap.add_argument("--ranks", type=int, default=4)
     ap.add_argument(
         "--compile-report",
@@ -274,6 +389,16 @@ def main():
         help="use 1 for traces from the original adjacent planner",
     )
     args = ap.parse_args()
+    if args.summarize:
+        if args.candidate or args.compile_report or args.steps is not None:
+            ap.error(
+                "single-capture summary takes one trace and an optional rank count"
+            )
+        with args.baseline.open() as lines:
+            print(json.dumps(summarize(lines, args.ranks), indent=2))
+        return
+    if args.candidate is None or args.steps is None:
+        ap.error("comparison needs two traces and --steps")
     selected = (
         decisions(json.loads(args.compile_report.read_text()))
         if args.compile_report

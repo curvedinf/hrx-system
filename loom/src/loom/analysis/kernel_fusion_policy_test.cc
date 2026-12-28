@@ -191,7 +191,7 @@ TEST(KernelFusionPolicyTest, PairPlanMatchesExhaustiveSearch) {
   EXPECT_EQ(loom_kernel_fusion_plan_pairs(nullptr, 0), 0u);
 }
 
-TEST(KernelFusionPolicyTest, IntervalPlanMatchesExhaustiveSearch) {
+TEST(KernelFusionPolicyTest, WindowPlanMatchesExhaustiveSearch) {
   // Compare all 4^6 cost assignments on overlapping short and long spans.
   for (unsigned pattern = 0; pattern < 4096; ++pattern) {
     loom_kernel_fusion_edge_t edges[6] = {};
@@ -205,16 +205,17 @@ TEST(KernelFusionPolicyTest, IntervalPlanMatchesExhaustiveSearch) {
     uint64_t expected = 0;
     for (unsigned mask = 0; mask < 64; ++mask) {
       uint64_t cost = 0;
-      unsigned free_site = 0;
+      unsigned used = 0;
       for (unsigned i = 0; i < 6; ++i) {
         if (!(mask & (1u << i))) {
           continue;
         }
-        if (starts[i] < free_site) {
+        const unsigned endpoints = (1u << starts[i]) | (1u << ends[i]);
+        if (endpoints & used) {
           cost = 0;
           break;
         }
-        free_site = ends[i] + 1;
+        used |= endpoints;
         cost += edges[i].expected_savings_ns;
       }
       if (cost > expected) {
@@ -223,16 +224,34 @@ TEST(KernelFusionPolicyTest, IntervalPlanMatchesExhaustiveSearch) {
     }
     EXPECT_EQ(loom_kernel_fusion_plan_pairs(edges, 6), expected);
     uint64_t realized = 0;
-    unsigned free_site = 0;
+    unsigned used = 0;
     for (const auto& edge : edges) {
       if (!edge.selected) {
         continue;
       }
-      ASSERT_GE(edge.first_site, free_site);
-      free_site = edge.second_site + 1;
+      const unsigned endpoints =
+          (1u << edge.first_site) | (1u << edge.second_site);
+      ASSERT_EQ(used & endpoints, 0u);
+      ASSERT_GT(edge.expected_savings_ns, 0u);
+      used |= endpoints;
       realized += edge.expected_savings_ns;
     }
     EXPECT_EQ(realized, expected);
+  }
+}
+
+TEST(KernelFusionPolicyTest, CrossedAndNestedPairsAcrossLargeGap) {
+  loom_kernel_fusion_edge_t edges[6] = {};
+  const uint32_t starts[] = {0, 0, 1, 1000, 1001, 1000};
+  const uint32_t ends[] = {1, 2, 3, 1001, 1002, 1003};
+  for (unsigned i = 0; i < 6; ++i) {
+    edges[i].first_site = starts[i];
+    edges[i].second_site = ends[i];
+    edges[i].expected_savings_ns = i % 3 == 0 ? 9 : 5;
+  }
+  EXPECT_EQ(loom_kernel_fusion_plan_pairs(edges, 6), 20u);
+  for (unsigned i = 0; i < 6; ++i) {
+    EXPECT_EQ(edges[i].selected, i % 3 != 0);
   }
 }
 
