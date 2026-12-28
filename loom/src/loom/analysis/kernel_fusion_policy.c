@@ -864,15 +864,35 @@ iree_status_t loom_kernel_fusion_evaluate(
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_policy_decide(
       target_facts, &first->body, &second->body, candidate->kind, grid_a,
       grid_b, size_a, size_b, shape, na != nb, false, decision));
-  // Register exchange removes both the reload and the workgroup barrier.
-  // It can rescue a costly synchronization estimate, never a legality veto.
-  if (candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER &&
+  // Only promote a proven broadcast on the concrete wave64 target. The
+  // single-wave path requires all lanes active. Wider launches publish to
+  // disjoint slots in bounded workgroup storage before the uniform read.
+  if (candidate->broadcasts_first && bundle && bundle->snapshot &&
+      decision->provider && decision->provider->subgroup_size == 64 &&
+      bundle->snapshot->subgroup_size == 64) {
+    if (na == 64) {
+      candidate->exchange = LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST;
+    } else if (na > 64 && na <= 256 &&
+               !first->body.has_dynamic_workgroup_storage &&
+               !second->body.has_dynamic_workgroup_storage &&
+               !first->body.workgroup_storage_bytes &&
+               !second->body.workgroup_storage_bytes &&
+               bundle->snapshot->max_workgroup_storage_bytes >= na * 4) {
+      candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
+    }
+  }
+  // A specialized exchange may replace a costly memory barrier estimate,
+  // never a legality or resource veto.
+  if (candidate->exchange != LOOM_KERNEL_EXCHANGE_MEMORY &&
       (decision->allowed ||
        decision->reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE)) {
     decision->allowed = true;
     decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
     decision->launches_saved = 1;
-    decision->expected_savings_ns = 1500;
+    decision->expected_savings_ns =
+        candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER             ? 1500
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ? 1100
+                                                                         : 300;
   }
   if (!decision->allowed) {
     candidate->legal = false;

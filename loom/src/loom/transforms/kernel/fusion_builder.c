@@ -11,6 +11,7 @@
 #include "loom/analysis/kernel_fusion_policy.h"
 #include "loom/ir/ir.h"
 #include "loom/ir/module.h"
+#include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -377,11 +378,74 @@ static iree_status_t loom_kernel_fusion_clone_branch(
   return status;
 }
 
+// Broadcast the value produced by work-item zero. The original store is
+// observable and retained. Only the dependent reload is replaced.
+static iree_status_t loom_kernel_fusion_broadcast(
+    loom_module_t* module, loom_builder_t* builder,
+    loom_kernel_exchange_t exchange, uint32_t width,
+    loom_location_id_t location, loom_value_id_t input,
+    loom_value_id_t* result) {
+  const loom_type_t type = loom_module_value_type(module, input);
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST) {
+    loom_value_id_t zero = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(
+        loom_kernel_fusion_build_index_constant(builder, 0, location, &zero));
+    loom_op_t* lane = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_cast_build(
+        builder, zero, index_type, loom_type_scalar(LOOM_SCALAR_TYPE_I32),
+        location, &lane));
+    loom_op_t* broadcast = NULL;
+    IREE_RETURN_IF_ERROR(loom_kernel_subgroup_broadcast_build(
+        builder, input, loom_index_cast_result(lane), type, location,
+        &broadcast));
+    *result = loom_kernel_subgroup_broadcast_result(broadcast);
+    return iree_ok_status();
+  }
+  const loom_type_t view =
+      loom_type_shaped_1d(LOOM_TYPE_VIEW, loom_type_element_type(type),
+                          loom_dim_pack_static(width), 0);
+  const loom_type_t offset_type = loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET);
+  loom_op_t *bytes = NULL, *offset = NULL, *buffer = NULL, *storage = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(4 * width), offset_type, location, &bytes));
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(0), offset_type, location, &offset));
+  IREE_RETURN_IF_ERROR(loom_buffer_alloca_build(
+      builder, 0, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, LOOM_VALUE_ID_INVALID,
+      4, loom_index_constant_result(bytes), loom_type_buffer(), location,
+      &buffer));
+  IREE_RETURN_IF_ERROR(loom_buffer_view_build(
+      builder, loom_buffer_alloca_result(buffer),
+      loom_index_constant_result(offset), view, location, &storage));
+  loom_op_t* lane = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_workitem_id_build(
+      builder, LOOM_KERNEL_DIMENSION_X, index_type, location, &lane));
+  const loom_value_id_t x = loom_kernel_workitem_id_result(lane);
+  const loom_value_id_t shared = loom_buffer_view_result(storage);
+  const int64_t dynamic = INT64_MIN, zero = 0;
+  loom_op_t* store = NULL;
+  IREE_RETURN_IF_ERROR(loom_view_store_build(builder, 0, 0, input, shared, &x,
+                                             1, &dynamic, 1, 0, 0, location,
+                                             &store));
+  loom_op_t* barrier = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_barrier_build(
+      builder, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
+      LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
+      &barrier));
+  loom_op_t* load = NULL;
+  IREE_RETURN_IF_ERROR(loom_view_load_build(
+      builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location, &load));
+  *result = loom_view_load_result(load);
+  return iree_ok_status();
+}
+
 // Clone in program order. Keep the observable store but bind the consumer
 // load result to the stored SSA value. Proofs apply to this exact class pair.
 static iree_status_t loom_kernel_fusion_forward(
     loom_module_t* module, loom_builder_t* builder, const loom_op_t* producer,
     const loom_op_t* consumer, const loom_value_id_t* arguments,
+    loom_kernel_exchange_t exchange, uint32_t width,
     iree_arena_allocator_t* arena) {
   const loom_op_t* kernels[] = {producer, consumer};
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
@@ -405,6 +469,10 @@ static iree_status_t loom_kernel_fusion_forward(
         if (forwarded || value == LOOM_VALUE_ID_INVALID) {
           return iree_make_status(IREE_STATUS_INTERNAL,
                                   "invalid forwarding endpoints");
+        }
+        if (exchange != LOOM_KERNEL_EXCHANGE_REGISTER) {
+          IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(
+              module, builder, exchange, width, op->location, value, &value));
         }
         IREE_RETURN_IF_ERROR(
             loom_ir_remap_map_value(&remap, loom_view_load_result(op), value));
@@ -441,10 +509,10 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   loom_builder_ip_t saved = loom_builder_enter_region(
       builder, fused_kernel_op, loom_kernel_def_body(fused_kernel_op));
   iree_status_t status = iree_ok_status();
-  if (exchange == LOOM_KERNEL_EXCHANGE_REGISTER) {
-    status =
-        loom_kernel_fusion_forward(target_module, builder, kernel_op_a,
-                                   kernel_op_b, fused_entry->arg_ids, arena);
+  if (exchange != LOOM_KERNEL_EXCHANGE_MEMORY) {
+    status = loom_kernel_fusion_forward(target_module, builder, kernel_op_a,
+                                        kernel_op_b, fused_entry->arg_ids,
+                                        exchange, host_size->x, arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     status = loom_kernel_fusion_clone_body(source_module_a, kernel_op_a,
                                            target_module, builder,

@@ -59,6 +59,8 @@ typedef struct loom_kernel_lane_access_t {
 typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_MEMORY,
   LOOM_KERNEL_EXCHANGE_REGISTER,
+  LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST,
+  LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.
@@ -198,6 +200,9 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   loom_kernel_launch_fusion_kind_t kind;
   loom_kernel_dependency_scope_t scope;
   loom_kernel_exchange_t exchange;
+  // A single workgroup publishes a dense row, then every lane reads element
+  // zero.
+  bool broadcasts_first;
   // Legal to rewrite.
   bool legal;
   // Reason classification when not legal.

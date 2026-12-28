@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/view_regions.h"
+#include "loom/ir/context.h"
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/launch_config.h"
@@ -635,7 +636,8 @@ bool loom_kernel_fusion_contracts_match(const loom_module_t* module,
   const loom_symbol_ref_t tb = loom_func_like_target(second);
   if (ta.module_id != tb.module_id || ta.symbol_id != tb.symbol_id) {
     if (!loom_symbol_ref_is_valid(ta) || !loom_symbol_ref_is_valid(tb) ||
-        ta.module_id || tb.module_id) {
+        ta.module_id || tb.module_id || ta.symbol_id >= module->symbols.count ||
+        tb.symbol_id >= module->symbols.count) {
       return false;
     }
     const loom_op_t* lhs = module->symbols.entries[ta.symbol_id].defining_op;
@@ -644,7 +646,18 @@ bool loom_kernel_fusion_contracts_match(const loom_module_t* module,
         lhs->attribute_count != rhs->attribute_count) {
       return false;
     }
+    // Independently linked concrete records have distinct self symbols.
+    // Compare every semantic field and never equate unresolved declarations.
+    const loom_target_like_vtable_t* target =
+        loom_op_vtable(module, lhs)->target_like;
+    if (!target || !target->descriptor || lhs->region_count ||
+        rhs->region_count || lhs->operand_count || rhs->operand_count) {
+      return false;
+    }
     for (uint16_t i = 0; i < lhs->attribute_count; ++i) {
+      if (i == target->symbol_attr_index) {
+        continue;
+      }
       if (!loom_attribute_equal(&loom_op_const_attrs(lhs)[i],
                                 &loom_op_const_attrs(rhs)[i])) {
         return false;
@@ -831,6 +844,21 @@ void loom_kernel_launch_classify_pair(
       out->scope = LOOM_KERNEL_DEPENDENCY_GRID;
       return;
     }
+    out->broadcasts_first =
+        conflicts == 1 && threads[0] > 1 && a.y == 1 && a.z == 1 &&
+        (producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X ||
+         producer.index == LOOM_KERNEL_LANE_INDEX_GLOBAL_X) &&
+        consumer.index == LOOM_KERNEL_LANE_INDEX_ZERO &&
+        producer.element == consumer.element &&
+        (producer.element == LOOM_SCALAR_TYPE_I32 ||
+         producer.element == LOOM_SCALAR_TYPE_F32) &&
+        producer.parameter == out->producer_write_argument &&
+        consumer.parameter == out->consumer_read_argument &&
+        first->arguments.values[producer.parameter] ==
+            second->arguments.values[consumer.parameter] &&
+        !first->body.read_parameters[producer.parameter] &&
+        first->body.scalar_store_count == 1 && first->body.stores == 1 &&
+        second->body.scalar_load_count == 1 && second->body.loads == 1;
     out->scope = threads[0] == 1 ? LOOM_KERNEL_DEPENDENCY_WORKITEM
                                  : LOOM_KERNEL_DEPENDENCY_WORKGROUP;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
