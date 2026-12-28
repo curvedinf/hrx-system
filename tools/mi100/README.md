@@ -469,3 +469,121 @@ both prefill comparisons.
 |---|---:|---:|---:|---:|
 | ep4r40 | 6.358 → 6.353 | 99.6 → 118.4 | 806,176 → 846,624 | 1,508 → 1,508 |
 | ep4r46 | 7.427 → 7.474 | 90.2 → 92.6 | 963,160 → 928,102 | 2,131 → 2,132 |
+
+## Clean upstream execution and guarded row bounds
+
+The unmodified Loom Port tree at `834e86512768c1afdfc45195bb7d484ef974bf64`
+exposed a pre-existing verifier failure in grouped MXFP4. Both
+`6755028ff6` and `cd2f89ff7b` issued the same eight errors on the same
+expert bytecode. The live arm promises an in-range row. A later load is
+guarded by the same predicate, but the verifier had lost that relation at
+the join. Commit `dc1559bee7` checks the selected arm in structured IR and
+in a two-arm CFG with unique entrances. The full access must still fit.
+Regression cases cover unrelated predicates, incorrect result positions,
+oversized vectors and a bypass that can reach the sentinel.
+
+All 15 upstream targets then passed with fresh test execution. The 13
+targets reporting Loom JSON ran 301 trials across 298 scenarios, with
+zero skips and failures. They include 29 expert, 37 Q8, 102 projection,
+31 matrix projection and 11 routing scenarios. The other targets checked
+the scalar recurrence and 30 gfx908 chunked recurrence scenarios against
+a serial oracle. The largest reported output absolute error was 0.0001914
+and the largest reported output RMS error was 0.000005703. These are
+numerical comparisons of two algorithms. The separate nine local device
+fixtures passed all 40 differential trials.
+
+To reproduce, use a clean checkout of that revision. Build before taking
+the GPU lease, then run the test command under the lease. The module
+override points at the local compiler.
+
+```bash
+HRX=$PWD
+cd "$LOOM_PORT"
+args=(-c opt --features=-thin_lto --override_module="hrx=$HRX"
+      --define=LOOM_PORT_PYTHON="$HRX/.venv/bin/python"
+      //lib/platforms/amdgpu/gfx908/testing:all
+      //lib/kernels/mistral5/gdp/testing:{chunk_gfx908_test,scalar_test}
+      //lib/kernels/mistral5/testing:all)
+bazel build --build_tests_only "${args[@]}"
+bazel test --nocache_test_results --local_test_jobs=1 "${args[@]}"
+```
+
+## Sibling implementation measurements
+
+These standalone harnesses compile kernels from the sibling projects
+in place. The runs used 105 W MI100s under the same GPU lease. They
+measure kernel calls and exclude serving, weight loading, compilation
+and host-side input preparation.
+
+### Four-rank FP32 all-reduce
+
+[All 216 timed batches](results/2026-12-28-allreduce.csv) compare
+`int8-vllm` at `6382985c47` with both Loom Port all-reduce kernels from
+`834e865`. The Loom binaries compiled at `cd2f89ff7b` were byte-identical
+when rebuilt at `dc1559bee7`. All four ranks checked every output against
+the exact host sum after each batch, with new dyadic inputs per batch.
+The sequence was one-stage, two-stage, Loom, Loom, two-stage, one-stage.
+Each leg included three warmup and 12 measured batches of eight calls.
+Times are medians of the slowest rank's mean device-event time per call
+in each of 24 batches.
+
+| FP32 values per rank | vLLM one-stage µs | vLLM two-stage µs | Loom coherent µs |
+|---:|---:|---:|---:|
+| 3,072 | 8.64 | 11.83 | 15.82 |
+| 49,152 | 14.09 | 16.67 | 112.96 |
+| 393,216 | 59.89 | 46.19 | 659.83 |
+
+vLLM read peer input pointers with 512 threads and 2, 16 or 16 blocks.
+The two-stage algorithm reduces a quarter on each rank and gathers peer
+partials. This halves logical remote payload reads from three times the
+input per rank to 1.5 times, excluding control, cache and transaction
+effects. The crossover agrees with vLLM's four-rank 512 KiB threshold
+on these three sizes. Loom used 1 × 1,024 or 64 × 256 threads and a
+16 MiB coherent host arena for staging. The timings include that placement
+difference. The single-owner peer deployment measured above has a different
+layout. These ratios cannot predict its serving gain.
+
+```bash
+src="$LOOM_PORT/lib/kernels/collective"
+for k in allreduce allreduce_large; do
+  "$LOOM_COMPILE" "$src/$k.loom" --target=amdgpu:gfx908 \
+    --root="@llm.collective.$k" --output="/tmp/$k.hsaco"
+done
+headers=../int8-vllm/build/temp.linux-x86_64-cpython-312/csrc
+hipcc -std=c++20 -O3 -DUSE_ROCM --offload-arch=gfx908 -I"$headers" \
+  tools/mi100/vllm_reference.hip -o /tmp/collective-reference
+timeout -k 5 30 /tmp/collective-reference /tmp/allreduce{,_large}.hsaco > allreduce.csv
+```
+
+### AITER grouped INT8 contractions
+
+[All 62 measurements](results/2026-12-28-aiter.csv) use `int8-aiter` at
+`c196c597f7`. Each case checks the GPU result before and after timing
+against an independent host calculation of the corresponding arithmetic.
+Each time is the median of 12 event batches after warmup. A batch has 64
+calls for one row and eight otherwise. The following rows use rotating
+weight addresses with K=3,072 and N=4,096.
+
+| M | Q8 to GS128 inside kernel, FP32 µs | Preshuffled 16 × 32, BF16 µs | Preshuffled 16 × 64, split-K 4, BF16 µs |
+|---:|---:|---:|---:|
+| 1 | 255.570 | 83.632 | 51.219 |
+| 16 | 287.190 | 89.860 | 60.910 |
+| 512 | 2,192.217 | 1,001.149 | 921.409 |
+
+The first activation and Q8 blocks match the Loom projection test. Each
+group of 128 weights shares the largest of four Q8 scales, introducing
+requantization error. The preshuffled input uses MFMA fragment order
+prepared before timing. Split execution includes the partial-buffer
+reset and conversion. Tile width also changed with split count. Relative
+L2 error against the original Q8 dot ranged from 0.247% to 0.493% for
+FP32 output and 0.302% to 0.515% for BF16. At M=1 the Loom Q8 path
+took 42.901 and 42.951 µs on this shape in the separate matched sweep.
+The AITER results do not qualify a precision change in Loom.
+
+```bash
+k=../int8-aiter/csrc/kernels
+hipcc -std=c++17 -O3 -ffp-contract=off -fno-strict-aliasing --offload-arch=gfx908 \
+  tools/mi100/aiter_reference.hip "$k/gemm_packed_g128_gfx908.hip" \
+  "$k/gemm_a8w8_m16_gfx908.hip" -o /tmp/aiter-reference
+ROCR_VISIBLE_DEVICES=0 /tmp/aiter-reference > aiter.csv
+```
