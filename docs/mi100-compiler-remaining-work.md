@@ -48,6 +48,21 @@ test. No end-to-end performance claim is made in this revision.
   Scenarios cover a plain copy, a dependent two-kernel plan with a private
   intermediate buffer, independent no-alias output kernels, and their
   standalone counterparts.
+- **Phase 12 integer division reductions:** scalar and static-vector signed
+  power-of-two division and remainder reductions cover 8-, 16-, 32- and
+  64-bit carriers; floor and ceiling division lower to truncating division
+  with a remainder-sign correction, and positive power-of-two floor divisors
+  lower to an arithmetic shift. Tests:
+  `//loom/src/loom/ops/scalar/test:divrem`,
+  `//loom/src/loom/ops/vector/test:divrem`,
+  `//loom/src/loom/ops/scalar/test/fold:rounding_division_test`,
+  `//loom/src/loom/transforms/kernel/test:rounding_division_execution_test`.
+- **Phase 12 bitfield idioms:** static 32-bit `(x << L) >> R` fields also
+  reduce to `bitfield.extracts`/`bitfield.extractu`, and masked clear-and-OR
+  insertion patterns reduce to `vector.bitfield.insert`. Tests:
+  `//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
+  `//loom/src/loom/ops/vector/test:bitfield_canonicalize`,
+  `//loom/src/loom/transforms/vector/test:bitwise_legalization`.
 - **Phase 4 recurrent recognition:** kernel body summaries recognize a
   read-modify-write of one parameter inside a loop and the carried form with
   a load before the loop and a store after it, report the `recurrent` idiom,
@@ -103,20 +118,19 @@ test. No end-to-end performance claim is made in this revision.
 
 Also landed but not sufficient to check an item: vector division and
 remainder by a uniform divisor reduce to a shift, a mask or an identity under
-the scalar rules' guards (`//loom/src/loom/ops/vector/test:integer_division`;
-signed divisors of unknown sign and non-power-of-two divisors still belong to
-the target lowering rules, while signed 32/64-bit scalar and static vector
-division/remainder by power-of-two constants now expands to sign-bias shifts);
-scalar and static 32-bit vector shifted-mask patterns
-reduce to `bitfield.extractu` (`//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
-`//loom/src/loom/ops/vector/test:bitfield_canonicalize`), while wider carriers
-keep shift and mask because target contracts reject the bitfield form;
-consecutive vector shuffles compose into one map and inverse maps cancel
-(`//loom/src/loom/ops/vector/test:shuffle_canonicalize`); affine
-iota-base gather canonicalization and
-fact-proven uniform gather sharing (`ops/vector/test:canonicalize`,
-`transforms/vector/test:gather_share`); and `tools/mi100/counter_gate.py`. None
-of these rewrites has a hardware measurement.
+the scalar rules' guards (`//loom/src/loom/ops/vector/test:integer_division`);
+scalar and static 32-bit vector shifted-mask and left-shift/right-shift field
+patterns reduce to `bitfield.extractu`/`bitfield.extracts`, and masked
+clear-and-OR patterns reduce to `vector.bitfield.insert`, while wider and
+dynamic carriers keep the explicit operations because target contracts reject
+the bitfield forms (`//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
+`//loom/src/loom/ops/vector/test:bitfield_canonicalize`); consecutive vector
+shuffles compose into one map and inverse maps cancel
+(`//loom/src/loom/ops/vector/test:shuffle_canonicalize`); affine iota-base
+gather canonicalization and fact-proven uniform gather sharing
+(`ops/vector/test:canonicalize`, `transforms/vector/test:gather_share`); and
+`tools/mi100/counter_gate.py`. None of these rewrites has a hardware
+measurement.
 
 Reverted in this revision after review, because each was unsound, changed
 compiler behavior without measurement, or had no consumer: float and integer
@@ -137,7 +151,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **26 of 239 task items checked**, 213
+Checklist status after this revision: **27 of 239 task items checked**, 212
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -356,7 +370,7 @@ hardware-qualifying those capabilities.
 - [x] Broader common-subexpression elimination across inlined regions.
 - [ ] Further loop-invariant code motion.
 - [ ] Symbolic address simplification.
-- [ ] Remaining integer division and remainder reductions.
+- [x] Remaining integer division and remainder reductions.
 - [ ] Expanded packed integer and FP16 arithmetic selection.
 - [ ] More complete native dot-product recognition.
 - [ ] Additional bitfield, permutation and fused arithmetic idioms.
