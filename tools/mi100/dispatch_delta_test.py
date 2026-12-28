@@ -51,6 +51,24 @@ class DeltaTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             summarize(rows + [rows[0]], 2)
 
+    def test_same_graph_reports_per_kernel_regressions(self):
+        before = {1: [[self.a, self.b]]}
+        after = {1: [[self.a._replace(ns=80, end=18), self.b._replace(ns=110, end=32)]]}
+        rows = compare(before, after, same_graph=True)["same_graph"]
+        self.assertEqual([r["delta_ns_per_rank_step"] for r in rows], [-20, 10])
+        with self.assertRaisesRegex(ValueError, "geometry"):
+            compare(
+                before,
+                {1: [[self.a, self.b._replace(size=(32, 1, 1))]]},
+                same_graph=True,
+            )
+
+    def test_existing_fusion_is_an_anchor_for_incremental_changes(self):
+        other = self.f._replace(name="__launch_fusion_5")
+        self.assertEqual(len(list(align([self.f, self.a, self.b], [self.f, other]))), 1)
+        with self.assertRaisesRegex(ValueError, "alignments"):
+            list(align([self.f, self.a, self.b], [other, other]))
+
     def test_attribution_and_aggregate_gap(self):
         report = compare({1: [[self.a, self.b]]}, {1: [[self.f]]})
         self.assertEqual(report["pairs"][0]["delta_ns_per_rank_step"], -10)

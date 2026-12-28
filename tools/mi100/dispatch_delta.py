@@ -54,11 +54,13 @@ def parse_buffers(lines):
     return buffers
 
 
-def traces(lines, steps):
+def traces(lines, steps, minimum_dispatches=1):
     buffers = parse_buffers(lines)
     sessions = {}
     for (session, buf), submissions in buffers.items():
-        if len(submissions) < steps:
+        if len(submissions) < steps or all(
+            len(events) < minimum_dispatches for events in submissions.values()
+        ):
             continue
         if session in sessions:
             raise ValueError(
@@ -148,6 +150,13 @@ def infer_pairs(before, after, distance):
             next_states[j, pending] = (count + (prior[0] if prior else 0), path)
 
         for (j, pending), (count, path) in states.items():
+            # An already fused baseline entry cannot be fused a second
+            # time. Treat matching names and geometry as anchors and reject
+            # any comparison that would have to split or rename a product.
+            if source.name.startswith("__launch_fusion_"):
+                if j < len(after) and unchanged(source, after[j]):
+                    advance(j + 1, pending, count, path)
+                continue
             if len(before) - site > len(after) - j:
                 advance(j, pending + (site,), count, path)
             if j >= len(after):
@@ -200,7 +209,9 @@ def align(before, after, selected=None, distance=3):
         event = after[j]
         j += 1
         if end not in pairs:
-            if event.name.startswith("__launch_fusion_"):
+            if event.name.startswith("__launch_fusion_") and not (
+                selected is None and unchanged(b, event)
+            ):
                 raise ValueError("fused dispatch absent from compiler decisions")
             if not unchanged(b, event):
                 raise ValueError("unmatched dispatch")
@@ -254,15 +265,23 @@ def timing(events):
     }
 
 
-def compare(a, b, selected=None, distance=3):
+def compare(a, b, selected=None, distance=3, *, same_graph=False):
     if not a or a.keys() != b.keys():
         raise ValueError("session mismatch")
     groups = collections.defaultdict(list)
+    identical = collections.defaultdict(list)
     totals = [[], []]
     for rank in a:
         for before, after in zip(a[rank], b[rank], strict=True):
-            for key, x, y in align(before, after, selected, distance):
-                groups[key].append((x, y))
+            if same_graph:
+                for left, right in zip(before, after, strict=True):
+                    key = left.name, left.grid, left.size
+                    if key != (right.name, right.grid, right.size):
+                        raise ValueError("dispatch sequence or geometry changed")
+                    identical[key].append((left.ns, right.ns))
+            else:
+                for key, x, y in align(before, after, selected, distance):
+                    groups[key].append((x, y))
             for total, events in zip(totals, (before, after)):
                 total.append(timing(events))
     rows = []
@@ -296,8 +315,25 @@ def compare(a, b, selected=None, distance=3):
     summary = [
         {k: statistics.mean(r[k] for r in total) for k in total[0]} for total in totals
     ]
+    unchanged_rows = []
+    for (name, grid, size), values in identical.items():
+        x, y = map(sum, zip(*values))
+        unchanged_rows.append(
+            {
+                "name": name,
+                "grid": grid,
+                "workgroup": size,
+                "occurrences": len(values),
+                "base_ns": x / len(values),
+                "candidate_ns": y / len(values),
+                "delta_ns_per_rank_step": (y - x) / count,
+            }
+        )
     return {
         "rank_steps": count,
+        "same_graph": sorted(
+            unchanged_rows, key=lambda row: -abs(row["delta_ns_per_rank_step"])
+        ),
         "baseline": summary[0],
         "candidate": summary[1],
         "pairs": sorted(rows, key=lambda row: -abs(row["delta_ns_per_rank_step"])),
@@ -377,6 +413,17 @@ def main():
     ap.add_argument("--steps", type=int)
     ap.add_argument("--ranks", type=int, default=4)
     ap.add_argument(
+        "--minimum-dispatches",
+        type=int,
+        default=1,
+        help="ignore repeated small buffers such as individual weight copies",
+    )
+    ap.add_argument(
+        "--same-graph",
+        action="store_true",
+        help="require the same sequence and compare each kernel by name and geometry",
+    )
+    ap.add_argument(
         "--compile-report",
         type=Path,
         help="one command program with detailed fusion rows",
@@ -389,8 +436,16 @@ def main():
         help="use 1 for traces from the original adjacent planner",
     )
     args = ap.parse_args()
+    if args.minimum_dispatches < 1 or (args.same_graph and args.compile_report):
+        ap.error("invalid dispatch threshold or incompatible graph comparison")
     if args.summarize:
-        if args.candidate or args.compile_report or args.steps is not None:
+        if (
+            args.candidate
+            or args.compile_report
+            or args.steps is not None
+            or args.same_graph
+            or args.minimum_dispatches != 1
+        ):
             ap.error(
                 "single-capture summary takes one trace and an optional rank count"
             )
@@ -407,12 +462,18 @@ def main():
     if args.steps < 2:
         ap.error("specify at least two repeated decode steps")
     with args.baseline.open() as a, args.candidate.open() as b:
-        data = traces(a, args.steps)
+        data = traces(a, args.steps, args.minimum_dispatches)
         if len(data) != args.ranks:
             ap.error("missing or extra ranks")
         print(
             json.dumps(
-                compare(data, traces(b, args.steps), selected, args.max_distance),
+                compare(
+                    data,
+                    traces(b, args.steps, args.minimum_dispatches),
+                    selected,
+                    args.max_distance,
+                    same_graph=args.same_graph,
+                ),
                 indent=2,
             )
         )

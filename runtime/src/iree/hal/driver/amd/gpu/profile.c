@@ -332,7 +332,16 @@ uint32_t iree_hal_amd_gpu_profile_commands_count(
 }
 
 // Each queue retains this many public operations between explicit flushes.
+// Large diagnostic builds can retain full command graph replays. The ring
+// uses a mask for wraparound and requires a nonzero power of two.
+#ifndef IREE_HAL_AMD_GPU_PROFILE_CAPACITY
 #define IREE_HAL_AMD_GPU_PROFILE_CAPACITY 4096
+#endif
+#if IREE_HAL_AMD_GPU_PROFILE_CAPACITY < 1 || \
+    (IREE_HAL_AMD_GPU_PROFILE_CAPACITY &     \
+     (IREE_HAL_AMD_GPU_PROFILE_CAPACITY - 1))
+#error "IREE_HAL_AMD_GPU_PROFILE_CAPACITY must be a positive power of two"
+#endif
 
 typedef struct iree_hal_amd_gpu_profile_metadata_t {
   // Borrowed from commands, or directly retained for a direct dispatch.
