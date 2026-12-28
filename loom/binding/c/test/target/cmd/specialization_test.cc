@@ -910,4 +910,92 @@ command.def public @dispatch() launch() {
   }
 }
 
+
+// Builds |program_count| command programs that each launch the same
+// |worker_count| kernels through one shared helper.
+std::string BuildSharedWorkerProgram(int program_count, int worker_count) {
+  std::string text;
+  text += "func.def @shared_helper() -> (index) {\n"
+          "  %c1 = index.constant 1 : index\n"
+          "  func.return %c1 : index\n"
+          "}\n\n";
+  for (int worker = 0; worker < worker_count; ++worker) {
+    const std::string name = std::to_string(worker);
+    text += "kernel.def @worker_" + name + "() {\n"
+            "  %c1 = index.constant 1 : index\n"
+            "  kernel.launch.config workgroups(%c1, %c1, %c1) "
+            "workgroup_size(%c1, %c1, %c1) : index\n"
+            "} launch() {\n"
+            "  %value = func.call @shared_helper() : () -> (index)\n"
+            "  kernel.return\n"
+            "}\n\n";
+  }
+  for (int program = 0; program < program_count; ++program) {
+    text += "command.def public @program_" + std::to_string(program) +
+            "() launch() {\n";
+    for (int worker = 0; worker < worker_count; ++worker) {
+      text += "  kernel.launch @worker_" + std::to_string(worker) +
+              "() : ()\n";
+    }
+    text += "  command.return\n}\n\n";
+  }
+  return text;
+}
+
+// A larger program must not multiply kernel compilations. Every command
+// program that launches a kernel shares its compiled product, so the number
+// of kernel requests follows the distinct kernels rather than the product of
+// programs and launches, and a helper shared by all of them adds none.
+TEST(TargetCmdSpecializationTest, KernelRequestsTrackDistinctKernels) {
+  struct Size {
+    int programs;
+    int workers;
+  };
+  for (const Size& size : {Size{1, 2}, Size{8, 2}, Size{64, 2}, Size{8, 8},
+                           Size{64, 16}}) {
+    SCOPED_TRACE("programs=" + std::to_string(size.programs) +
+                 " workers=" + std::to_string(size.workers));
+    TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+    ContextPtr context = CreateAmdgpuContext(target_environment.get());
+    WorkspacePtr workspace = CreateWorkspace();
+    SourcePtr source = CreateTextSource(
+        "shared_workers.loom",
+        BuildSharedWorkerProgram(size.programs, size.workers).c_str());
+    LinkIndexPtr index = CreateLinkIndex(context.get(), {source.get()});
+    CommandCompilerPtr command_compiler = CreateCommandCompiler(index.get());
+
+    KernelRequestCapture request_capture;
+    const loomc_cmd_program_product_options_t product_options = {
+        .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_PRODUCT_OPTIONS,
+        .structure_size = sizeof(product_options),
+        .next = nullptr,
+        .compiler = command_compiler.get(),
+        .root_symbol_ordinals = nullptr,
+        .root_symbol_count = 0,
+        .flags = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+        .config = {},
+        .request_sink =
+            {
+                .publish = CaptureKernelRequest,
+                .user_data = &request_capture,
+            },
+    };
+    loomc_product_t* product = nullptr;
+    loomc_result_t* product_result = nullptr;
+    LOOMC_ASSERT_OK(loomc_cmd_program_product_build(
+        workspace.get(), &product_options, loomc_allocator_system(), &product,
+        &product_result));
+    ProductPtr product_ptr(product);
+    ResultPtr product_result_ptr(product_result);
+    ExpectSucceededResult(product_result_ptr.get());
+    EXPECT_EQ(loomc_cmd_program_product_program_count(product_ptr.get()),
+              static_cast<loomc_host_size_t>(size.programs));
+    ASSERT_EQ(request_capture.requests.size(),
+              static_cast<size_t>(size.workers));
+    for (const RequestPtr& request : request_capture.requests) {
+      EXPECT_EQ(loomc_request_root_count(request.get()), 1u);
+    }
+  }
+}
+
 }  // namespace
