@@ -879,21 +879,6 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
       row->forwarded_bytes += candidate.forward[i].byte_count;
     }
   }
-  row->launch_overhead_saved_ns = policy_decision.cost.launch_overhead_saved_ns;
-  row->instruction_delta_ns = policy_decision.cost.instruction_delta_ns;
-  row->register_pressure_penalty_ns =
-      policy_decision.cost.register_pressure_penalty_ns;
-  row->occupancy_penalty_ns = policy_decision.cost.occupancy_penalty_ns;
-  row->memory_delta_ns = policy_decision.cost.memory_delta_ns;
-  row->synchronization_penalty_ns =
-      policy_decision.cost.synchronization_penalty_ns;
-  row->imbalance_penalty_ns = policy_decision.cost.imbalance_penalty_ns;
-  row->calibration_adjustment_ns =
-      policy_decision.cost.calibration_adjustment_ns;
-  row->estimated_register_pressure =
-      policy_decision.cost.estimated_register_pressure;
-  row->occupancy_tier_before = policy_decision.cost.occupancy_tier_before;
-  row->occupancy_tier_after = policy_decision.cost.occupancy_tier_after;
   // Only these exchanges eliminate a single consumer load. The producer
   // write may still be observed elsewhere and is retained by the builder.
   const uint64_t lanes =

@@ -875,12 +875,6 @@ TEST(CompileReportFormatTest, RecordsFusionAttributionForAnalysisOnly) {
   row.forward_count = 2;
   row.forwarded_bytes = 8;
   row.elided_store_count = 1;
-  row.launch_overhead_saved_ns = 1200;
-  row.instruction_delta_ns = -2;
-  row.memory_delta_ns = 700;
-  row.estimated_register_pressure = 21;
-  row.occupancy_tier_before = 0;
-  row.occupancy_tier_after = 0;
   IREE_ASSERT_OK(
       loom_target_compile_report_record_fusion(&report, &summary, &row, 1));
   row = {};
@@ -910,8 +904,6 @@ TEST(CompileReportFormatTest, RecordsFusionAttributionForAnalysisOnly) {
   ExpectObjectUint64Equals(detail, IREE_SV("forward_count"), 2);
   ExpectObjectUint64Equals(detail, IREE_SV("forwarded_bytes"), 8);
   ExpectObjectUint64Equals(detail, IREE_SV("elided_store_count"), 1);
-  ExpectObjectUint64Equals(detail, IREE_SV("launch_overhead_saved_ns"), 1200);
-  ExpectObjectUint64Equals(detail, IREE_SV("estimated_register_pressure"), 21);
   iree_string_builder_deinitialize(&builder);
   loom_target_compile_report_deinitialize(&report);
 }

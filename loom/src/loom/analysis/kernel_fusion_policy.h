@@ -52,15 +52,6 @@ typedef enum loom_kernel_fusion_match_e {
   LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN,
   LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN,
   LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_ACTIVATION_RESIDUAL_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_NORMALIZATION_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_QUANTIZED_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_SHARED_PROJECTION_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_SCATTER_ROUTING_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_RECURRENT_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_COLLECTIVE_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_GEMM_CHAIN,
-  LOOM_KERNEL_FUSION_MATCH_GEMV_CHAIN,
 } loom_kernel_fusion_match_t;
 
 // Declarative fusion provider descriptor.
@@ -117,26 +108,6 @@ typedef struct loom_kernel_fusion_tuning_row_t {
   uint32_t max_grid_imbalance_ratio;
 } loom_kernel_fusion_tuning_row_t;
 
-// Deterministic cost-model breakdown for one lane pair or multi-launch edge.
-// Positive terms save device time; negative terms are estimated penalties.
-// The legacy calibrated anchor remains in |calibration_adjustment_ns| so the
-// measured shape-class bands stay exact while generic facts refine decisions.
-typedef struct loom_kernel_fusion_cost_breakdown_t {
-  int64_t launch_overhead_saved_ns;
-  int64_t instruction_delta_ns;
-  int64_t register_pressure_penalty_ns;
-  int64_t occupancy_penalty_ns;
-  int64_t memory_delta_ns;
-  int64_t synchronization_penalty_ns;
-  int64_t imbalance_penalty_ns;
-  int64_t calibration_adjustment_ns;
-  int64_t total_ns;
-  // Estimated per-thread live register pressure and occupancy tiers (3=high).
-  uint16_t estimated_register_pressure;
-  uint8_t occupancy_tier_before;
-  uint8_t occupancy_tier_after;
-} loom_kernel_fusion_cost_breakdown_t;
-
 // One policy decision for a candidate launch pair.
 typedef struct loom_kernel_fusion_decision_t {
   // True when the candidate may be rewritten.
@@ -155,8 +126,6 @@ typedef struct loom_kernel_fusion_decision_t {
   uint32_t launches_saved;
   // Estimated device time saved relative to the original two dispatches.
   uint32_t expected_savings_ns;
-  // Component-wise cost estimate explaining |expected_savings_ns|.
-  loom_kernel_fusion_cost_breakdown_t cost;
 } loom_kernel_fusion_decision_t;
 
 // Every candidate has already proved the first launch can move past all
@@ -237,29 +206,6 @@ iree_status_t loom_kernel_fusion_policy_decide(
     const uint32_t second_size[3], loom_kernel_fusion_shape_class_t shape_class,
     bool has_guard, bool guard_has_sync,
     loom_kernel_fusion_decision_t* out_decision);
-
-// Same decision as loom_kernel_fusion_policy_decide, with the exchange known
-// before cost evaluation. Callers that classify a candidate first should pass
-// its exchange so memory and synchronization terms reflect the real rewrite.
-iree_status_t loom_kernel_fusion_policy_decide_with_exchange(
-    const loom_target_facts_t* target_facts,
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second,
-    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_grid[3],
-    const uint32_t second_grid[3], const uint32_t first_size[3],
-    const uint32_t second_size[3], loom_kernel_fusion_shape_class_t shape_class,
-    bool has_guard, bool guard_has_sync, loom_kernel_exchange_t exchange,
-    loom_kernel_fusion_decision_t* out_decision);
-
-// Reprices a decision after exchange promotion. This preserves legality vetoes
-// and only refines the memory/synchronization terms and total estimate.
-void loom_kernel_fusion_policy_refine_exchange(
-    loom_kernel_fusion_decision_t* decision,
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second,
-    const loom_target_facts_t* target_facts, loom_kernel_exchange_t exchange,
-    const uint32_t first_grid[3], const uint32_t second_grid[3],
-    const uint32_t host_size[3]);
 
 #ifdef __cplusplus
 }

@@ -1992,18 +1992,6 @@ typedef struct loom_target_compile_report_fusion_row_t {
   uint64_t forwarded_bytes;
   // Producer stores removed after proving the intermediate is private.
   uint32_t elided_store_count;
-  // Cost-model components explaining the expected saving.
-  int64_t launch_overhead_saved_ns;
-  int64_t instruction_delta_ns;
-  int64_t register_pressure_penalty_ns;
-  int64_t occupancy_penalty_ns;
-  int64_t memory_delta_ns;
-  int64_t synchronization_penalty_ns;
-  int64_t imbalance_penalty_ns;
-  int64_t calibration_adjustment_ns;
-  uint16_t estimated_register_pressure;
-  uint8_t occupancy_tier_before;
-  uint8_t occupancy_tier_after;
   // One-based product ordinal within the plan. Zero leaves both entries.
   uint32_t product_id;
   bool product_reused;

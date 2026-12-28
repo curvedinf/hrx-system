@@ -38,17 +38,7 @@ def _row(**overrides: object) -> dict[str, object]:
         "expected_savings_ns": 1500,
         "forward_count": 2,
         "forwarded_bytes": 8,
-        "launch_overhead_saved_ns": 1200,
-        "instruction_delta_ns": -2,
-        "register_pressure_penalty_ns": 0,
-        "occupancy_penalty_ns": 0,
-        "memory_delta_ns": 700,
-        "synchronization_penalty_ns": 0,
-        "imbalance_penalty_ns": 0,
-        "calibration_adjustment_ns": -398,
-        "estimated_register_pressure": 21,
-        "occupancy_tier_before": 0,
-        "occupancy_tier_after": 0,
+        "elided_store_count": 1,
         "potential_load_bytes_saved": 0,
         "workgroup_storage_bytes": 0,
         "storage_known": True,
@@ -74,7 +64,7 @@ def _summary(**overrides: object) -> dict[str, object]:
     return summary
 
 
-def test_groups_decisions_and_sums_costs() -> None:
+def test_groups_decisions_and_sums_forwarding() -> None:
     fusion = {
         **_summary(),
         "rows": [
@@ -86,11 +76,8 @@ def test_groups_decisions_and_sums_costs() -> None:
                 launches_saved=0,
                 forward_count=0,
                 forwarded_bytes=0,
+                elided_store_count=0,
                 expected_savings_ns=0,
-                launch_overhead_saved_ns=0,
-                instruction_delta_ns=0,
-                memory_delta_ns=0,
-                calibration_adjustment_ns=0,
             ),
         ],
     }
@@ -101,11 +88,12 @@ def test_groups_decisions_and_sums_costs() -> None:
     assert view["selected_by_provider"] == {"portable-single-workgroup-vertical": 1}
     assert view["totals"]["expected_savings_ns"] == 1500
     assert view["totals"]["forwarded_bytes"] == 8
-    assert view["cost_totals"]["memory_delta_ns"] == 700
+    assert "cost_totals" not in view
     text = format_fusion_show_text(view)
     assert "sites=3" in text
     assert "rejections: none=1, overlap=1" in text
-    assert "cost_ns:" in text
+    assert "cost_ns" not in text
+    assert "forwarded_bytes=8" in text
 
 
 def test_absent_section_and_empty_rows() -> None:

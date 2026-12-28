@@ -95,123 +95,6 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .allows_guard_inactive_threads = true,
     },
     {
-        .name = IREE_SVL("gfx908-wave64-gemm-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_GEMM_CHAIN,
-        .priority = 150,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-gemv-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_GEMV_CHAIN,
-        .priority = 150,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-activation-residual-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_ACTIVATION_RESIDUAL_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-normalization-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_NORMALIZATION_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-quantized-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_QUANTIZED_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-shared-projection-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_SHARED_PROJECTION_CHAIN,
-        .priority = 145,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-scatter-routing-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_SCATTER_ROUTING_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-recurrent-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_RECURRENT_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
-        .name = IREE_SVL("gfx908-wave64-collective-horizontal"),
-        .target_family = IREE_SVL("amdgpu"),
-        .target_identity = IREE_SVL("gfx908"),
-        .subgroup_size = 64,
-        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
-        .match = LOOM_KERNEL_FUSION_MATCH_COLLECTIVE_CHAIN,
-        .priority = 140,
-        .allows_workgroup_collectives = true,
-        .allows_barriers = true,
-        .allows_workgroup_size_remap = true,
-        .allows_guard_inactive_threads = true,
-    },
-    {
         .name = IREE_SVL("gfx908-wave64-row-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
@@ -403,53 +286,15 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   if (first == NULL || second == NULL) {
     return LOOM_KERNEL_FUSION_MATCH_UNKNOWN;
   }
-  const bool first_collective =
-      first->has_collective || first->collective_ops != 0 ||
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_COLLECTIVE;
-  const bool second_collective =
-      second->has_collective || second->collective_ops != 0 ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_COLLECTIVE;
-  if (first_collective && second_collective) {
-    return LOOM_KERNEL_FUSION_MATCH_COLLECTIVE_CHAIN;
-  }
-  const bool first_contraction = first->has_matrix_operations ||
-                                 first->dots != 0 || first->packed_dots != 0;
-  const bool second_contraction = second->has_matrix_operations ||
-                                  second->dots != 0 || second->packed_dots != 0;
-  if ((first->quantization_ops != 0 || first->dequantization_ops != 0 ||
-       second->quantization_ops != 0 || second->dequantization_ops != 0) &&
-      (first_contraction || second_contraction)) {
-    return LOOM_KERNEL_FUSION_MATCH_QUANTIZED_CHAIN;
-  }
-  if (first->scatters != 0 || second->scatters != 0 ||
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_SCATTER ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_SCATTER) {
-    return LOOM_KERNEL_FUSION_MATCH_SCATTER_ROUTING_CHAIN;
-  }
-  if (first->has_recurrent_update || second->has_recurrent_update ||
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT) {
-    return LOOM_KERNEL_FUSION_MATCH_RECURRENT_CHAIN;
-  }
-  if (first->has_matrix_operations && second->has_matrix_operations) {
-    return LOOM_KERNEL_FUSION_MATCH_GEMM_CHAIN;
-  }
   if (first->has_matrix_operations || second->has_matrix_operations) {
     return LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN;
   }
-  const bool first_dot = first->dots != 0 || first->packed_dots != 0;
-  const bool second_dot = second->dots != 0 || second->packed_dots != 0;
-  if (first_dot && second_dot) {
-    return LOOM_KERNEL_FUSION_MATCH_GEMV_CHAIN;
-  }
   if (first->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT ||
-      first->packed_dots != 0 || second->packed_dots != 0) {
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT) {
     return LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN;
   }
   if (first->idiom == LOOM_KERNEL_BODY_IDIOM_DOT ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_DOT || first->dots != 0 ||
-      second->dots != 0) {
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_DOT) {
     return LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN;
   }
   if (first->idiom == LOOM_KERNEL_BODY_IDIOM_SCAN ||
@@ -471,22 +316,10 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   const bool second_row =
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
       second_reduction;
-  if ((first->normalizations != 0 || first->reduction_feeds_rsqrt) &&
-      (second->normalizations != 0 || second->reduction_feeds_rsqrt) &&
-      first_row && second_row) {
-    return LOOM_KERNEL_FUSION_MATCH_NORMALIZATION_CHAIN;
-  }
   if (first_reduction || second_reduction) {
     if (first_row && second_row) {
       return LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE;
     }
-  }
-  if ((first->activations != 0 || first->residual_adds != 0 ||
-       first->idiom == LOOM_KERNEL_BODY_IDIOM_ACTIVATION) &&
-      (second->activations != 0 || second->residual_adds != 0 ||
-       second->idiom == LOOM_KERNEL_BODY_IDIOM_ACTIVATION || first_row ||
-       second_row)) {
-    return LOOM_KERNEL_FUSION_MATCH_ACTIVATION_RESIDUAL_CHAIN;
   }
   if (first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE &&
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE) {
@@ -679,168 +512,14 @@ uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
   return savings;
 }
 
-static uint16_t loom_kernel_fusion_estimated_register_pressure(
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second) {
-  const uint64_t operations =
-      (uint64_t)first->operation_count + second->operation_count;
-  const uint64_t weighted =
-      operations + (uint64_t)(first->activations + second->activations) * 4u +
-      (uint64_t)(first->packed_dots + second->packed_dots) * 8u +
-      (uint64_t)(first->has_matrix_operations + second->has_matrix_operations) *
-          16u +
-      (uint64_t)(first->has_vector_memory || second->has_vector_memory) * 8u;
-  return (uint16_t)iree_min(255u, weighted);
-}
-
-static uint8_t loom_kernel_fusion_occupancy_tier(uint64_t threads,
-                                                 uint64_t storage_bytes,
-                                                 uint64_t capacity) {
-  uint8_t tier = threads > 256 ? 1u : 0u;
-  if (capacity != 0 && storage_bytes != 0) {
-    if (storage_bytes > capacity / 2) {
-      tier = (uint8_t)iree_max(tier, 2u);
-    } else if (storage_bytes > capacity / 4) {
-      tier = (uint8_t)iree_max(tier, 1u);
-    }
-  }
-  return tier;
-}
-
-static uint64_t loom_kernel_fusion_endpoint_bytes(
-    const loom_kernel_body_summary_t* summary, bool store) {
-  uint64_t bytes = 0;
-  for (uint16_t i = 0; i < summary->memory_endpoint_count; ++i) {
-    if (summary->memory_endpoints[i].store == store) {
-      const uint64_t value = summary->memory_endpoints[i].byte_count;
-      if (bytes <= UINT64_MAX - value) {
-        bytes += value;
-      }
-    }
-  }
-  return bytes;
-}
-
-static void loom_kernel_fusion_build_cost(
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const uint32_t first_grid[3], const uint32_t second_grid[3],
-    const uint32_t host_size[3], const loom_target_snapshot_t* snapshot,
-    int64_t calibrated_gain, loom_kernel_fusion_cost_breakdown_t* out_cost) {
-  const int64_t launch = 1200;
-  const uint64_t first_workgroups =
-      loom_kernel_fusion_grid_workgroups(first_grid);
-  const uint64_t second_workgroups =
-      loom_kernel_fusion_grid_workgroups(second_grid);
-  const uint64_t larger = iree_max(first_workgroups, second_workgroups);
-  const uint64_t smaller = iree_min(first_workgroups, second_workgroups);
-  const uint64_t host_threads =
-      (uint64_t)host_size[0] * host_size[1] * host_size[2];
-  const uint64_t instruction_work =
-      (uint64_t)first->operation_count + second->operation_count +
-      (uint64_t)(first->activations + second->activations) * 2u +
-      (uint64_t)(first->packed_dots + second->packed_dots) * 4u +
-      (uint64_t)(first->has_matrix_operations + second->has_matrix_operations) *
-          16u;
-  const uint16_t register_pressure =
-      loom_kernel_fusion_estimated_register_pressure(first, second);
-  const uint64_t capacity =
-      snapshot ? snapshot->max_workgroup_storage_bytes : 0;
-  const uint64_t storage =
-      first->workgroup_storage_bytes + second->workgroup_storage_bytes;
-  const uint8_t tier_before = loom_kernel_fusion_occupancy_tier(
-      (uint64_t)host_size[0] * host_size[1] * host_size[2],
-      iree_max(first->workgroup_storage_bytes, second->workgroup_storage_bytes),
-      capacity);
-  const uint8_t tier_after =
-      loom_kernel_fusion_occupancy_tier(host_threads, storage, capacity);
-  uint64_t saved_bytes = 0;
-  if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
-    saved_bytes = iree_min(loom_kernel_fusion_endpoint_bytes(first, false),
-                           loom_kernel_fusion_endpoint_bytes(second, false));
-  } else if (exchange == LOOM_KERNEL_EXCHANGE_REGISTER ||
-             exchange == LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER) {
-    saved_bytes = iree_min(loom_kernel_fusion_endpoint_bytes(first, true),
-                           loom_kernel_fusion_endpoint_bytes(second, false));
-  } else if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ||
-             exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST) {
-    saved_bytes = loom_kernel_fusion_endpoint_bytes(first, true);
-  }
-  int64_t synchronization = 0;
-  if (first->has_barrier) {
-    synchronization -= 250;
-  }
-  if (second->has_barrier) {
-    synchronization -= 250;
-  }
-  if (first->has_collective) {
-    synchronization -= 120;
-  }
-  if (second->has_collective) {
-    synchronization -= 120;
-  }
-  switch (exchange) {
-    case LOOM_KERNEL_EXCHANGE_MEMORY:
-      if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
-        synchronization -= 300;
-      }
-      break;
-    case LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST:
-      synchronization -= 80;
-      break;
-    case LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST:
-      synchronization -= 220;
-      break;
-    default:
-      break;
-  }
-  int64_t imbalance = 0;
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL && larger != smaller &&
-      larger + smaller != 0) {
-    imbalance =
-        -((int64_t)(larger - smaller) * 100) / (int64_t)(larger + smaller);
-  }
-  out_cost->launch_overhead_saved_ns = launch;
-  out_cost->instruction_delta_ns = -((int64_t)instruction_work / 8);
-  out_cost->register_pressure_penalty_ns = -((int64_t)register_pressure / 32);
-  out_cost->occupancy_penalty_ns = (int64_t)(tier_before - tier_after) * 250;
-  out_cost->memory_delta_ns = (int64_t)(saved_bytes / 16);
-  // A proven specialized exchange removes an address computation and a
-  // dependent memory operation even when the transferred payload is small.
-  // Price that fixed saving explicitly so the planner prefers it over an
-  // otherwise equal plain-memory horizontal pair.
-  if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
-    out_cost->memory_delta_ns += 500;
-  } else if (exchange == LOOM_KERNEL_EXCHANGE_REGISTER ||
-             exchange == LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER) {
-    out_cost->memory_delta_ns += 700;
-  } else if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST) {
-    out_cost->memory_delta_ns += 250;
-  } else if (exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST) {
-    out_cost->memory_delta_ns += 150;
-  }
-  out_cost->synchronization_penalty_ns = synchronization;
-  out_cost->imbalance_penalty_ns = imbalance;
-  out_cost->calibration_adjustment_ns = calibrated_gain - launch;
-  out_cost->estimated_register_pressure = register_pressure;
-  out_cost->occupancy_tier_before = tier_before;
-  out_cost->occupancy_tier_after = tier_after;
-  out_cost->total_ns =
-      out_cost->launch_overhead_saved_ns + out_cost->instruction_delta_ns +
-      out_cost->register_pressure_penalty_ns + out_cost->occupancy_penalty_ns +
-      out_cost->memory_delta_ns + out_cost->synchronization_penalty_ns +
-      out_cost->imbalance_penalty_ns + out_cost->calibration_adjustment_ns;
-}
-
-iree_status_t loom_kernel_fusion_policy_decide_with_exchange(
+iree_status_t loom_kernel_fusion_policy_decide(
     const loom_target_facts_t* target_facts,
     const loom_kernel_body_summary_t* first,
     const loom_kernel_body_summary_t* second,
     loom_kernel_launch_fusion_kind_t kind, const uint32_t first_grid[3],
     const uint32_t second_grid[3], const uint32_t first_size[3],
     const uint32_t second_size[3], loom_kernel_fusion_shape_class_t shape_class,
-    bool has_guard, bool guard_has_sync, loom_kernel_exchange_t exchange,
+    bool has_guard, bool guard_has_sync,
     loom_kernel_fusion_decision_t* out_decision) {
   IREE_ASSERT_ARGUMENT(first);
   IREE_ASSERT_ARGUMENT(second);
@@ -1066,63 +745,15 @@ iree_status_t loom_kernel_fusion_policy_decide_with_exchange(
   if (out_decision->match == LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN) {
     gain -= 50;
   }
-  const loom_target_bundle_t* cost_bundle =
-      loom_target_facts_bundle(target_facts);
-  loom_kernel_fusion_build_cost(
-      first, second, kind, exchange, first_grid, second_grid, host_size,
-      cost_bundle ? cost_bundle->snapshot : NULL, gain, &out_decision->cost);
-  const int64_t total = out_decision->cost.total_ns;
-  if (total <= 0) {
+  if (gain <= 0) {
     out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE;
-    out_decision->cost.total_ns = total;
     return iree_ok_status();
   }
   out_decision->allowed = true;
   out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
   out_decision->launches_saved = 1;
-  out_decision->expected_savings_ns =
-      total > UINT32_MAX ? UINT32_MAX : (uint32_t)total;
-  out_decision->cost.total_ns = total;
+  out_decision->expected_savings_ns = (uint32_t)gain;
   return iree_ok_status();
-}
-
-iree_status_t loom_kernel_fusion_policy_decide(
-    const loom_target_facts_t* target_facts,
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second,
-    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_grid[3],
-    const uint32_t second_grid[3], const uint32_t first_size[3],
-    const uint32_t second_size[3], loom_kernel_fusion_shape_class_t shape_class,
-    bool has_guard, bool guard_has_sync,
-    loom_kernel_fusion_decision_t* out_decision) {
-  return loom_kernel_fusion_policy_decide_with_exchange(
-      target_facts, first, second, kind, first_grid, second_grid, first_size,
-      second_size, shape_class, has_guard, guard_has_sync,
-      LOOM_KERNEL_EXCHANGE_MEMORY, out_decision);
-}
-
-void loom_kernel_fusion_policy_refine_exchange(
-    loom_kernel_fusion_decision_t* decision,
-    const loom_kernel_body_summary_t* first,
-    const loom_kernel_body_summary_t* second,
-    const loom_target_facts_t* target_facts, loom_kernel_exchange_t exchange,
-    const uint32_t first_grid[3], const uint32_t second_grid[3],
-    const uint32_t host_size[3]) {
-  if (decision == NULL || exchange == LOOM_KERNEL_EXCHANGE_MEMORY) {
-    return;
-  }
-  const int64_t calibrated_gain = decision->cost.launch_overhead_saved_ns +
-                                  decision->cost.calibration_adjustment_ns;
-  const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);
-  loom_kernel_fusion_build_cost(
-      first, second, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, exchange, first_grid,
-      second_grid, host_size, bundle ? bundle->snapshot : NULL,
-      calibrated_gain, &decision->cost);
-  decision->expected_savings_ns =
-      decision->cost.total_ns <= 0 ? 0
-                                   : (decision->cost.total_ns > UINT32_MAX
-                                          ? UINT32_MAX
-                                          : (uint32_t)decision->cost.total_ns);
 }
 
 iree_string_view_t loom_kernel_fusion_kind_name(
@@ -1198,18 +829,6 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("scan");
     case LOOM_KERNEL_BODY_IDIOM_GATHER:
       return IREE_SV("gather");
-    case LOOM_KERNEL_BODY_IDIOM_SCATTER:
-      return IREE_SV("scatter");
-    case LOOM_KERNEL_BODY_IDIOM_ACTIVATION:
-      return IREE_SV("activation");
-    case LOOM_KERNEL_BODY_IDIOM_NORMALIZATION:
-      return IREE_SV("normalization");
-    case LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION:
-      return IREE_SV("quantized-contraction");
-    case LOOM_KERNEL_BODY_IDIOM_RECURRENT:
-      return IREE_SV("recurrent");
-    case LOOM_KERNEL_BODY_IDIOM_COLLECTIVE:
-      return IREE_SV("collective");
     case LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT:
       return IREE_SV("reduction-rsqrt");
     case LOOM_KERNEL_BODY_IDIOM_EXP_REDUCTION:
@@ -1238,24 +857,6 @@ iree_string_view_t loom_kernel_fusion_match_name(
       return IREE_SV("scan-chain");
     case LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN:
       return IREE_SV("gather-chain");
-    case LOOM_KERNEL_FUSION_MATCH_ACTIVATION_RESIDUAL_CHAIN:
-      return IREE_SV("activation-residual-chain");
-    case LOOM_KERNEL_FUSION_MATCH_NORMALIZATION_CHAIN:
-      return IREE_SV("normalization-chain");
-    case LOOM_KERNEL_FUSION_MATCH_QUANTIZED_CHAIN:
-      return IREE_SV("quantized-chain");
-    case LOOM_KERNEL_FUSION_MATCH_SHARED_PROJECTION_CHAIN:
-      return IREE_SV("shared-projection-chain");
-    case LOOM_KERNEL_FUSION_MATCH_SCATTER_ROUTING_CHAIN:
-      return IREE_SV("scatter-routing-chain");
-    case LOOM_KERNEL_FUSION_MATCH_RECURRENT_CHAIN:
-      return IREE_SV("recurrent-chain");
-    case LOOM_KERNEL_FUSION_MATCH_COLLECTIVE_CHAIN:
-      return IREE_SV("collective-chain");
-    case LOOM_KERNEL_FUSION_MATCH_GEMM_CHAIN:
-      return IREE_SV("gemm-chain");
-    case LOOM_KERNEL_FUSION_MATCH_GEMV_CHAIN:
-      return IREE_SV("gemv-chain");
     case LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN:
       return IREE_SV("tiled-chain");
     default:
@@ -1318,10 +919,9 @@ iree_status_t loom_kernel_fusion_evaluate(
       bundle->snapshot && bundle->snapshot->subgroup_size >= na) {
     candidate->scope = LOOM_KERNEL_DEPENDENCY_SUBGROUP;
   }
-  IREE_RETURN_IF_ERROR(loom_kernel_fusion_policy_decide_with_exchange(
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_policy_decide(
       target_facts, &first->body, &second->body, candidate->kind, grid_a,
-      grid_b, size_a, size_b, shape, na != nb, false, candidate->exchange,
-      decision));
+      grid_b, size_a, size_b, shape, na != nb, false, decision));
   // Only promote a proven broadcast on the concrete wave64 target. The
   // single-wave path requires all lanes active. Wider launches publish to
   // disjoint slots in bounded workgroup storage before the uniform read.
@@ -1338,9 +938,6 @@ iree_status_t loom_kernel_fusion_evaluate(
                bundle->snapshot->max_workgroup_storage_bytes >= na * 4) {
       candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
     }
-    loom_kernel_fusion_policy_refine_exchange(
-        decision, &first->body, &second->body, target_facts,
-        candidate->exchange, grid_a, grid_b, size_a);
   }
   // A specialized exchange may replace a costly memory barrier estimate,
   // never a legality or resource veto.
@@ -1350,17 +947,11 @@ iree_status_t loom_kernel_fusion_evaluate(
     decision->allowed = true;
     decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
     decision->launches_saved = 1;
-    if (decision->cost.total_ns <= 0) {
-      // Keep a positive launch-saving estimate for a proven specialized
-      // exchange even when the generic model cannot price its bytes.
-      const int64_t prior_total = decision->cost.total_ns;
-      decision->cost.total_ns = 1;
-      decision->cost.memory_delta_ns += 1 - prior_total;
-      decision->expected_savings_ns = 1;
-    } else {
-      decision->expected_savings_ns = (uint32_t)iree_min(
-          (uint64_t)decision->cost.total_ns, (uint64_t)UINT32_MAX);
-    }
+    decision->expected_savings_ns =
+        candidate->exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD          ? 1400
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER           ? 1500
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ? 1100
+                                                                         : 300;
   }
   if (!decision->allowed) {
     candidate->legal = false;

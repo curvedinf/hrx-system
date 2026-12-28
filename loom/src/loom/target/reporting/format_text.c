@@ -1025,11 +1025,7 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           " match=%.*s shape_class=%.*s provider=%.*s fused=%s"
           " launches_saved=%" PRIu32 " structural_hash=%" PRIu64
           " exchange=%u expected_savings_ns=%u forward_count=%u "
-          "forwarded_bytes=%" PRIu64 " elided_stores=%u cost_ns=launch:%" PRId64
-          ",instruction:%" PRId64 ",register:%" PRId64 ",occupancy:%" PRId64
-          ",memory:%" PRId64 ",sync:%" PRId64 ",imbalance:%" PRId64
-          ",calibration:%" PRId64
-          " registers=%u occupancy_tiers=%u->%u "
+          "forwarded_bytes=%" PRIu64 " elided_stores=%u "
           "sites=%u,%u entries=%u,%u "
           "scope=%u "
           "grids=%ux%ux%u,%ux%ux%u product_id=%u product_reused=%s "
@@ -1043,12 +1039,7 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           row->fused ? "true" : "false", row->launches_saved,
           row->structural_hash, row->exchange, row->expected_savings_ns,
           row->forward_count, row->forwarded_bytes, row->elided_store_count,
-          row->launch_overhead_saved_ns, row->instruction_delta_ns,
-          row->register_pressure_penalty_ns, row->occupancy_penalty_ns,
-          row->memory_delta_ns, row->synchronization_penalty_ns,
-          row->imbalance_penalty_ns, row->calibration_adjustment_ns,
-          row->estimated_register_pressure, row->occupancy_tier_before,
-          row->occupancy_tier_after, row->first_site, row->second_site,
+          row->first_site, row->second_site,
           row->first_entry, row->second_entry, row->scope, row->first_grid_x,
           row->first_grid_y, row->first_grid_z, row->second_grid_x,
           row->second_grid_y, row->second_grid_z, row->product_id,
