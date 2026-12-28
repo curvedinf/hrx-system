@@ -92,6 +92,11 @@ typedef struct loom_pass_report_invocation_t {
   iree_host_size_t instruction_index;
   // Monotonic elapsed time for create/run/destroy in nanoseconds.
   iree_duration_t duration_nanoseconds;
+  // Bytes allocated from the pass instance arena during this invocation.
+  uint64_t arena_used_bytes;
+  // Bytes reserved for the pass instance arena during this invocation,
+  // including fixed-size block pool capacity retained until teardown.
+  uint64_t arena_reserved_bytes;
   // True when the invocation changed IR or semantic module state.
   bool changed;
   // Terminal status code returned by this invocation.
@@ -134,6 +139,10 @@ typedef struct loom_pass_report_invocation_options_t {
   iree_string_view_t symbol_name;
   // Monotonic elapsed time for the invocation in nanoseconds.
   iree_duration_t duration_nanoseconds;
+  // Pass instance arena utilization observed before teardown, in bytes.
+  uint64_t arena_used_bytes;
+  // Pass instance arena reserved capacity observed before teardown, in bytes.
+  uint64_t arena_reserved_bytes;
   // True when the invocation changed IR or semantic module state.
   bool changed;
   // Terminal status code returned by this invocation.

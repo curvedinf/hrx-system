@@ -56,6 +56,10 @@ from loom.reporting.compile_report_expansions import (
     append_expansion_show_text,
     build_expansion_show,
 )
+from loom.reporting.compile_report_fusion import (
+    build_fusion_show,
+    format_fusion_show_text,
+)
 from loom.reporting.compile_report_loop_pipelines import (
     append_loop_pipeline_show_text,
     build_loop_pipeline_show,
@@ -475,6 +479,9 @@ def build_compile_report_show(
     expansions = build_expansion_show(document)
     if expansions is not None:
         view["expansions"] = expansions
+    fusion = build_fusion_show(document)
+    if fusion is not None:
+        view["fusion"] = fusion
     loop_pipelines = build_loop_pipeline_show(document)
     if loop_pipelines is not None:
         view["loop_pipelines"] = loop_pipelines
@@ -770,6 +777,10 @@ def format_compile_report_show_text(view: dict[str, object]) -> str:
     expansions = view.get("expansions")
     if isinstance(expansions, dict):
         append_expansion_show_text(lines, expansions)
+    fusion = view.get("fusion")
+    if isinstance(fusion, dict):
+        lines.append("")
+        lines.append(format_fusion_show_text(fusion))
 
     if not entries and commands is None:
         lines.append("  entries: none")

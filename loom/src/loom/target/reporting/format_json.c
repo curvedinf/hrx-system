@@ -1717,6 +1717,45 @@ iree_status_t loom_target_compile_report_format_json(
               &row_object, IREE_SV("expected_savings_ns"),
               row->expected_savings_ns));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("forward_count"), row->forward_count));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+              &row_object, IREE_SV("forwarded_bytes"), row->forwarded_bytes));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("elided_store_count"),
+              row->elided_store_count));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("launch_overhead_saved_ns"),
+              row->launch_overhead_saved_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("instruction_delta_ns"),
+              row->instruction_delta_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("register_pressure_penalty_ns"),
+              row->register_pressure_penalty_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("occupancy_penalty_ns"),
+              row->occupancy_penalty_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("memory_delta_ns"), row->memory_delta_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("synchronization_penalty_ns"),
+              row->synchronization_penalty_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("imbalance_penalty_ns"),
+              row->imbalance_penalty_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
+              &row_object, IREE_SV("calibration_adjustment_ns"),
+              row->calibration_adjustment_ns));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("estimated_register_pressure"),
+              row->estimated_register_pressure));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("occupancy_tier_before"),
+              row->occupancy_tier_before));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("occupancy_tier_after"),
+              row->occupancy_tier_after));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("product_id"), row->product_id));
           IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
               &row_object, IREE_SV("product_reused"), row->product_reused));

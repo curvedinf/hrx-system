@@ -77,6 +77,8 @@ iree_status_t loom_pass_report_append_invocation(
       .anchor_kind = options->anchor_kind,
       .instruction_index = options->instruction_index,
       .duration_nanoseconds = options->duration_nanoseconds,
+      .arena_used_bytes = options->arena_used_bytes,
+      .arena_reserved_bytes = options->arena_reserved_bytes,
       .changed = options->changed,
       .status_code = options->status_code,
   };
@@ -382,6 +384,12 @@ iree_status_t loom_pass_report_format_json(const loom_pass_report_t* report,
     IREE_RETURN_IF_ERROR(loom_json_object_write_int64_field(
         &invocation_object, IREE_SV("duration_ns"),
         invocation->duration_nanoseconds));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &invocation_object, IREE_SV("arena_used_bytes"),
+        invocation->arena_used_bytes));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &invocation_object, IREE_SV("arena_reserved_bytes"),
+        invocation->arena_reserved_bytes));
     IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
         &invocation_object, IREE_SV("changed"), invocation->changed));
     IREE_RETURN_IF_ERROR(

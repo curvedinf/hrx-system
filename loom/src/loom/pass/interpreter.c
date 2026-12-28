@@ -515,6 +515,8 @@ static iree_status_t loom_pass_interpreter_invoke(
                 .pipeline_symbol = pipeline_symbol,
                 .symbol_name = symbol_name,
                 .duration_nanoseconds = duration_nanoseconds,
+                .arena_used_bytes = instance_arena.used_allocation_size,
+                .arena_reserved_bytes = instance_arena.total_allocation_size,
                 .changed = invocation_changed,
                 .status_code = status_code,
                 .statistic_storage = pass.statistic_storage,

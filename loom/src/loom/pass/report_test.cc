@@ -88,6 +88,8 @@ class PassReportTest : public ::testing::Test {
         .pipeline_symbol = IREE_SV("pipeline"),
         .symbol_name = symbol,
         .duration_nanoseconds = 123,
+        .arena_used_bytes = 1024,
+        .arena_reserved_bytes = 4096,
         .changed = true,
         .status_code = IREE_STATUS_OUT_OF_RANGE,
         .statistic_storage = &statistic,
@@ -143,6 +145,8 @@ TEST_F(PassReportTest, OwnsMutableNamesStatisticsAndDetails) {
       iree_string_view_equal(invocation->symbol_name, IREE_SV("function")));
   EXPECT_EQ(invocation->instruction_index, 7u);
   EXPECT_EQ(invocation->duration_nanoseconds, 123);
+  EXPECT_EQ(invocation->arena_used_bytes, 1024u);
+  EXPECT_EQ(invocation->arena_reserved_bytes, 4096u);
   EXPECT_TRUE(invocation->changed);
   EXPECT_EQ(invocation->status_code, IREE_STATUS_OUT_OF_RANGE);
   ASSERT_EQ(invocation->statistic_count, 1u);
