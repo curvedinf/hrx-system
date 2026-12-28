@@ -252,6 +252,28 @@ CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":
 // ====
 // RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
 
+// Four copies exceed the vector budget. Two copies still fit.
+func.def @auto_reduces_factor_for_pressure(%input: view<2048xf32>, %initial: vector<16xf32>) -> (vector<16xf32>) {
+  %begin = index.constant 0 : index
+  %end = index.constant 32 : index
+  %step = index.constant 1 : index
+  %result = scf.for %i = [%begin to %end step %step](%acc = %initial : vector<16xf32>) -> (vector<16xf32>) {
+    %value = vector.load %input[%i] : view<2048xf32> -> vector<16xf32>
+    %next = vector.addf %acc, %value : vector<16xf32>
+    scf.yield %next : vector<16xf32>
+  }
+  func.return %result : vector<16xf32>
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"loops-unrolled":1,"iterations-materialized":2,"policies-cleared":0}*
+CHECK: *{"category":"scf-unroll","outcome":"stripmined","op":"scf.for","policy":"auto","schedule":"recurrence","unroll_factor":2,"step":1,"tail_strategy":"none","trip_count_state":"exact","trip_count":32,"lower_bound_kind":"static","lower":0}*
+CHECK: *{"category":"scf-unroll","outcome":"structured","op":"scf.for","policy":"absent","trip_count_state":"exact","trip_count":16,"step":2,"lower_bound_kind":"static","lower":0}*
+
+// ====
+// RUN: with-checks pass-report unroll-scf-for{auto-factor=4}
+
 // Narrow vector carried state fits the expanded register budget and still
 // uses the automatic recurrence strip-mine.
 func.def @auto_unrolls_narrow_vector_pressure(%input: view<2048xf32>, %initial: vector<4xf32>) -> (vector<4xf32>) {

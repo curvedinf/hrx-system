@@ -266,6 +266,25 @@ TEST(KernelFusionPolicyTest, RejectsOccupancyAndResourceRegressions) {
   EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
 }
 
+TEST(KernelFusionPolicyTest, GuardResidentWorkgroupCountAndOverflow) {
+  FakeTarget target;
+  auto a = RowSummary(false), b = RowSummary(false);
+  const uint32_t grid[] = {8, 1, 1}, size[] = {64, 1, 1};
+  auto allowed = [&](uint64_t x, uint64_t y) {
+    a.workgroup_storage_bytes = x;
+    b.workgroup_storage_bytes = y;
+    loom_kernel_fusion_decision_t d = {};
+    IREE_EXPECT_OK(loom_kernel_fusion_policy_decide(
+        &target.facts, &a, &b, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, grid, grid,
+        size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL, false, false, &d));
+    return d.allowed;
+  };
+  EXPECT_TRUE(allowed(16384, 16384));
+  EXPECT_FALSE(allowed(16384, 16385));
+  EXPECT_TRUE(allowed(40000, 4000));
+  EXPECT_FALSE(allowed(UINT64_MAX, 1));
+}
+
 TEST(KernelFusionPolicyTest, RejectsLargeImbalancedRowFusion) {
   FakeTarget target;
   target.snapshot.max_workgroup_count = {65536, 65536, 65536};

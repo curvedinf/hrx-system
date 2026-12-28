@@ -1924,7 +1924,7 @@ static iree_status_t loom_scf_unroll_body_has_small_induction_assume(
 // bounded by the per-loop operation budget.
 static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
     const loom_scf_unroll_context_t* context, loom_op_t* op,
-    iree_arena_allocator_t* scratch_arena) {
+    iree_arena_allocator_t* scratch_arena, uint32_t* selected_factor) {
   const uint32_t factor = context->auto_factor;
   if (factor < 2 || (op->flags & LOOM_OP_FLAG_DEAD) ||
       loom_scf_unroll_policy_present(op) ||
@@ -1987,21 +1987,26 @@ static loom_scf_for_unroll_schedule_t loom_scf_unroll_auto_schedule(
   } else {
     return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
-  if (operation_count == 0 || operation_count > 64 ||
-      (uint64_t)operation_count * factor > 256) {
+  if (!operation_count || operation_count > 64) {
     return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
   }
-  // Automatically unrolling a wide-vector body interleaves multiple copies of
-  // its live vectors. Keep the expanded static vector footprint bounded so
-  // register pressure and occupancy cliffs do not outweigh loop overhead
-  // savings; scalar and narrow-vector loops stay eligible.
-  const uint64_t expanded_vector_units =
-      (uint64_t)vector_pressure.peak_units * factor +
-      vector_pressure.invariant_units;
-  if (expanded_vector_units > 256) {
-    return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
+  // Reserve half of the previous 256-unit ceiling for address arithmetic,
+  // scalarized operands and other values live across the loop. Only the
+  // variant portion replicates. Divisors retain any proven trip multiple
+  // and satisfy the step and growth checks made for the original factor.
+  for (uint32_t candidate = factor; candidate >= 2; --candidate) {
+    if (factor % candidate || operation_count * candidate > 256) {
+      continue;
+    }
+    const uint64_t pressure = (uint64_t)vector_pressure.peak_units * candidate +
+                              vector_pressure.invariant_units;
+    if (pressure > 128) {
+      continue;
+    }
+    *selected_factor = candidate;
+    return schedule;
   }
-  return schedule;
+  return LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_;
 }
 
 static iree_status_t loom_scf_unroll_try_unroll(
@@ -2379,14 +2384,16 @@ static iree_status_t loom_scf_unroll_auto_phase(
     if (collector.loops[i].has_child_loop) {
       continue;
     }
+    loom_scf_unroll_context_t selected = *context;
     const loom_scf_for_unroll_schedule_t schedule =
-        loom_scf_unroll_auto_schedule(context, op, arena);
+        loom_scf_unroll_auto_schedule(context, op, arena,
+                                      &selected.auto_factor);
     if (schedule == LOOM_SCF_FOR_UNROLL_SCHEDULE_COUNT_) {
       continue;
     }
     bool changed = false;
     IREE_RETURN_IF_ERROR(loom_scf_unroll_try_unroll(
-        context, op, /*allow_auto=*/true, schedule, &changed));
+        &selected, op, /*allow_auto=*/true, schedule, &changed));
     *out_changed = *out_changed || changed;
   }
   return iree_ok_status();

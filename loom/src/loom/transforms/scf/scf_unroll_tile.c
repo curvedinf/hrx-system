@@ -1211,9 +1211,10 @@ static void loom_scf_unroll_compute_body_vector_pressure(
   }
   const uint32_t effective_capacity = (uint32_t)capacity;
   loom_scf_unroll_pressure_entry_t* entries = NULL;
-  if (!iree_status_is_ok(iree_arena_allocate_array(
-          scratch_arena, effective_capacity, sizeof(*entries),
-          (void**)&entries))) {
+  iree_status_t status = iree_arena_allocate_array(
+      scratch_arena, effective_capacity, sizeof(*entries), (void**)&entries);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
     // Missing pressure must conservatively disable automatic unrolling.
     out_pressure->peak_units = UINT32_MAX;
     return;
@@ -1235,7 +1236,8 @@ static void loom_scf_unroll_compute_body_vector_pressure(
         .flags = LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT,
     };
     if (i != 0) {
-      out_pressure->carried_units += units;
+      out_pressure->carried_units = (uint32_t)iree_min(
+          UINT32_MAX, (uint64_t)out_pressure->carried_units + units);
     }
   }
   for (uint32_t i = 0; i < body_ops->count; ++i) {
@@ -1275,40 +1277,55 @@ static void loom_scf_unroll_compute_body_vector_pressure(
       continue;
     }
     entry->flags |= LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT;
-    out_pressure->invariant_units += entry->units;
+    out_pressure->invariant_units = (uint32_t)iree_min(
+        UINT32_MAX, (uint64_t)out_pressure->invariant_units + entry->units);
   }
 
-  uint32_t live_units = 0;
+  // Schedule births and deaths once. Count definitions before releasing
+  // their last-use operands so tied and untied destinations are safe. The
+  // final yield is outside the schedule and keeps carried results live.
+  typedef struct pressure_change_t {
+    uint64_t born;
+    uint64_t retired;
+  } pressure_change_t;
+  if (!entry_count || !body_ops->count) {
+    out_pressure->peak_units = out_pressure->carried_units;
+    return;
+  }
+  pressure_change_t* changes = NULL;
+  status = iree_arena_allocate_array(scratch_arena, body_ops->count,
+                                     sizeof(*changes), (void**)&changes);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    out_pressure->peak_units = UINT32_MAX;
+    return;
+  }
+  memset(changes, 0, body_ops->count * sizeof(*changes));
+  uint64_t live = 0;
   for (uint32_t i = 0; i < entry_count; ++i) {
     const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
-    if (iree_all_bits_set(entry->flags,
-                          LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT) &&
-        entry->last_use >= 0) {
-      live_units += entry->units;
+    if (entry->last_use < 0 ||
+        (entry->flags & LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT)) {
+      continue;
+    }
+    if (entry->flags & LOOM_SCF_UNROLL_PRESSURE_ENTRY_ARGUMENT) {
+      live += entry->units;
+    } else if (entry->def_index < (uint32_t)entry->last_use) {
+      changes[entry->def_index].born += entry->units;
+    } else {
+      continue;
+    }
+    if ((uint32_t)entry->last_use < body_ops->count) {
+      changes[entry->last_use].retired += entry->units;
     }
   }
-  uint32_t peak_units = live_units;
-  for (uint32_t op_index = 0; op_index < body_ops->count; ++op_index) {
-    for (uint32_t i = 0; i < entry_count; ++i) {
-      const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
-      if (iree_all_bits_set(entry->flags,
-                            LOOM_SCF_UNROLL_PRESSURE_ENTRY_RESULT) &&
-          entry->def_index == op_index &&
-          entry->last_use > (int32_t)op_index) {
-        live_units += entry->units;
-      }
-    }
-    peak_units = iree_max(peak_units, live_units);
-    for (uint32_t i = 0; i < entry_count; ++i) {
-      const loom_scf_unroll_pressure_entry_t* entry = &entries[i];
-      if (entry->last_use == (int32_t)op_index &&
-          !iree_all_bits_set(entry->flags,
-                             LOOM_SCF_UNROLL_PRESSURE_ENTRY_INVARIANT)) {
-        live_units -= entry->units;
-      }
-    }
+  uint64_t peak = iree_max(live, out_pressure->carried_units);
+  for (uint32_t i = 0; i < body_ops->count; ++i) {
+    live += changes[i].born;
+    peak = iree_max(peak, live);
+    live -= changes[i].retired;
   }
-  out_pressure->peak_units = iree_max(peak_units, out_pressure->carried_units);
+  out_pressure->peak_units = (uint32_t)iree_min(peak, UINT32_MAX);
 }
 
 bool loom_scf_unroll_recurrence_body_eligible(

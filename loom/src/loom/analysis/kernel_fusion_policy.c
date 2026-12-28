@@ -641,15 +641,24 @@ iree_status_t loom_kernel_fusion_policy_decide(
       return iree_ok_status();
     }
     if (first->has_dynamic_workgroup_storage ||
-        second->has_dynamic_workgroup_storage) {
+        second->has_dynamic_workgroup_storage ||
+        first->workgroup_storage_bytes >
+            UINT64_MAX - second->workgroup_storage_bytes) {
       out_decision->provider = NULL;
       out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF;
       return iree_ok_status();
     }
     const uint64_t storage_bytes =
         first->workgroup_storage_bytes + second->workgroup_storage_bytes;
-    if (snapshot->max_workgroup_storage_bytes != 0 &&
-        storage_bytes > snapshot->max_workgroup_storage_bytes) {
+    // Compare the LDS-limited resident workgroups before and after
+    // fusion. Gate a transition to a single resident workgroup even if
+    // both allocations fit the target's absolute capacity.
+    const uint64_t capacity = snapshot->max_workgroup_storage_bytes;
+    const uint64_t larger = iree_max(first->workgroup_storage_bytes,
+                                     second->workgroup_storage_bytes);
+    if (capacity && (storage_bytes > capacity ||
+                     (provider->subgroup_size && larger <= capacity / 2 &&
+                      storage_bytes > capacity / 2))) {
       out_decision->provider = NULL;
       out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF;
       return iree_ok_status();

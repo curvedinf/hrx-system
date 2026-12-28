@@ -461,13 +461,37 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           if (length_attr.kind == LOOM_ATTR_I64) {
             const int64_t bytes = loom_attr_as_i64(length_attr);
             if (bytes > 0) {
-              summary->workgroup_storage_bytes += (uint64_t)bytes;
+              if (UINT64_MAX - summary->workgroup_storage_bytes <
+                  (uint64_t)bytes) {
+                summary->has_dynamic_workgroup_storage = true;
+              } else {
+                summary->workgroup_storage_bytes += (uint64_t)bytes;
+              }
             }
           } else {
             summary->has_dynamic_workgroup_storage = true;
           }
         } else {
           summary->has_dynamic_workgroup_storage = true;
+        }
+      }
+      if (loom_view_alloca_isa(op) &&
+          loom_view_alloca_memory_space(op) ==
+              LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP) {
+        const loom_type_t type =
+            loom_module_value_type(module, loom_view_alloca_result(op));
+        uint64_t count = 0;
+        const uint32_t bits =
+            loom_type_has_reference_element(type)
+                ? 0
+                : loom_scalar_type_bitwidth(loom_type_element_type(type));
+        if (!bits || bits % 8 || loom_type_has_encoding(type) ||
+            !loom_type_static_element_count(type, &count) ||
+            count >
+                (UINT64_MAX - summary->workgroup_storage_bytes) / (bits / 8)) {
+          summary->has_dynamic_workgroup_storage = true;
+        } else {
+          summary->workgroup_storage_bytes += count * (bits / 8);
         }
       }
       if (loom_vector_load_isa(op) || loom_vector_store_isa(op) ||
