@@ -30,6 +30,24 @@ TEST(TextScheduleTest, BackoffCountsCommittedWorkAndRetries) {
   EXPECT_EQ(f.misses, 2);
 }
 
+TEST(TextScheduleTest, RepeatedRejectionsBackOffUntilProgress) {
+  loom_serve_text_draft_feedback_t feedback = {};
+  for (unsigned wait : {2u, 4u, 8u, 8u}) {
+    loom_serve_text_draft_feedback_record(&feedback, 2, 0, 2);
+    loom_serve_text_draft_feedback_record(&feedback, 2, 0, 2);
+    ASSERT_EQ(feedback.remaining, wait);
+    loom_serve_text_draft_feedback_record(&feedback, 0, 0, 0);
+    ASSERT_EQ(feedback.remaining, wait);
+    loom_serve_text_draft_feedback_record(&feedback, 0, 0, wait + 1);
+    ASSERT_EQ(feedback.remaining, 0u);
+  }
+  loom_serve_text_draft_feedback_record(&feedback, 1, 1, 2);
+  EXPECT_EQ(feedback.penalty, 0u);
+  loom_serve_text_draft_feedback_record(&feedback, 2, 0, 2);
+  loom_serve_text_draft_feedback_record(&feedback, 1, 0, 1);
+  EXPECT_EQ(feedback.remaining, 2u);
+}
+
 TEST(TextScheduleTest, CompletionReservationCoversLegalWriteHighWater) {
   for (iree_host_size_t context = 1; context <= 260; ++context) {
     for (iree_host_size_t input = 1; input <= context; ++input) {

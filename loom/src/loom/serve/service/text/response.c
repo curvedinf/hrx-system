@@ -60,6 +60,16 @@ iree_status_t loom_serve_text_response_timings(
       loom_serve_text_tokens_per_second(timings->timed_output_tokens,
                                         timings->decode_duration),
       loom_serve_text_duration_ms(timings->queue_duration)));
+  if (timings->verification_steps) {
+    // First-publication outputs precede the decode clock, including when
+    // several tokens are selected at once. Report the matching numerator.
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output,
+        ",\"verification_steps\":%zu,\"timed_output_n\":%zu,"
+        "\"timed_draft_n_accepted\":%zu",
+        timings->verification_steps, timings->timed_output_tokens,
+        timings->timed_accepted_drafts));
+  }
   if (timings->draft_counts_known && timings->proposed_draft_tokens) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         output, ",\"draft_n\":%zu,\"draft_n_accepted\":%zu",

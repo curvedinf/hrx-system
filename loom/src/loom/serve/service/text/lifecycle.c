@@ -386,6 +386,7 @@ void loom_serve_text_lifecycle_epoch(
       if (!session->request.completed.first_output_time) {
         session->request.completed.first_output_time = completed;
       } else if (completed != session->request.completed.first_output_time) {
+        session->request.completed.timed_accepted_drafts += accepted;
         session->request.completed.timed_output_tokens +=
             results[i].output_count;
       }
@@ -398,6 +399,8 @@ void loom_serve_text_lifecycle_epoch(
           results[i].proposal_count;
     }
     session->request.completed.accepted_draft_tokens += accepted;
+    session->request.completed.verification_steps +=
+        results[i].verification_count;
     session->request.counters.input_tokens += results[i].consumed_count;
     session->request.counters.output_tokens += results[i].output_count;
     ++session->request.counters.batches;

@@ -140,6 +140,9 @@ static loom_serve_text_response_t loom_serve_text_response_metadata(
               session->request.completed.proposed_draft_tokens,
           .accepted_draft_tokens =
               session->request.completed.accepted_draft_tokens,
+          .timed_accepted_drafts =
+              session->request.completed.timed_accepted_drafts,
+          .verification_steps = session->request.completed.verification_steps,
           .draft_counts_known =
               !session->request.completed.draft_counts_unknown,
       }};

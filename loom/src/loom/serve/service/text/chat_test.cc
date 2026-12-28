@@ -52,6 +52,21 @@ class ChatResponseTest : public ::testing::Test {
   loom_serve_text_tool_calls_t calls_;
 };
 
+TEST_F(ChatResponseTest, VerificationClockExcludesFirstPublication) {
+  response_.timings.verification_steps = 3;
+  response_.timings.timed_output_tokens = 8;
+  response_.timings.timed_accepted_drafts = 2;
+  response_.timings.draft_counts_known = false;
+  IREE_ASSERT_OK(loom_serve_text_chat_response(
+      &response_, IREE_SV("a"), iree_string_view_empty(), nullptr,
+      IREE_SV("stop"), &output_));
+  EXPECT_NE(
+      Output().find(
+          R"("verification_steps":3,"timed_output_n":8,"timed_draft_n_accepted":2)"),
+      std::string::npos);
+  EXPECT_EQ(Output().find(R"("draft_n":)"), std::string::npos);
+}
+
 TEST_F(ChatResponseTest, CompleteTextIncludesUsageAndEscapesContent) {
   IREE_ASSERT_OK(loom_serve_text_chat_response(
       &response_, IREE_SV("a\n\"λ\""), iree_string_view_empty(), nullptr,

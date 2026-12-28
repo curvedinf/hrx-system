@@ -20,6 +20,8 @@ typedef struct loom_serve_text_draft_feedback_t {
   uint8_t misses;
   // Ordinary target outputs to commit before another verifier is worthwhile.
   uint8_t remaining;
+  // Saturating exponent for repeated failed probes. Reset on acceptance.
+  uint8_t penalty;
 } loom_serve_text_draft_feedback_t;
 
 // A paired publication reports only aggregate acceptance. Treat any accepted

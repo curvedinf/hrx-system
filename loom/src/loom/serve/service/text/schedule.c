@@ -13,11 +13,15 @@ void loom_serve_text_draft_feedback_record(
     *feedback = (loom_serve_text_draft_feedback_t){0};
   } else if (verifications) {
     // Three failed anchors include at least two independent publications.
-    // Bound the pause to two target steps so a new predictable run can
-    // quickly recover. No proposal or uncommitted position counts as output.
+    // A cold start gets a short pause. Persistent rejection doubles it
+    // through eight committed outputs. Verification success resets both
+    // the miss count and the pause duration for the next difficult span.
     if (verifications >= 3u - feedback->misses) {
       feedback->misses = 0;
-      feedback->remaining = 2;
+      feedback->remaining = (uint8_t)(2u << feedback->penalty);
+      if (feedback->penalty < 2) {
+        ++feedback->penalty;
+      }
     } else {
       feedback->misses += (uint8_t)verifications;
     }

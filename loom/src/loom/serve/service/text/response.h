@@ -33,6 +33,10 @@ typedef struct loom_serve_text_timings_t {
   iree_host_size_t proposed_draft_tokens;
   // Candidate inputs accepted by target verification.
   iree_host_size_t accepted_draft_tokens;
+  // Accepted draft inputs from the same intervals as timed outputs.
+  iree_host_size_t timed_accepted_drafts;
+  // Verification steps, including unsuccessful attempts.
+  iree_host_size_t verification_steps;
   // True when every contributing source result reported its proposal count.
   bool draft_counts_known;
 } loom_serve_text_timings_t;
