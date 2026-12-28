@@ -16,13 +16,13 @@
 extern "C" {
 #endif
 
-iree_status_t loom_kernel_fusion_build(loom_module_t* module,
-                                       const loom_kernel_launch_site_t* first,
-                                       const loom_kernel_launch_site_t* second,
-                                       loom_kernel_launch_fusion_kind_t kind,
-                                       loom_kernel_exchange_t exchange,
-                                       loom_symbol_ref_t fused_ref,
-                                       iree_arena_allocator_t* arena);
+iree_status_t loom_kernel_fusion_build(
+    loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
+    bool elide_stores, loom_symbol_ref_t fused_ref,
+    iree_arena_allocator_t* arena);
 
 #ifdef __cplusplus
 }

@@ -47,7 +47,7 @@ typedef struct loom_cmd_fusion_group_t {
 // One slot per unique ordered class pair and launch geometry. Exact keys
 // disambiguate collisions. Indices remain valid across product array growth.
 typedef struct loom_cmd_fusion_pair_slot_t {
-  uint32_t key[12];
+  uint32_t key[14];
   iree_host_size_t kernel_plus_one;
 } loom_cmd_fusion_pair_slot_t;
 
@@ -332,10 +332,28 @@ static iree_status_t loom_cmd_fusion_ensure_site_product(
   return iree_ok_status();
 }
 
+static uint32_t loom_cmd_fusion_forward_hash(
+    const loom_kernel_forward_binding_t* bindings, uint16_t count) {
+  uint32_t hash = 2166136261u;
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint32_t values[] = {bindings[i].producer_ordinal,
+                               bindings[i].consumer_ordinal,
+                               bindings[i].producer_parameter,
+                               bindings[i].consumer_parameter,
+                               (uint32_t)bindings[i].layout_hash,
+                               (uint32_t)(bindings[i].layout_hash >> 32)};
+    for (iree_host_size_t j = 0; j < IREE_ARRAYSIZE(values); ++j) {
+      hash = (hash ^ values[j]) * 16777619u;
+    }
+  }
+  return hash;
+}
+
 static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
     loom_cmd_fusion_cache_t* cache, const loom_cmd_fusion_site_t* a,
     const loom_cmd_fusion_site_t* b, loom_kernel_launch_fusion_kind_t kind,
-    loom_kernel_exchange_t exchange, const uint32_t x[3], const uint32_t y[3]) {
+    loom_kernel_exchange_t exchange, uint32_t forward_hash, bool elide_stores,
+    const uint32_t x[3], const uint32_t y[3]) {
   // Class identity includes the bound target, all scalar and layout facts,
   // predicates and the static workgroup size. No hash is used as identity.
   const uint32_t key[] = {a->entry_ref.symbol_id,
@@ -344,6 +362,8 @@ static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
                           b->class_id,
                           kind,
                           exchange,
+                          forward_hash,
+                          elide_stores ? 1u : 0u,
                           x[0],
                           x[1],
                           x[2],
@@ -461,11 +481,12 @@ static iree_status_t loom_cmd_fusion_lookup_kernel_op(
 static iree_status_t loom_cmd_fusion_build_linked_kernel(
     loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const uint32_t first_counts[3], const uint32_t second_counts[3],
-    loom_module_t* plan_module, iree_arena_block_pool_t* block_pool,
-    iree_arena_allocator_t* arena, iree_allocator_t host_allocator,
-    uint32_t* next_fusion_name, uint32_t* next_rename_ordinal,
-    loom_kernel_class_product_t* out_product) {
+    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
+    bool elide_stores, const uint32_t first_counts[3],
+    const uint32_t second_counts[3], loom_module_t* plan_module,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
+    uint32_t* next_rename_ordinal, loom_kernel_class_product_t* out_product) {
   *out_product = (loom_kernel_class_product_t){0};
   loom_module_t* module_a = first->instance->product.module;
   loom_module_t* module_b = second->instance->product.module;
@@ -578,7 +599,8 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
                             second_counts[2]},
     };
     status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
-                                      exchange, fused_ref, arena);
+                                      exchange, bindings, binding_count,
+                                      elide_stores, fused_ref, arena);
   }
 
   // Project just the fused kernel closure into a standalone product module.
@@ -850,6 +872,28 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   row->exchange = candidate.exchange;
   row->structural_hash = policy_decision.structural_hash;
   row->match = policy_decision.match;
+  row->forward_count = candidate.forward_count;
+  row->forwarded_bytes = 0;
+  for (uint16_t i = 0; i < candidate.forward_count; ++i) {
+    if (row->forwarded_bytes <= UINT64_MAX - candidate.forward[i].byte_count) {
+      row->forwarded_bytes += candidate.forward[i].byte_count;
+    }
+  }
+  row->launch_overhead_saved_ns = policy_decision.cost.launch_overhead_saved_ns;
+  row->instruction_delta_ns = policy_decision.cost.instruction_delta_ns;
+  row->register_pressure_penalty_ns =
+      policy_decision.cost.register_pressure_penalty_ns;
+  row->occupancy_penalty_ns = policy_decision.cost.occupancy_penalty_ns;
+  row->memory_delta_ns = policy_decision.cost.memory_delta_ns;
+  row->synchronization_penalty_ns =
+      policy_decision.cost.synchronization_penalty_ns;
+  row->imbalance_penalty_ns = policy_decision.cost.imbalance_penalty_ns;
+  row->calibration_adjustment_ns =
+      policy_decision.cost.calibration_adjustment_ns;
+  row->estimated_register_pressure =
+      policy_decision.cost.estimated_register_pressure;
+  row->occupancy_tier_before = policy_decision.cost.occupancy_tier_before;
+  row->occupancy_tier_after = policy_decision.cost.occupancy_tier_after;
   // Only these exchanges eliminate a single consumer load. The producer
   // write may still be observed elsewhere and is retained by the builder.
   const uint64_t lanes =
@@ -909,24 +953,59 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
                                    row->first_grid_z};
   const uint32_t second_counts[] = {row->second_grid_x, row->second_grid_y,
                                     row->second_grid_z};
+  const loom_kernel_launch_site_t endpoint_a =
+      loom_cmd_fusion_endpoint(first, first_counts);
+  const loom_kernel_launch_site_t endpoint_b =
+      loom_cmd_fusion_endpoint(second, second_counts);
+  loom_kernel_launch_fusion_candidate_t candidate = {0};
+  loom_kernel_launch_classify_pair(facts, &endpoint_a, &endpoint_b, &candidate);
+  const loom_kernel_forward_binding_t* bindings =
+      candidate.legal && candidate.kind == kind &&
+              candidate.exchange == row->exchange &&
+              candidate.forward_count != 0
+          ? candidate.forward
+          : NULL;
+  const uint16_t binding_count = bindings ? candidate.forward_count : 0;
+  const uint32_t forward_hash =
+      loom_cmd_fusion_forward_hash(bindings, binding_count);
+  bool elide_stores = bindings != NULL;
+  for (uint16_t i = 0; i < binding_count; ++i) {
+    elide_stores &= loom_kernel_launch_forward_is_private(
+        module, &endpoint_a, &endpoint_b, &bindings[i]);
+  }
   loom_cmd_fusion_pair_slot_t* slot = loom_cmd_fusion_cache_slot(
-      cache, first, second, kind, row->exchange, first_counts, second_counts);
+      cache, first, second, kind, row->exchange, forward_hash, elide_stores,
+      first_counts, second_counts);
+  if (elide_stores) {
+    uint16_t unique = 0;
+    for (uint16_t i = 0; i < binding_count; ++i) {
+      bool duplicate = false;
+      for (uint16_t j = 0; j < i; ++j) {
+        duplicate |=
+            bindings[i].producer_ordinal == bindings[j].producer_ordinal;
+      }
+      unique += !duplicate;
+    }
+    row->elided_store_count = unique;
+  }
   loom_cmd_launch_fusion_kernel_t* reuse =
       slot->kernel_plus_one ? &out->kernels[slot->kernel_plus_one - 1] : NULL;
   loom_kernel_class_product_t fused_product = {0};
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
-        first, second, kind, row->exchange, first_counts, second_counts, module,
-        block_pool, arena, host_allocator, next_fusion_name,
-        next_rename_ordinal, &fused_product);
+        first, second, kind, row->exchange, bindings, binding_count,
+        elide_stores, first_counts, second_counts, module, block_pool, arena,
+        host_allocator, next_fusion_name, next_rename_ordinal, &fused_product);
     if (!iree_status_is_ok(link_status)) {
       loom_kernel_class_product_deinitialize(&fused_product);
       row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;
+      row->elided_store_count = 0;
       ++out->rejected;
       return link_status;
     }
     if (fused_product.module == NULL) {
       row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;
+      row->elided_store_count = 0;
       ++out->rejected;
       return iree_ok_status();
     }

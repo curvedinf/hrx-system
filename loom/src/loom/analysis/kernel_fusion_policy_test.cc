@@ -450,5 +450,144 @@ TEST(KernelFusionPolicyTest, RejectsGuardedSyncAndUnsupportedEffects) {
   EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT);
 }
 
+TEST(KernelFusionPolicyTest, RegionPlanWeightsFrequencyAndRespectsBudget) {
+  loom_kernel_fusion_region_edge_t edges[4] = {
+      {.first_site = 0,
+       .second_site = 2,
+       .expected_savings_ns = 100,
+       .execution_frequency = 1,
+       .workgroup_storage_bytes = 4096,
+       .estimated_register_pressure = 20},
+      {.first_site = 1,
+       .second_site = 3,
+       .expected_savings_ns = 80,
+       .execution_frequency = 4,
+       .workgroup_storage_bytes = 4096,
+       .estimated_register_pressure = 30},
+      {.first_site = 4,
+       .second_site = 5,
+       .expected_savings_ns = 300,
+       .execution_frequency = 1,
+       .workgroup_storage_bytes = 1024,
+       .estimated_register_pressure = 10},
+      {.first_site = 0,
+       .second_site = 5,
+       .expected_savings_ns = 500,
+       .execution_frequency = 1,
+       .workgroup_storage_bytes = 1024,
+       .estimated_register_pressure = 40},
+  };
+  const loom_kernel_fusion_region_plan_t plan =
+      loom_kernel_fusion_plan_region(edges, IREE_ARRAYSIZE(edges), UINT64_MAX);
+  EXPECT_EQ(plan.total_savings_ns, 620u);
+  EXPECT_EQ(plan.selected_count, 2u);
+  EXPECT_TRUE(edges[1].selected);
+  EXPECT_TRUE(edges[2].selected);
+  EXPECT_FALSE(edges[0].selected || edges[3].selected);
+  EXPECT_EQ(plan.peak_workgroup_storage_bytes, 4096u);
+  EXPECT_EQ(plan.peak_register_pressure, 30u);
+
+  loom_kernel_fusion_region_edge_t budget_edges[2] = {
+      {.first_site = 0,
+       .second_site = 1,
+       .expected_savings_ns = 100,
+       .execution_frequency = 1,
+       .workgroup_storage_bytes = 4096,
+       .estimated_register_pressure = 10},
+      {.first_site = 0,
+       .second_site = 2,
+       .expected_savings_ns = 1000,
+       .execution_frequency = 1,
+       .workgroup_storage_bytes = 8192,
+       .estimated_register_pressure = 10},
+  };
+  const loom_kernel_fusion_region_plan_t budget =
+      loom_kernel_fusion_plan_region(budget_edges, IREE_ARRAYSIZE(budget_edges),
+                                     4096);
+  EXPECT_EQ(budget.selected_count, 1u);
+  EXPECT_TRUE(budget_edges[0].selected);
+  EXPECT_FALSE(budget_edges[1].selected);
+  EXPECT_EQ(budget.rejected_for_storage_count, 1u);
+  EXPECT_EQ(budget.peak_workgroup_storage_bytes, 4096u);
+
+  loom_kernel_fusion_region_edge_t invalid = {.first_site = 2,
+                                              .second_site = 1,
+                                              .expected_savings_ns = 100,
+                                              .execution_frequency = 1};
+  const loom_kernel_fusion_region_plan_t rejected =
+      loom_kernel_fusion_plan_region(&invalid, 1, UINT64_MAX);
+  EXPECT_EQ(rejected.selected_count, 0u);
+  EXPECT_EQ(rejected.total_savings_ns, 0u);
+}
+
+TEST(KernelFusionPolicyTest, CostBreakdownExplainsComponents) {
+  FakeTarget target;
+  auto body = RowSummary(false);
+  body.operation_count = 64;
+  body.activations = 4;
+  body.has_vector_memory = true;
+  body.memory_endpoint_count = 1;
+  const loom_kernel_memory_endpoint_t endpoint = {
+      .element = LOOM_SCALAR_TYPE_F32, .store = true, .byte_count = 256};
+  body.memory_endpoints = &endpoint;
+  const uint32_t grid[3] = {1, 1, 1};
+  const uint32_t size[3] = {64, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide_with_exchange(
+      &target.facts, &body, &body, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, size, size, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false, false,
+      LOOM_KERNEL_EXCHANGE_REGISTER, &decision));
+  EXPECT_TRUE(decision.allowed);
+  EXPECT_GT(decision.cost.launch_overhead_saved_ns, 0);
+  EXPECT_LT(decision.cost.instruction_delta_ns, 0);
+  EXPECT_LT(decision.cost.register_pressure_penalty_ns, 0);
+  EXPECT_GT(decision.cost.memory_delta_ns, 0);
+  EXPECT_EQ(decision.cost.total_ns,
+            decision.cost.launch_overhead_saved_ns +
+                decision.cost.instruction_delta_ns +
+                decision.cost.register_pressure_penalty_ns +
+                decision.cost.occupancy_penalty_ns +
+                decision.cost.memory_delta_ns +
+                decision.cost.synchronization_penalty_ns +
+                decision.cost.imbalance_penalty_ns +
+                decision.cost.calibration_adjustment_ns);
+}
+
+TEST(KernelFusionPolicyTest, RanksCompetingProvidersStably) {
+  FakeTarget target;
+  const loom_kernel_fusion_provider_t* providers[8] = {};
+  const iree_host_size_t count = loom_kernel_fusion_rank_providers(
+      &target.facts, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN, providers, 8);
+  EXPECT_GE(count, 2u);
+  EXPECT_TRUE(iree_string_view_equal(providers[0]->name,
+                                     IREE_SV("gfx908-wave64-row-horizontal")));
+  EXPECT_TRUE(iree_string_view_equal(providers[1]->name,
+                                     IREE_SV("portable-linear-horizontal")));
+}
+
+TEST(KernelFusionPolicyTest, MatchesNewComputationalIdioms) {
+  auto first = RowSummary(false);
+  auto second = RowSummary(false);
+  first.activations = 2;
+  second.residual_adds = 1;
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_ACTIVATION_RESIDUAL_CHAIN);
+  first = RowSummary(false);
+  second = RowSummary(false);
+  first.scatters = 1;
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_SCATTER_ROUTING_CHAIN);
+  first = RowSummary(false);
+  second = RowSummary(false);
+  first.has_matrix_operations = true;
+  second.has_matrix_operations = true;
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_GEMM_CHAIN);
+}
+
 }  // namespace
 }  // namespace loom

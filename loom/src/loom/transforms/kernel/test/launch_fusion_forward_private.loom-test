@@ -1,0 +1,38 @@
+// RUN: with-checks emit command-program @private_forward report
+
+kernel.def @vector_produce() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xi32>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xi32>
+  %value = vector.load %in[0] : view<4xi32> -> vector<4xi32>
+  vector.store %value, %mid[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+kernel.def @vector_consume() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xi32>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %value = vector.load %mid[0] : view<4xi32> -> vector<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %out[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+command.def public @private_forward() launch(%input: buffer, %output: buffer) {
+  %bytes = index.constant 16 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(16) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<4xi32>
+  kernel.launch @vector_produce(%input, %mid_view) : (buffer, view<4xi32>)
+  kernel.launch @vector_consume(%mid_view, %output) : (view<4xi32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * fused=true * exchange=5 * forward_count=1 * elided_stores=1 *
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]

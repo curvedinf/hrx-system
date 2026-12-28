@@ -39,6 +39,12 @@ typedef enum loom_kernel_body_idiom_e {
   LOOM_KERNEL_BODY_IDIOM_EXP_REDUCTION,
   LOOM_KERNEL_BODY_IDIOM_SCAN,
   LOOM_KERNEL_BODY_IDIOM_GATHER,
+  LOOM_KERNEL_BODY_IDIOM_SCATTER,
+  LOOM_KERNEL_BODY_IDIOM_ACTIVATION,
+  LOOM_KERNEL_BODY_IDIOM_NORMALIZATION,
+  LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION,
+  LOOM_KERNEL_BODY_IDIOM_RECURRENT,
+  LOOM_KERNEL_BODY_IDIOM_COLLECTIVE,
 } loom_kernel_body_idiom_t;
 
 // Dense scalar addressing patterns with a known work-item correspondence.
@@ -61,6 +67,35 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
     bool store);
 
+// One scalar or vector memory endpoint recorded for cross-launch forwarding.
+// The key includes the canonical parameter identity, view type shape/encoding,
+// all multidimensional index expressions, and access kind. Equal keys across
+// two kernels refer to the same logical element footprint for the same actual
+// launch argument, independent of authored SSA value numbering.
+typedef struct loom_kernel_memory_endpoint_t {
+  // Canonical key over parameter, view type, indices, and access shape.
+  uint64_t key_hash;
+  // Key over the addressed footprint without store/load direction.
+  uint64_t layout_hash;
+  // Canonical key over multidimensional index expressions only.
+  uint64_t index_hash;
+  // Number of statically addressed elements, or zero when dynamic.
+  uint32_t element_count;
+  // Accessed element type.
+  loom_scalar_type_t element;
+  // Launch argument ordinal supplying the view root.
+  uint16_t parameter;
+  // True for a store, false for a load.
+  bool store;  // True when the access was authored with vector.load/store.
+  bool vector;
+  // True when a mask or predicate guards only a subset of lanes.
+  bool masked;
+  // Estimated logical bytes transferred by one invocation.
+  uint64_t byte_count;
+  // Zero-based position among top-level memory operations in the body block.
+  uint16_t ordinal;
+} loom_kernel_memory_endpoint_t;
+
 // Storage used for the producer-consumer transfer.
 typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_MEMORY,
@@ -68,6 +103,7 @@ typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST,
   LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST,
   LOOM_KERNEL_EXCHANGE_SHARED_LOAD,
+  LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.
@@ -110,8 +146,25 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t packed_dots;
   uint32_t dots;
   uint32_t gathers;
+  uint32_t scatters;
+  uint32_t activations;
+  uint32_t residual_adds;
+  uint32_t normalizations;
+  uint32_t quantization_ops;
+  uint32_t dequantization_ops;
+  uint32_t loop_regions;
+  uint32_t collective_ops;
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
+  bool has_recurrent_update;
+  // Canonical hash over the body's pure expression graph. Commutative operands
+  // are ordered by their canonical subexpression hashes and constant payloads
+  // are included, so independently authored equivalent expressions agree.
+  uint64_t canonical_expression_hash;
+  // Memory endpoints recorded in body traversal order.
+  const loom_kernel_memory_endpoint_t* memory_endpoints;
+  uint16_t memory_endpoint_count;
+  bool memory_endpoints_overflow;
   // Canonical body idiom inferred from operation structure.
   loom_kernel_body_idiom_t idiom;
   // Number of visited operations in the body, including nested regions.
@@ -128,6 +181,10 @@ typedef struct loom_kernel_body_summary_t {
   uint8_t* read_parameters;
   // Per-parameter write bit (1 when written, 0 otherwise).
   uint8_t* write_parameters;
+  // Per-parameter scalar or vector load count.
+  uint16_t* load_counts_by_parameter;
+  // Per-parameter scalar or vector store count.
+  uint16_t* store_counts_by_parameter;
 } loom_kernel_body_summary_t;
 
 // One kernel.launch site in the module.
@@ -205,12 +262,33 @@ typedef enum loom_kernel_dependency_scope_e {
 // forward only when the previous pair proved complete independence. An
 // opaque operation or a block boundary clears the whole window.
 #define LOOM_KERNEL_LAUNCH_MAX_DISTANCE 3u
+
 static inline uint32_t loom_kernel_launch_window_advance(uint32_t independent,
                                                          bool transparent) {
   return transparent ? ((independent << 1) | 1u) &
                            ((1u << LOOM_KERNEL_LAUNCH_MAX_DISTANCE) - 1u)
                      : 0;
 }
+
+// One proven producer-store to consumer-load forwarding edge. The analysis
+// compares the canonical multidimensional footprint keys and the actual
+// launch arguments before retaining a binding.
+typedef struct loom_kernel_forward_binding_t {
+  // Body-local memory-operation ordinals in the producer and consumer.
+  uint16_t producer_ordinal;
+  uint16_t consumer_ordinal;
+  // Launch argument positions used to establish actual-argument identity.
+  uint16_t producer_parameter;
+  uint16_t consumer_parameter;
+  // Canonical footprint key shared by both endpoints.
+  uint64_t layout_hash;
+  // Static elements transferred by this binding.
+  uint32_t element_count;
+  // Logical bytes removed from the unfused memory traffic.
+  uint64_t byte_count;
+} loom_kernel_forward_binding_t;
+
+#define LOOM_KERNEL_FUSION_MAX_FORWARDS 8
 
 // One launch-pair classification.
 typedef struct loom_kernel_launch_fusion_candidate_t {
@@ -235,6 +313,9 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   uint16_t producer_write_argument;
   // Consumer argument ordinal read for vertical candidates.
   uint16_t consumer_read_argument;
+  // Proven store-to-load bindings for multi-value or vector forwarding.
+  uint16_t forward_count;
+  loom_kernel_forward_binding_t forward[LOOM_KERNEL_FUSION_MAX_FORWARDS];
 } loom_kernel_launch_fusion_candidate_t;
 
 // Arena-owned inferred launch graph for one module snapshot.
@@ -271,6 +352,16 @@ void loom_kernel_launch_classify_pair(
     const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     loom_kernel_launch_fusion_candidate_t* out_candidate);
+
+// Attempts to prove that the producer store in |binding| writes only a
+// command-local transient allocation whose complete use chain is the two
+// launches in |first| and |second|. True permits the fusion builder to elide
+// the observable store and, when all intermediate uses disappear, the
+// allocation itself. Parameter-backed storage is never considered private.
+bool loom_kernel_launch_forward_is_private(
+    const loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    const loom_kernel_forward_binding_t* binding);
 
 // Builds the inferred launch graph for |module|.
 //

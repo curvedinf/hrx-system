@@ -15,11 +15,308 @@
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/util/reference_facts.h"
 
 #define LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH 12
+#define LOOM_KERNEL_LAUNCH_GRAPH_MAX_ENDPOINTS 32
+#define LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH 24
+#define LOOM_KERNEL_LAUNCH_GRAPH_MAX_SORTED_OPERANDS 64
+
+static const loom_op_t* loom_launch_defining_op(const loom_value_t* value);
+static bool loom_kernel_launch_graph_op_is_collective(const loom_op_t* op);
+static bool loom_launch_is_reduction(const loom_op_t* op);
+static bool loom_launch_has_input(const loom_module_t* module,
+                                  const loom_op_t* op, bool reduction,
+                                  unsigned depth);
+
+static uint64_t loom_launch_hash_mix(uint64_t hash, uint64_t value) {
+  hash ^= value;
+  return hash * UINT64_C(1099511628211);
+}
+
+static uint64_t loom_launch_hash_split(uint64_t value) {
+  value += UINT64_C(0x9e3779b97f4a7c15);
+  value = (value ^ (value >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+  value = (value ^ (value >> 27)) * UINT64_C(0x94d049bb133111eb);
+  return value ^ (value >> 31);
+}
+
+typedef struct loom_launch_canonical_hash_t {
+  const loom_module_t* module;
+  iree_arena_allocator_t* arena;
+  uint32_t* keys;
+  uint64_t* values;
+  uint32_t capacity;
+  uint32_t count;
+} loom_launch_canonical_hash_t;
+
+static iree_status_t loom_launch_canonical_hash_grow(
+    loom_launch_canonical_hash_t* map, uint32_t new_capacity) {
+  uint32_t* keys = NULL;
+  uint64_t* values = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(map->arena, new_capacity,
+                                                 sizeof(*keys), (void**)&keys));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      map->arena, new_capacity, sizeof(*values), (void**)&values));
+  memset(keys, 0xff, new_capacity * sizeof(*keys));
+  const uint32_t old_capacity = map->capacity;
+  uint32_t* old_keys = map->keys;
+  uint64_t* old_values = map->values;
+  map->keys = keys;
+  map->values = values;
+  map->capacity = new_capacity;
+  map->count = 0;
+  for (uint32_t i = 0; i < old_capacity; ++i) {
+    if (old_keys[i] == UINT32_MAX) {
+      continue;
+    }
+    uint32_t slot =
+        (uint32_t)loom_launch_hash_split(old_keys[i]) & (new_capacity - 1);
+    while (keys[slot] != UINT32_MAX) {
+      slot = (slot + 1) & (new_capacity - 1);
+    }
+    keys[slot] = old_keys[i];
+    values[slot] = old_values[i];
+    ++map->count;
+  }
+  return iree_ok_status();
+}
+
+static bool loom_launch_canonical_hash_lookup(
+    const loom_launch_canonical_hash_t* map, uint32_t key, uint64_t* value) {
+  if (map->capacity == 0) {
+    return false;
+  }
+  uint32_t slot = (uint32_t)loom_launch_hash_split(key) & (map->capacity - 1);
+  for (uint32_t probes = 0; probes < map->capacity; ++probes) {
+    if (map->keys[slot] == UINT32_MAX) {
+      return false;
+    }
+    if (map->keys[slot] == key) {
+      *value = map->values[slot];
+      return true;
+    }
+    slot = (slot + 1) & (map->capacity - 1);
+  }
+  return false;
+}
+
+static iree_status_t loom_launch_canonical_hash_insert(
+    loom_launch_canonical_hash_t* map, uint32_t key, uint64_t value) {
+  if (map->capacity == 0) {
+    IREE_RETURN_IF_ERROR(loom_launch_canonical_hash_grow(map, 128));
+  } else if ((map->count + 1) * 2 >= map->capacity) {
+    IREE_RETURN_IF_ERROR(
+        loom_launch_canonical_hash_grow(map, map->capacity * 2));
+  }
+  uint32_t slot = (uint32_t)loom_launch_hash_split(key) & (map->capacity - 1);
+  while (map->keys[slot] != UINT32_MAX && map->keys[slot] != key) {
+    slot = (slot + 1) & (map->capacity - 1);
+  }
+  if (map->keys[slot] == UINT32_MAX) {
+    map->keys[slot] = key;
+    ++map->count;
+  }
+  map->values[slot] = value;
+  return iree_ok_status();
+}
+
+static uint64_t loom_launch_canonical_value_hash(
+    loom_launch_canonical_hash_t* map, loom_value_id_t value_id, uint8_t depth);
+
+static uint64_t loom_launch_canonical_op_hash(loom_launch_canonical_hash_t* map,
+                                              const loom_op_t* op,
+                                              uint8_t depth) {
+  uint64_t hash = UINT64_C(1469598103934665603);
+  hash = loom_launch_hash_mix(hash, (uint64_t)op->kind);
+  hash = loom_launch_hash_mix(hash, op->attribute_count);
+  for (uint16_t i = 0; i < op->attribute_count; ++i) {
+    hash = loom_launch_hash_mix(
+        hash, loom_attribute_hash(&loom_op_const_attrs(op)[i]));
+  }
+  const loom_value_id_t* results = loom_op_const_results(op);
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    const uint32_t type_hash =
+        loom_type_hash(loom_module_value_type(map->module, results[i]));
+    hash = loom_launch_hash_mix(hash, type_hash);
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  uint64_t operand_hashes[LOOM_KERNEL_LAUNCH_GRAPH_MAX_SORTED_OPERANDS];
+  const uint16_t sortable_count =
+      op->operand_count <= LOOM_KERNEL_LAUNCH_GRAPH_MAX_SORTED_OPERANDS
+          ? op->operand_count
+          : 0;
+  const loom_trait_flags_t traits = loom_op_effective_traits(map->module, op);
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const uint64_t operand_hash =
+        operands[i] == LOOM_VALUE_ID_INVALID
+            ? UINT64_C(0x9e3779b97f4a7c15)
+            : loom_launch_canonical_value_hash(
+                  map, operands[i], depth > 0 ? (uint8_t)(depth - 1) : 0);
+    if (i < sortable_count) {
+      operand_hashes[i] = operand_hash;
+    } else {
+      hash = loom_launch_hash_mix(hash, operand_hash);
+    }
+  }
+  if (sortable_count != 0) {
+    if (iree_any_bit_set(traits, LOOM_TRAIT_COMMUTATIVE)) {
+      for (uint16_t i = 1; i < sortable_count; ++i) {
+        uint64_t key = operand_hashes[i];
+        uint16_t j = i;
+        while (j > 0 && operand_hashes[j - 1] > key) {
+          operand_hashes[j] = operand_hashes[j - 1];
+          --j;
+        }
+        operand_hashes[j] = key;
+      }
+    }
+    for (uint16_t i = 0; i < sortable_count; ++i) {
+      hash = loom_launch_hash_mix(hash, operand_hashes[i]);
+    }
+  }
+  return hash;
+}
+
+static uint64_t loom_launch_canonical_value_hash(
+    loom_launch_canonical_hash_t* map, loom_value_id_t value_id,
+    uint8_t depth) {
+  if (value_id == LOOM_VALUE_ID_INVALID ||
+      value_id >= map->module->values.count) {
+    return UINT64_C(0x243f6a8885a308d3);
+  }
+  uint64_t cached = 0;
+  if (loom_launch_canonical_hash_lookup(map, (uint32_t)value_id, &cached)) {
+    return cached;
+  }
+  const loom_value_t* value = loom_module_value(map->module, value_id);
+  if (!value || loom_value_is_block_arg(value) || depth == 0) {
+    uint64_t leaf =
+        loom_launch_hash_mix(UINT64_C(0x13198a2e03707344), value_id);
+    leaf = loom_launch_hash_mix(
+        leaf, loom_launch_hash_split(loom_type_hash(
+                  loom_module_value_type(map->module, value_id))));
+    // Do not memoize unresolved block arguments: an entry argument has already
+    // been seeded by ordinal. Nested region arguments remain conservative.
+    return leaf;
+  }
+  const loom_op_t* def = loom_value_def_op(value);
+  if (!def) {
+    return loom_launch_hash_mix(UINT64_C(0xa4093822299f31d0), value_id);
+  }
+  const uint64_t op_hash = loom_launch_canonical_op_hash(map, def, depth);
+  const loom_value_id_t* results = loom_op_const_results(def);
+  uint16_t result_ordinal = 0;
+  while (result_ordinal < def->result_count &&
+         results[result_ordinal] != value_id) {
+    ++result_ordinal;
+  }
+  uint64_t hash = loom_launch_hash_mix(op_hash, result_ordinal);
+  hash = loom_launch_hash_mix(
+      hash, loom_type_hash(loom_module_value_type(map->module, value_id)));
+  return hash;
+}
+
+static bool loom_launch_op_is_activation(const loom_op_t* op) {
+  return loom_scalar_expf_isa(op) || loom_scalar_exp2f_isa(op) ||
+         loom_scalar_expm1f_isa(op) || loom_scalar_tanhf_isa(op) ||
+         loom_scalar_logisticf_isa(op) || loom_scalar_siluf_isa(op) ||
+         loom_scalar_geluf_isa(op) || loom_scalar_softplusf_isa(op) ||
+         loom_scalar_erff_isa(op) || loom_scalar_erfcf_isa(op) ||
+         loom_vector_expf_isa(op) || loom_vector_exp2f_isa(op) ||
+         loom_vector_expm1f_isa(op) || loom_vector_tanhf_isa(op) ||
+         loom_vector_logisticf_isa(op) || loom_vector_siluf_isa(op) ||
+         loom_vector_geluf_isa(op) || loom_vector_softplusf_isa(op) ||
+         loom_vector_erff_isa(op) || loom_vector_erfcf_isa(op);
+}
+
+static bool loom_launch_op_is_quantization(const loom_op_t* op) {
+  return loom_vector_bitpack_isa(op) || loom_vector_encode_isa(op) ||
+         loom_vector_table_quantize_isa(op) ||
+         op->kind == LOOM_OP_SCALAR_TRUNCI ||
+         op->kind == LOOM_OP_SCALAR_FPTRUNC ||
+         op->kind == LOOM_OP_VECTOR_TRUNCI ||
+         op->kind == LOOM_OP_VECTOR_FPTRUNC;
+}
+
+static bool loom_launch_op_is_dequantization(const loom_op_t* op) {
+  return loom_vector_bitunpacku_isa(op) || loom_vector_bitunpacks_isa(op) ||
+         loom_vector_decode_isa(op) || loom_vector_table_lookup_isa(op) ||
+         loom_vector_extf_isa(op) || op->kind == LOOM_OP_SCALAR_EXTF ||
+         op->kind == LOOM_OP_SCALAR_EXTSI || op->kind == LOOM_OP_SCALAR_EXTUI ||
+         op->kind == LOOM_OP_VECTOR_EXTSI || op->kind == LOOM_OP_VECTOR_EXTUI ||
+         op->kind == LOOM_OP_SCALAR_BITCAST ||
+         op->kind == LOOM_OP_VECTOR_BITCAST;
+}
+
+static bool loom_launch_operand_is_constant(const loom_module_t* module,
+                                            loom_value_id_t value_id) {
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value_id));
+  return def && iree_any_bit_set(loom_op_effective_traits(module, def),
+                                 LOOM_TRAIT_CONSTANT_LIKE);
+}
+
+static bool loom_launch_op_is_nonconstant_add(const loom_module_t* module,
+                                              const loom_op_t* op) {
+  if (!(loom_scalar_addf_isa(op) || loom_vector_addf_isa(op) ||
+        loom_scalar_addi_isa(op) || loom_vector_addi_isa(op))) {
+    return false;
+  }
+  if (op->operand_count != 2) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  return !loom_launch_operand_is_constant(module, operands[0]) &&
+         !loom_launch_operand_is_constant(module, operands[1]);
+}
+
+static void loom_launch_record_structure(const loom_module_t* module,
+                                         const loom_op_t* op,
+                                         loom_kernel_body_summary_t* summary) {
+  if (loom_launch_is_reduction(op)) {
+    ++summary->reductions;
+    summary->exp_feeds_reduction |= loom_launch_has_input(module, op, false, 2);
+  } else if (loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op)) {
+    if (loom_launch_has_input(module, op, true, 2)) {
+      summary->reduction_feeds_rsqrt = true;
+      ++summary->normalizations;
+    }
+  } else if (loom_kernel_subgroup_scan_isa(op) ||
+             loom_kernel_workgroup_scan_isa(op)) {
+    ++summary->scans;
+  } else if (loom_vector_dot4i_isa(op) || loom_vector_dot8i4_isa(op) ||
+             loom_vector_dot4f8_isa(op)) {
+    ++summary->packed_dots;
+  } else if (loom_vector_dotf_isa(op) || loom_vector_dot2f_isa(op)) {
+    ++summary->dots;
+  } else if (loom_vector_gather_isa(op) || loom_vector_gather_mask_isa(op)) {
+    ++summary->gathers;
+  } else if (loom_vector_scatter_isa(op) || loom_vector_scatter_mask_isa(op)) {
+    ++summary->scatters;
+  }
+  if (loom_launch_op_is_activation(op)) {
+    ++summary->activations;
+  }
+  if (loom_launch_op_is_nonconstant_add(module, op)) {
+    ++summary->residual_adds;
+  }
+  if (loom_launch_op_is_quantization(op)) {
+    ++summary->quantization_ops;
+  }
+  if (loom_launch_op_is_dequantization(op)) {
+    ++summary->dequantization_ops;
+  }
+  if (loom_kernel_launch_graph_op_is_collective(op)) {
+    ++summary->collective_ops;
+  }
+  if (loom_scf_for_isa(op) || loom_scf_while_isa(op)) {
+    ++summary->loop_regions;
+  }
+}
 
 static const loom_op_t* loom_launch_defining_op(const loom_value_t* value) {
   return value && !loom_value_is_block_arg(value) ? loom_value_def_op(value)
@@ -314,29 +611,6 @@ static bool loom_launch_has_input(const loom_module_t* module,
   return false;
 }
 
-static void loom_launch_record_structure(const loom_module_t* module,
-                                         const loom_op_t* op,
-                                         loom_kernel_body_summary_t* summary) {
-  if (loom_launch_is_reduction(op)) {
-    ++summary->reductions;
-    summary->exp_feeds_reduction |= loom_launch_has_input(module, op, false, 2);
-  } else if (loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op)) {
-    summary->reduction_feeds_rsqrt |=
-        loom_launch_has_input(module, op, true, 2);
-  } else if (loom_kernel_subgroup_scan_isa(op) ||
-             loom_kernel_workgroup_scan_isa(op)) {
-    ++summary->scans;
-  } else if (loom_vector_dot4i_isa(op) || loom_vector_dot8i4_isa(op) ||
-             loom_vector_dot4f8_isa(op)) {
-    ++summary->packed_dots;
-  } else if (loom_vector_dotf_isa(op) || loom_vector_dot2f_isa(op)) {
-    ++summary->dots;
-  } else if (op->kind == LOOM_OP_VECTOR_GATHER ||
-             op->kind == LOOM_OP_VECTOR_GATHER_MASK) {
-    ++summary->gathers;
-  }
-}
-
 // Require the formal itself, or a dense zero-offset projection of the
 // formal buffer. Root equality alone cannot prove element correspondence.
 loom_kernel_lane_access_t loom_kernel_launch_lane_access(
@@ -392,13 +666,414 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
   return access;
 }
 
+// Hashes the view construction path below the storage root without including
+// the root's launch-argument ordinal. Two endpoints mapping the same actual
+// argument through equivalent projections therefore share a key even when the
+// enclosing kernels list that argument at different positions.
+static uint64_t loom_launch_view_projection_hash(
+    loom_launch_canonical_hash_t* map, loom_value_id_t value_id,
+    uint8_t depth) {
+  if (value_id == LOOM_VALUE_ID_INVALID || depth == 0 ||
+      value_id >= map->module->values.count) {
+    return UINT64_C(0x452821e638d01377);
+  }
+  const loom_value_t* value = loom_module_value(map->module, value_id);
+  if (!value) {
+    return UINT64_C(0xbe5466cf34e90c6c);
+  }
+  if (loom_value_is_block_arg(value)) {
+    return UINT64_C(0xc0ac29b7c97c50dd);
+  }
+  const loom_op_t* def = loom_value_def_op(value);
+  if (!def) {
+    return loom_launch_canonical_value_hash(map, value_id, depth);
+  }
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  switch (def->kind) {
+    case LOOM_OP_BUFFER_VIEW:
+      source = loom_buffer_view_buffer(def);
+      break;
+    case LOOM_OP_VIEW_SUBVIEW:
+      source = loom_view_subview_source(def);
+      break;
+    case LOOM_OP_VIEW_REFINE:
+      source = loom_view_refine_source(def);
+      break;
+    case LOOM_OP_VIEW_BITCAST:
+      source = loom_view_bitcast_source(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
+      source = loom_buffer_assume_memory_space_buffer(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
+      source = loom_buffer_assume_same_root_buffer(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+    case LOOM_OP_VIEW_DUPLICATE: {
+      const loom_value_id_t* operands = loom_op_const_operands(def);
+      const loom_value_id_t* results = loom_op_const_results(def);
+      if (def->result_count == def->operand_count) {
+        for (uint16_t i = 0; i < def->result_count; ++i) {
+          if (results[i] == value_id) {
+            source = operands[i];
+            break;
+          }
+        }
+      }
+      break;
+    }
+    default:
+      return loom_launch_canonical_value_hash(map, value_id, depth);
+  }
+  uint64_t hash = UINT64_C(0x3f84d5b5b5470917);
+  hash = loom_launch_hash_mix(hash, (uint64_t)def->kind);
+  hash = loom_launch_hash_mix(
+      hash, loom_type_hash(loom_module_value_type(map->module, value_id)));
+  for (uint16_t i = 0; i < def->attribute_count; ++i) {
+    hash = loom_launch_hash_mix(
+        hash, loom_attribute_hash(&loom_op_const_attrs(def)[i]));
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (operands[i] == source) {
+      continue;
+    }
+    const uint64_t operand_hash =
+        operands[i] == LOOM_VALUE_ID_INVALID
+            ? UINT64_C(0x9e3779b97f4a7c15)
+            : loom_launch_canonical_value_hash(
+                  map, operands[i], depth > 0 ? (uint8_t)(depth - 1) : 0);
+    hash = loom_launch_hash_mix(hash, operand_hash);
+  }
+  return loom_launch_hash_mix(
+      hash, loom_launch_view_projection_hash(
+                map, source, (uint8_t)(depth > 0 ? depth - 1 : 0)));
+}
+
+typedef struct loom_launch_summary_context_t {
+  const loom_module_t* module;
+  const loom_block_t* body_block;
+  iree_arena_allocator_t* arena;
+  loom_kernel_body_summary_t* summary;
+  loom_launch_canonical_hash_t canonical;
+  uint16_t next_memory_ordinal;
+} loom_launch_summary_context_t;
+
+static bool loom_launch_endpoint_kind(const loom_module_t* module,
+                                      const loom_op_t* op, bool* out_store,
+                                      bool* out_vector, bool* out_masked,
+                                      loom_value_id_t* out_view,
+                                      loom_value_slice_t* out_indices,
+                                      loom_attribute_t* out_static_indices,
+                                      loom_type_t* out_access_type) {
+  *out_vector = false;
+  *out_masked = false;
+  *out_access_type = loom_type_scalar(LOOM_SCALAR_TYPE_NONE);
+  switch (op->kind) {
+    case LOOM_OP_VIEW_LOAD:
+      *out_store = false;
+      *out_view = loom_view_load_view(op);
+      *out_indices = loom_view_load_indices(op);
+      *out_static_indices = loom_view_load_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_view_load_result(op));
+      return true;
+    case LOOM_OP_VIEW_STORE:
+      *out_store = true;
+      *out_view = loom_view_store_view(op);
+      *out_indices = loom_view_store_indices(op);
+      *out_static_indices = loom_view_store_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_view_store_value(op));
+      return true;
+    case LOOM_OP_VECTOR_LOAD:
+      *out_store = false;
+      *out_vector = true;
+      *out_view = loom_vector_load_view(op);
+      *out_indices = loom_vector_load_indices(op);
+      *out_static_indices = loom_vector_load_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_vector_load_result(op));
+      return true;
+    case LOOM_OP_VECTOR_STORE:
+      *out_store = true;
+      *out_vector = true;
+      *out_view = loom_vector_store_view(op);
+      *out_indices = loom_vector_store_indices(op);
+      *out_static_indices = loom_vector_store_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_vector_store_value(op));
+      return true;
+    case LOOM_OP_VECTOR_LOAD_MASK:
+      *out_store = false;
+      *out_vector = true;
+      *out_masked = true;
+      *out_view = loom_vector_load_mask_view(op);
+      *out_indices = loom_vector_load_mask_indices(op);
+      *out_static_indices = loom_vector_load_mask_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_vector_load_mask_result(op));
+      return true;
+    case LOOM_OP_VECTOR_STORE_MASK:
+      *out_store = true;
+      *out_vector = true;
+      *out_masked = true;
+      *out_view = loom_vector_store_mask_view(op);
+      *out_indices = loom_vector_store_mask_indices(op);
+      *out_static_indices = loom_vector_store_mask_static_indices(op);
+      *out_access_type =
+          loom_module_value_type(module, loom_vector_store_mask_value(op));
+      return true;
+    default:
+      return false;
+  }
+}
+
+static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
+                                        const loom_block_t* block,
+                                        const loom_op_t* op) {
+  bool store = false, vector = false, masked = false;
+  loom_value_id_t view = LOOM_VALUE_ID_INVALID;
+  loom_value_slice_t indices = {0};
+  loom_attribute_t static_indices = {0};
+  loom_type_t access_type = {0};
+  if (!loom_launch_endpoint_kind(context->module, op, &store, &vector, &masked,
+                                 &view, &indices, &static_indices,
+                                 &access_type)) {
+    return;
+  }
+  if (block == context->body_block) {
+    ++context->next_memory_ordinal;
+  }
+  loom_kernel_body_summary_t* summary = context->summary;
+  if (summary->memory_endpoints_overflow) {
+    return;
+  }
+  if (summary->memory_endpoint_count >=
+      LOOM_KERNEL_LAUNCH_GRAPH_MAX_ENDPOINTS) {
+    summary->memory_endpoints_overflow = true;
+    return;
+  }
+  uint16_t parameter = UINT16_MAX;
+  bool internal = false;
+  if (!loom_kernel_launch_graph_trace_view_root(context->module,
+                                                context->body_block, view,
+                                                &parameter, &internal, 0) ||
+      internal || parameter >= summary->parameter_count) {
+    return;
+  }
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
+  if (!loom_type_is_view(view_type) ||
+      loom_type_has_reference_element(view_type)) {
+    return;
+  }
+  const loom_type_t accessed_type = access_type;
+  uint32_t element_count = 1;
+  if (vector) {
+    uint64_t count = 0;
+    if (!loom_type_static_element_count(accessed_type, &count) ||
+        count > UINT32_MAX) {
+      return;
+    }
+    element_count = (uint32_t)count;
+  }
+  const loom_scalar_type_t element = loom_type_element_type(view_type);
+  const uint8_t rank = loom_type_rank(view_type);
+  uint64_t index_hash = UINT64_C(0x8979fb1bd690d8a7);
+  index_hash = loom_launch_hash_mix(index_hash, rank);
+  uint16_t dynamic_ordinal = 0;
+  for (uint8_t axis = 0; axis < rank; ++axis) {
+    uint64_t axis_hash = 0;
+    const int64_t literal =
+        static_indices.i64_array && axis < static_indices.count
+            ? static_indices.i64_array[axis]
+            : INT64_MIN;
+    if (literal != INT64_MIN) {
+      axis_hash =
+          loom_launch_hash_mix(UINT64_C(0x16a4c8df16a4c8df), (uint64_t)literal);
+    } else if (dynamic_ordinal < indices.count) {
+      axis_hash = loom_launch_canonical_value_hash(
+          &context->canonical, indices.values[dynamic_ordinal++],
+          LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+    } else {
+      return;
+    }
+    index_hash = loom_launch_hash_mix(index_hash, axis_hash);
+  }
+  const uint64_t projection_hash = loom_launch_view_projection_hash(
+      &context->canonical, view, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+  uint64_t layout_hash = UINT64_C(0x9e3779b97f4a7c15);
+  layout_hash = loom_launch_hash_mix(layout_hash, projection_hash);
+  layout_hash = loom_launch_hash_mix(layout_hash, index_hash);
+  layout_hash = loom_launch_hash_mix(layout_hash, (uint64_t)element);
+  layout_hash = loom_launch_hash_mix(layout_hash, element_count);
+  layout_hash =
+      loom_launch_hash_mix(layout_hash, loom_type_hash(accessed_type));
+  uint64_t key_hash = layout_hash;
+  key_hash = loom_launch_hash_mix(key_hash, (uint64_t)store);
+  key_hash = loom_launch_hash_mix(key_hash, (uint64_t)vector);
+  key_hash = loom_launch_hash_mix(key_hash, (uint64_t)masked);
+  const int32_t bitwidth = loom_scalar_type_bitwidth(element);
+  uint64_t byte_count = 0;
+  if (bitwidth >= 8 && bitwidth % 8 == 0 &&
+      element_count <= UINT64_MAX / (uint64_t)(bitwidth / 8)) {
+    byte_count = (uint64_t)element_count * (uint64_t)(bitwidth / 8);
+  }
+  if (summary->memory_endpoints == NULL) {
+    loom_kernel_memory_endpoint_t* endpoints = NULL;
+    iree_status_t status = iree_arena_allocate_array(
+        context->arena, LOOM_KERNEL_LAUNCH_GRAPH_MAX_ENDPOINTS,
+        sizeof(*endpoints), (void**)&endpoints);
+    if (!iree_status_is_ok(status)) {
+      summary->memory_endpoints_overflow = true;
+      return;
+    }
+    summary->memory_endpoints = endpoints;
+  }
+  ((loom_kernel_memory_endpoint_t*)
+       summary->memory_endpoints)[summary->memory_endpoint_count++] =
+      (loom_kernel_memory_endpoint_t){
+          .key_hash = key_hash,
+          .layout_hash = layout_hash,
+          .index_hash = index_hash,
+          .element_count = element_count,
+          .element = element,
+          .parameter = parameter,
+          .store = store,
+          .vector = vector,
+          .masked = masked,
+          .byte_count = byte_count,
+          .ordinal = context->next_memory_ordinal > 0
+                         ? (uint16_t)(context->next_memory_ordinal - 1)
+                         : 0,
+      };
+}
+
+static bool loom_launch_view_root_operand(const loom_op_t* defining_op,
+                                          loom_value_id_t result,
+                                          loom_value_id_t* out_source) {
+  const loom_value_id_t* operands = loom_op_const_operands(defining_op);
+  const loom_value_id_t* results = loom_op_const_results(defining_op);
+  if (defining_op->result_count != defining_op->operand_count) {
+    return false;
+  }
+  for (uint16_t i = 0; i < defining_op->result_count; ++i) {
+    if (results[i] == result) {
+      *out_source = operands[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loom_launch_all_uses_are_fusion_arguments(
+    const loom_module_t* module, loom_value_id_t value_id,
+    const loom_op_t* first_launch, const loom_op_t* second_launch,
+    const loom_op_t* allowed_chain_op) {
+  const loom_value_t* value = loom_module_value(module, value_id);
+  if (!value || loom_value_has_attribute_uses(value)) {
+    return false;
+  }
+  for (uint32_t i = 0; i < value->use_count; ++i) {
+    const loom_op_t* user = loom_use_user_op(loom_value_uses(value)[i]);
+    if (user == first_launch || user == second_launch ||
+        user == allowed_chain_op) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+bool loom_kernel_launch_forward_is_private(
+    const loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    const loom_kernel_forward_binding_t* binding) {
+  if (!module || !first || !second || !binding ||
+      binding->producer_parameter >= first->arguments.count ||
+      binding->consumer_parameter >= second->arguments.count) {
+    return false;
+  }
+  loom_value_id_t current =
+      first->arguments.values[binding->producer_parameter];
+  const loom_op_t* allowed_chain_op = NULL;
+  for (uint8_t depth = 0; depth < LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH;
+       ++depth) {
+    if (!loom_launch_all_uses_are_fusion_arguments(
+            module, current, first->launch_op, second->launch_op,
+            allowed_chain_op)) {
+      return false;
+    }
+    const loom_value_t* value = loom_module_value(module, current);
+    if (!value || loom_value_is_block_arg(value)) {
+      return false;
+    }
+    const loom_op_t* defining_op = loom_value_def_op(value);
+    if (!defining_op) {
+      return false;
+    }
+    loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+    switch (defining_op->kind) {
+      case LOOM_OP_BUFFER_VIEW:
+        source = loom_buffer_view_buffer(defining_op);
+        break;
+      case LOOM_OP_VIEW_SUBVIEW:
+        source = loom_view_subview_source(defining_op);
+        break;
+      case LOOM_OP_VIEW_REFINE:
+        source = loom_view_refine_source(defining_op);
+        break;
+      case LOOM_OP_VIEW_BITCAST:
+        source = loom_view_bitcast_source(defining_op);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
+        source = loom_buffer_assume_memory_space_buffer(defining_op);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
+        source = loom_buffer_assume_same_root_buffer(defining_op);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+      case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+      case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+      case LOOM_OP_VIEW_DUPLICATE:
+        if (!loom_launch_view_root_operand(defining_op, current, &source)) {
+          return false;
+        }
+        break;
+      case LOOM_OP_BUFFER_ALLOCA:
+      case LOOM_OP_BUFFER_ALLOCA_INIT:
+      case LOOM_OP_VIEW_ALLOCA:
+        return true;
+      default:
+        return false;
+    }
+    if (source == LOOM_VALUE_ID_INVALID) {
+      return false;
+    }
+    allowed_chain_op = defining_op;
+    current = source;
+  }
+  return false;
+}
+
 static iree_status_t loom_kernel_launch_graph_summarize_region(
-    const loom_module_t* module, const loom_block_t* body_block,
-    const loom_region_t* region, loom_kernel_body_summary_t* summary) {
+    loom_launch_summary_context_t* context, const loom_region_t* region) {
+  const loom_module_t* module = context->module;
+  const loom_block_t* body_block = context->body_block;
+  loom_kernel_body_summary_t* summary = context->summary;
   loom_block_t* block = NULL;
   loom_region_for_each_block(region, block) {
     loom_op_t* op = NULL;
     loom_block_for_each_op(block, op) {
+      const uint64_t canonical_op_hash = loom_launch_canonical_op_hash(
+          &context->canonical, op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      summary->canonical_expression_hash +=
+          loom_launch_hash_split(canonical_op_hash);
+      if (block == body_block) {
+        loom_launch_record_endpoint(context, block, op);
+      }
       if (loom_kernel_workgroup_id_isa(op)) {
         const uint8_t dimension =
             (uint8_t)loom_kernel_workgroup_id_dimension(op);
@@ -541,6 +1216,17 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
           summary->read_parameters[argument_index] |=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ);
+          if (iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE) &&
+              summary->store_counts_by_parameter != NULL &&
+              summary->store_counts_by_parameter[argument_index] !=
+                  UINT16_MAX) {
+            ++summary->store_counts_by_parameter[argument_index];
+          }
+          if (iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ) &&
+              summary->load_counts_by_parameter != NULL &&
+              summary->load_counts_by_parameter[argument_index] != UINT16_MAX) {
+            ++summary->load_counts_by_parameter[argument_index];
+          }
         }
         uint64_t access =
             (uint64_t)access_flags | ((uint64_t)argument_index << 8);
@@ -561,8 +1247,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
       loom_region_t* const* regions = loom_op_regions(op);
       for (uint8_t r = 0; r < op->region_count; ++r) {
         if (regions[r] && regions[r]->block_count != 0) {
-          IREE_RETURN_IF_ERROR(loom_kernel_launch_graph_summarize_region(
-              module, body_block, regions[r], summary));
+          IREE_RETURN_IF_ERROR(
+              loom_kernel_launch_graph_summarize_region(context, regions[r]));
         }
       }
     }
@@ -575,6 +1261,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary) {
   *out_summary = (loom_kernel_body_summary_t){
       .structural_hash = UINT64_C(1469598103934665603),
+      .canonical_expression_hash = UINT64_C(0x243f6a8885a308d3),
   };
   if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
     return iree_ok_status();
@@ -598,20 +1285,68 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     IREE_RETURN_IF_ERROR(
         iree_arena_allocate_array(arena, entry->arg_count, sizeof(uint8_t),
                                   (void**)&out_summary->write_parameters));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(uint16_t),
+        (void**)&out_summary->load_counts_by_parameter));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(uint16_t),
+        (void**)&out_summary->store_counts_by_parameter));
     memset(out_summary->read_parameters, 0, entry->arg_count);
     memset(out_summary->write_parameters, 0, entry->arg_count);
+    memset(out_summary->load_counts_by_parameter, 0,
+           entry->arg_count * sizeof(uint16_t));
+    memset(out_summary->store_counts_by_parameter, 0,
+           entry->arg_count * sizeof(uint16_t));
   }
   out_summary->single_block = body->block_count == 1 && terminator &&
                               loom_kernel_return_isa(terminator);
   out_summary->valid = true;
-  IREE_RETURN_IF_ERROR(loom_kernel_launch_graph_summarize_region(
-      module, entry, body, out_summary));
+
+  iree_arena_allocator_t hash_arena;
+  iree_arena_initialize(arena->block_pool, &hash_arena);
+  loom_launch_summary_context_t context = {
+      .module = module,
+      .body_block = entry,
+      .arena = arena,
+      .summary = out_summary,
+      .canonical =
+          {
+              .module = module,
+              .arena = &hash_arena,
+          },
+  };
+  iree_status_t status = iree_ok_status();
+  for (uint16_t i = 0; i < entry->arg_count && iree_status_is_ok(status); ++i) {
+    uint64_t hash = loom_launch_hash_mix(UINT64_C(0x13198a2e03707344), i);
+    hash = loom_launch_hash_mix(hash, loom_type_hash(loom_module_value_type(
+                                          module, entry->arg_ids[i])));
+    status = loom_launch_canonical_hash_insert(
+        &context.canonical, (uint32_t)entry->arg_ids[i], hash);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_launch_graph_summarize_region(&context, body);
+  }
+  iree_arena_deinitialize(&hash_arena);
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  out_summary->has_recurrent_update = false;
   if (out_summary->has_matrix_operations) {
-    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX;
-  } else if (out_summary->packed_dots) {
-    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_PACKED_DOT;
-  } else if (out_summary->dots) {
-    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_DOT;
+    if (out_summary->quantization_ops != 0 ||
+        out_summary->dequantization_ops != 0) {
+      out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION;
+    } else {
+      out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX;
+    }
+  } else if (out_summary->packed_dots || out_summary->dots) {
+    if (out_summary->quantization_ops != 0 ||
+        out_summary->dequantization_ops != 0) {
+      out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION;
+    } else if (out_summary->packed_dots) {
+      out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_PACKED_DOT;
+    } else {
+      out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_DOT;
+    }
   } else if (out_summary->reduction_feeds_rsqrt) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT;
   } else if (out_summary->exp_feeds_reduction) {
@@ -620,8 +1355,16 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_SCAN;
   } else if (out_summary->reductions) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION;
+  } else if (out_summary->scatters) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_SCATTER;
   } else if (out_summary->gathers) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_GATHER;
+  } else if (out_summary->has_recurrent_update) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_RECURRENT;
+  } else if (out_summary->activations) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ACTIVATION;
+  } else if (out_summary->normalizations) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_NORMALIZATION;
   } else if (!out_summary->has_opaque_memory &&
              (out_summary->stores || out_summary->has_vector_memory ||
               out_summary->workgroup_id_axes_mask != 0 ||
@@ -745,6 +1488,17 @@ static bool loom_launch_flat_size(uint32_t x, uint32_t y, uint32_t z,
   return true;
 }
 
+static bool loom_launch_endpoint_argument_equal(
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    const loom_kernel_memory_endpoint_t* producer,
+    const loom_kernel_memory_endpoint_t* consumer) {
+  return producer->parameter < first->arguments.count &&
+         consumer->parameter < second->arguments.count &&
+         first->arguments.values[producer->parameter] ==
+             second->arguments.values[consumer->parameter];
+}
+
 void loom_kernel_launch_classify_pair(
     const loom_value_fact_table_t* facts,
     const loom_kernel_launch_site_t* first,
@@ -861,6 +1615,109 @@ void loom_kernel_launch_classify_pair(
       out->exchange = LOOM_KERNEL_EXCHANGE_REGISTER;
       out->legal = true;
       return;
+    }
+    // General register forwarding: pair every consumer load whose actual
+    // argument is written by the producer with the unique producer store
+    // having the same canonical multidimensional footprint. Scalar and
+    // vector forms share this proof when both geometries are identical.
+    if (grids[0] == grids[1] && threads[0] == threads[1] && a.x == b.x &&
+        a.y == b.y && a.z == b.z && first->workgroup_count.x == grids[0] &&
+        second->workgroup_count.x == grids[1] &&
+        !first->body.memory_endpoints_overflow &&
+        !second->body.memory_endpoints_overflow &&
+        first->body.memory_endpoint_count != 0 &&
+        second->body.memory_endpoint_count != 0) {
+      bool any_masked = false;
+      for (uint16_t i = 0; i < first->body.memory_endpoint_count; ++i) {
+        any_masked |= first->body.memory_endpoints[i].masked;
+      }
+      for (uint16_t i = 0; i < second->body.memory_endpoint_count; ++i) {
+        any_masked |= second->body.memory_endpoints[i].masked;
+      }
+      bool all_forwarded = !any_masked;
+      bool any_vector = false;
+      loom_kernel_forward_binding_t bindings[LOOM_KERNEL_FUSION_MAX_FORWARDS];
+      uint16_t binding_count = 0;
+      if (all_forwarded) {
+        for (uint16_t q = 0; q < second->body.memory_endpoint_count; ++q) {
+          const loom_kernel_memory_endpoint_t* consumer =
+              &second->body.memory_endpoints[q];
+          if (consumer->store) {
+            continue;
+          }
+          bool depends_on_producer = false;
+          for (uint16_t p = 0; p < first->arguments.count; ++p) {
+            if (!first->body.write_parameters[p]) {
+              continue;
+            }
+            if (p < first->arguments.count &&
+                consumer->parameter < second->arguments.count &&
+                first->arguments.values[p] ==
+                    second->arguments.values[consumer->parameter]) {
+              depends_on_producer = true;
+              break;
+            }
+          }
+          if (!depends_on_producer) {
+            continue;
+          }
+          const loom_kernel_memory_endpoint_t* producer = NULL;
+          for (uint16_t p = 0; p < first->body.memory_endpoint_count; ++p) {
+            const loom_kernel_memory_endpoint_t* candidate =
+                &first->body.memory_endpoints[p];
+            if (!candidate->store || candidate->masked ||
+                candidate->layout_hash != consumer->layout_hash ||
+                !loom_launch_endpoint_argument_equal(first, second, candidate,
+                                                     consumer)) {
+              continue;
+            }
+            if (producer != NULL) {
+              producer = NULL;
+              break;
+            }
+            producer = candidate;
+          }
+          if (producer == NULL) {
+            all_forwarded = false;
+            break;
+          }
+          any_vector |= consumer->vector || producer->vector;
+          if (binding_count == LOOM_KERNEL_FUSION_MAX_FORWARDS) {
+            all_forwarded = false;
+            break;
+          }
+          bindings[binding_count++] = (loom_kernel_forward_binding_t){
+              .producer_ordinal = producer->ordinal,
+              .consumer_ordinal = consumer->ordinal,
+              .producer_parameter = producer->parameter,
+              .consumer_parameter = consumer->parameter,
+              .layout_hash = producer->layout_hash,
+              .element_count = consumer->element_count,
+              .byte_count = consumer->byte_count,
+          };
+        }
+      }
+      // Multiple consumer loads may share one producer store: forwarding the
+      // same SSA value to each load is the redundant-load elimination. Only
+      // an ambiguous producer *store* footprint is unsafe; duplicate consumer
+      // loads of one store are intentionally retained as separate bindings.
+      if (all_forwarded && binding_count != 0 &&
+          (binding_count > 1 || any_vector)) {
+        out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
+        out->scope = LOOM_KERNEL_DEPENDENCY_WORKITEM;
+        out->exchange = any_vector ? LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER
+                                   : LOOM_KERNEL_EXCHANGE_REGISTER;
+        out->legal = true;
+        out->forward_count = binding_count;
+        for (uint16_t i = 0; i < binding_count; ++i) {
+          out->forward[i] = bindings[i];
+        }
+        out->producer_write_argument = bindings[0].producer_parameter;
+        out->consumer_read_argument = bindings[0].consumer_parameter;
+        out->intermediate_value =
+            first->arguments.values[bindings[0].producer_parameter];
+        return;
+      }
     }
     if (grids[0] != 1 || grids[1] != 1 || a.x != b.x || a.y != b.y ||
         a.z != b.z) {

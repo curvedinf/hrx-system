@@ -31,6 +31,8 @@ loom_check_test_suite(
         "launch_fusion_broadcast.loom-test",
         "launch_fusion_cache.loom-test",
         "launch_fusion_forward.loom-test",
+        "launch_fusion_forward_multi.loom-test",
+        "launch_fusion_forward_private.loom-test",
         "launch_fusion_match.loom-test",
         "launch_fusion_shared.loom-test",
         "predicate_storage.loom-test",
