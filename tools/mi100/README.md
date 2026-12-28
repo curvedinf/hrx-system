@@ -87,7 +87,121 @@ to resolve repeated launches and distinguish vertical from shared-input
 fusion. Site ordinals must cover the entire traced command program.
 Use `--max-distance 1` for recordings from the adjacent-only planner.
 
-## Four-MI100 results on 2026-12-28
+## Comparing compiler builds and collective memory
+
+Version 2 takes the median of the three cold per-request prefill rates.
+Each request keeps its own token count and duration. Regenerate version 1
+profiles before using them with this gate. A successful throughput comparison
+also requires identical generated contents, cache counts and stop conditions
+on all ranks, the same four power caps, and valid input and binary identities.
+The ranks execute one logical stream. This test does not compare logits.
+
+Use separate output directories for each comparison. Use the same binary for
+both arms to isolate placement. To isolate the compiler, substitute an older
+build for `REFERENCE` and omit the two candidate placement flags.
+
+```bash
+python3 -m tools.mi100.served_experiment \
+  --reference "$REFERENCE" --server "$SERVER" --devices "$DEVICES" \
+  --package "$PACKAGE" --probe tools/mi100/c1_probe.py --output "$RUN" \
+  --baseline-mode both --candidate-mode both \
+  --candidate-control-bytes 131072 --candidate-slots 2
+python3 -m tools.mi100.served_gate \
+  --experiment "$RUN" --package "$PACKAGE" --devices "$DEVICES" \
+  --probe tools/mi100/c1_probe.py > "$RUN-report.json"
+```
+
+`--require-targets` also requires 400 tok/s decode and 4,000 tok/s prefill.
+The experiment gate exits 1 for a failed comparison and 2 for invalid evidence.
+Registration memory is the host process high-water mark in KiB read from
+`/proc`. First request time includes lazy weight loading.
+
+The corresponding serve flags are `--collective_control_bytes=131072` and
+`--collective_slots=2`. Both default to zero. Zero control bytes keeps the
+entire arena coherent. A positive prefix opts into a different contract.
+**Only use this after establishing that all system atomics lie in the
+coherent prefixes.** Each starts at an equal subdivision of the logical
+arena. Partially covered pages stay coherent. All other pages must support
+ordinary uncached peer access, with no system atomics. The runtime checks
+the mapping capabilities and common address. It cannot infer which words
+an arbitrary program accesses atomically. The two-slot experiment keeps
+small messages coherent as well as protecting the control area. An optional
+`--collective_stripe_bytes` distributes payload pages round-robin across
+participating devices. Zero selects the first device.
+
+`--launch_fusion=overlap` groups independently proven neighboring dispatches
+with fusion off. `both-overlap` also enables both kinds of fusion. The
+default is `both`. Neither the placement nor overlap experiments change it.
+
+## Kernel schedule measurements
+
+Under the GPU lease, provide one or more builds with matching tool prefixes.
+For example, `/tmp/opt-` refers to `/tmp/opt-loom-compile`,
+`/tmp/opt-loom-test` and `/tmp/opt-loom-benchmark`. Each benchmark must
+have a corresponding differential check and one device dispatch. The
+supplied fixtures require bitwise agreement.
+
+```bash
+python3 -m tools.mi100.tune_kernel \
+  --control "$CONTROL_PREFIX" --candidate "optimized=$CANDIDATE_PREFIX" \
+  --source loom/src/loom/transforms/scf/test/masked_rows.loom \
+  --output "$NEW_DIRECTORY" --weight dense=4
+```
+
+Repeat the command with `--replay` to check the selection against the original
+files and binaries without submitting GPU work.
+
+The tool runs a fresh ABBA block per candidate, records binary and source
+hashes, retains raw check and timing results, and writes `selection.json`.
+Scores use normalized host dispatch-completion p50 times. The device replay
+has a separate timing field. The resource report comes from the matching
+standalone compilation. Selection rejects spill plans, regressions on any
+tested scenario and weighted gains below 0.5% by default. A stable candidate
+name breaks ties. These measurements guide compiler heuristics offline.
+They do not install or benchmark a schedule inside a serving request.
+
+The standalone HIP reference uses signed bytes with one binary16 scale per
+32 weights. It tests short and long reductions, narrow tails, row reuse,
+one or four waves, and both hot and rotating weight buffers. The host checks
+each shape on exactly representable inputs. The bandwidth column counts
+logical encoded weight bytes per projection. It is not an HBM counter.
+
+```bash
+hipcc -std=c++17 -O3 --offload-arch=gfx908 -ffp-contract=off \
+  tools/mi100/q8_reference.hip -o /tmp/q8-reference
+/tmp/q8-reference > q8-reference.csv
+```
+
+## Device traces and speculative decoding
+
+For longer profiling builds, pass
+`--per_file_copt=runtime/src/iree/hal/driver/amd/gpu/profile.c@-DIREE_HAL_AMD_GPU_PROFILE_CAPACITY=65536`
+to Bazel. The default remains 4096. Use a power of two. Capture with
+`--device_profiling_mode=queue-events,dispatch-events,executable-metadata`
+and `--device_profiling_output=run.ireeprof`.
+
+```bash
+iree-profile dispatch --dispatch_events --format=jsonl run.ireeprof > run.jsonl
+python3 -m tools.mi100.dispatch_delta run.jsonl --summarize
+python3 -m tools.mi100.dispatch_delta before.jsonl after.jsonl \
+  --same-graph --steps 26 --minimum-dispatches 500
+```
+
+The summary groups identical launch sequences across sessions. Timestamps
+are local to each device. Durations are averaged over rank submissions.
+A busy sum counts overlapping work multiple times. A rank-balanced group
+alone cannot establish completeness of a truncated capture. Comparison
+requires the same number of valid events in each sampled submission.
+The optional minimum filters small repeated command buffers such as weight
+copies. Use `--same-graph` for placement or instruction changes with exactly
+matching kernel names and geometry.
+
+The conventional throughput gate rejects speculative timing fields.
+`python3 -m tools.mi100.verified_decode results.json` reports delivered tokens
+and accepted drafts per second separately, using only tokens in the timed
+decode interval. It checks that all four ranks report matching counts.
+
+## Historical version 1 results on 2026-12-28
 
 These are greedy C1 rates in tokens per second at a reported power cap
 of 105 W per card. Each crossover had two fresh servers per mode, using
@@ -117,3 +231,75 @@ Every observed output digest matched its own package reference. The two
 observations per mode give a limited estimate of variability. Neither package
 reached the 400 decode and 4,000 prefill targets. The measured server had
 SHA-256 `729aec356625d015e4779d7a9d4d52df15bd8a76b287d3ae0980cd323a397e18`.
+
+## Version 2 measurements on 2026-12-28
+
+[Individual C1 runs](results/2026-12-28-c1.csv) cover four MI100s at
+105 W each, one logical stream and unmodified packages. Entries below
+are medians of two observations per arm in tokens per second. The strict
+comparison rejects a loss on any of the five metrics, even when a loss
+is small enough to be noise. Two observations cannot establish statistical
+significance. Each comparison matched all eight generated outputs.
+
+| Comparison | Package | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode | Gate |
+|---|---|---:|---:|---:|---:|---:|---|
+| Compiler | ep4r40 | 29.47 → 29.02 | 641.76 → 636.21 | 27.13 → 26.78 | 545.10 → 541.00 | 26.81 → 26.35 | Fail |
+| Compiler | ep4r46 | 65.11 → 65.68 | 1,406.18 → 1,407.20 | 61.94 → 62.55 | 1,288.59 → 1,287.88 | 61.55 → 62.20 | Fail |
+| Single prefix | ep4r46 | 65.55 → 62.23 | 1,415.97 → 1,629.55 | 62.41 → 59.22 | 1,296.47 → 1,467.60 | 62.07 → 58.63 | Fail |
+| Two prefixes | ep4r46 | 66.10 → 65.82 | 1,405.77 → 1,622.20 | 62.79 → 62.76 | 1,288.10 → 1,459.78 | 62.50 → 61.86 | Fail |
+| Overlap | ep4r46 | 65.72 → 65.44 | 1,611.03 → 1,607.56 | 62.63 → 62.22 | 1,444.72 → 1,440.37 | 61.41 → 61.77 | Fail |
+| Deployment | ep4r46 | 64.79 → 65.61 | 1,406.87 → 1,604.74 | 61.78 → 62.36 | 1,287.02 → 1,438.86 | 61.50 → 61.47 | Fail |
+
+The two compiler-only comparisons use `6755028ff6` and the intermediate
+build with SHA-256 starting `3b003afc113b`, with the same fusion and memory
+settings. That candidate predates projection fusion across epilogues and
+signed prefix clipping. The deployment experiment compares `6755028ff6`
+to the final build with two coherent 128 KiB prefixes and a single peer
+payload owner. All five final tool binaries matched the rebuild at
+`3571c60bfa` byte for byte. The deployment comparison includes both
+compiler and runtime changes.
+
+The single-prefix experiment put all but the initial 256 bytes, rounded
+up to the page size, in peer memory. The two-prefix experiment compared
+two coherent 128 KiB prefixes with an entirely coherent arena on a single
+build. The overlap experiment held this layout fixed and toggled
+`both` versus `both-overlap`. The CSV includes every server hash. Its
+package digest is SHA-256 over compact JSON of sorted rank-directory,
+filename and file-hash triples for definition, bytecode, control, preparation
+and tokenizer files. The output digest hashes the eight concatenated
+hex content digests in request order.
+
+[Microbenchmark runs](results/2026-12-28-micro.csv) use normalized p50
+times per dispatch in batches of 24 on one MI100. The table gives the
+mean of the two p50 values per arm. This is a separate repetition from
+development measurements. Every scenario passed the bitwise checks.
+
+| Case | Control µs | Candidate µs | Speedup |
+|---|---:|---:|---:|
+| Masked rows, empty | 35.385 | 6.024 | 5.87× |
+| Masked rows, 511 active | 35.602 | 29.104 | 1.22× |
+| Masked rows, all active | 35.620 | 32.044 | 1.11× |
+| Signed prefix, empty | 38.554 | 6.014 | 6.41× |
+| Signed prefix, 37 columns | 38.652 | 6.511 | 5.94× |
+| Signed prefix, limit above extent | 39.058 | 35.874 | 1.09× |
+| Recurrent state, i32 | 46.900 | 12.637 | 3.71× |
+| Recurrent state, f32 | 45.635 | 12.431 | 3.67× |
+| Two signed-byte projections | 147.256 | 83.669 | 1.76× |
+
+The four-step masked loop regressed on dense rows. The 16-step version
+won against four and eight steps on the measured scenarios. The state
+kernels retained a single global load and store, and projection fusion
+reduced static load bytes from 52 to 32. The four fixtures had no reported
+spills and retained 100% estimated occupancy. The [HIP shape sweep](results/2026-12-28-q8-hip.csv)
+uses separate timing and a different reduction tree. It establishes a
+reference for the encoded layout. The standalone alignment instruction
+change showed mixed results on the served Q8 shapes.
+
+A separate diagnostic capture used a 521-token prompt. Over 104 rank
+submissions, 32 pairs per decode step with grids of 192 and 96 workgroups
+went from 15.89 µs per pair to 9.96 µs fused. Average decode span went
+from 13.25 to 13.33 ms despite those local savings. For the 512-token
+prefill chunk, large all-reduce time per rank went from 131.13 to 56.27 ms
+and total span from 324.28 to 284.96 ms. These traces differ in both
+compiler build and placement. Device timings exclude host overhead and are
+separate from C1 throughput.
