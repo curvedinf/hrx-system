@@ -31,11 +31,8 @@ test.target<low_core> @target
 
 func.def target(@target) @retained_truncation(%source: i32) -> (i8, i64) {
   %intermediate = scalar.trunci %source : i32 to i8
-  %6 = scalar.constant 24 : i32
-  %7 = scalar.shli %source, %6 : i32
-  %8 = scalar.constant 24 : i32
-  %9 = scalar.shrsi %7, %8 : i32
-  %result = scalar.extsi %9 : i32 to i64
+  %11 = scalar.bitfield.extracts %source {offset = 0, width = 8} : i32 -> i32
+  %result = scalar.extsi %11 : i32 to i64
   func.return %intermediate, %result : i8, i64
 }
 
