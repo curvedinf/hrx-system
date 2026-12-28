@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import collections
 import json
 import unittest
 
@@ -55,6 +56,12 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual([r["mean_span_ns"] for r in paired["ranks"]], [400, 480])
         self.assertEqual(paired["kernels"][0]["rank_mean_total_range_ns"], 80)
         self.assertEqual(paired["kernels"][0]["calls_per_submission"], 1)
+        (shape,) = paired["shapes"]
+        self.assertEqual(shape["mean_exclusive_ns"], 440)
+        self.assertEqual(shape["median_call_ns"], 440)
+        self.assertEqual(shape["p95_call_ns"], 480)
+        self.assertEqual(shape["rank_mean_total_range_ns"], 80)
+        self.assertIsNone(single["shapes"][0]["rank_mean_total_range_ns"])
         self.assertFalse(single["balanced_ranks"])
         self.assertIsNone(single["rank_mean_span_range_ns"])
         self.assertIsNone(single["kernels"][0]["rank_mean_total_range_ns"])
@@ -67,6 +74,37 @@ class DeltaTest(unittest.TestCase):
             summarize(rows, 4)
         with self.assertRaisesRegex(ValueError, "duplicate"):
             summarize(rows + [rows[0]], 2)
+
+    def test_same_name_different_launch_shapes_and_partial_overlap(self):
+        def record(index, grid, begin, end):
+            return json.dumps(
+                dict(
+                    type="dispatch_event",
+                    session_id=1,
+                    command_buffer_id=1,
+                    submission_id=2,
+                    valid=True,
+                    duration_scale_available=True,
+                    key="projection",
+                    workgroup_count=[grid, 1, 1],
+                    workgroup_size=[64, 1, 1],
+                    start_tick=begin,
+                    end_tick=end,
+                    duration_ns=40 * (end - begin),
+                    command_index=index,
+                )
+            )
+
+        rows = [record(0, 1, 6, 10), record(1, 2, 2, 7), record(2, 1, 0, 3)]
+        (graph,) = summarize(rows, 1)["graphs"]
+        self.assertEqual(len(graph["kernels"]), 1)
+        first, second = graph["shapes"]
+        self.assertEqual(first["calls_per_submission"], 2)
+        self.assertEqual(first["mean_total_ns"], 280)
+        self.assertEqual(first["mean_exclusive_ns"], 200)
+        self.assertEqual(second["mean_exclusive_ns"], 120)
+        self.assertEqual(graph["mean_covered_ns"], 400)
+        self.assertEqual(graph["mean_concurrent_ns"], 80)
 
     def test_same_graph_reports_per_kernel_regressions(self):
         before = {1: [[self.a, self.b]]}
@@ -96,6 +134,7 @@ class DeltaTest(unittest.TestCase):
         def interval(begin, end):
             return self.a._replace(start=begin, end=end, ns=40 * (end - begin))
 
+        slots = collections.Counter()
         stats = timing(
             [
                 interval(8, 13),
@@ -103,7 +142,8 @@ class DeltaTest(unittest.TestCase):
                 interval(0, 4),
                 interval(9, 12),
                 interval(13, 14),
-            ]
+            ],
+            exclusive_ns=slots,
         )
         # The gap [4, 8) cancels out the extra busy ticks, even though
         # three distinct ticks have concurrent dispatches.
@@ -112,6 +152,7 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual(stats["extra_busy_ns"], 160)
         self.assertEqual(stats["concurrent_ns"], 120)
         self.assertEqual(stats["covered_ns"], 400)
+        self.assertEqual(sum(slots.values()), 280)
         self.assertEqual(stats["span_ns"], 560)
         self.assertEqual(stats["busy_ns"], 560)
         with self.assertRaisesRegex(ValueError, "clock"):

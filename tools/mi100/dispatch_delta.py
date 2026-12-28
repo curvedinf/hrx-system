@@ -249,8 +249,8 @@ def align(before, after, selected=None, distance=3):
         raise ValueError("unmatched trailing launches")
 
 
-def timing(events):
-    """Sweep one device clock. Concurrent intervals count once in coverage."""
+def timing(events, *, exclusive_ns=None):
+    """Sweep one device clock and optionally attribute unshared intervals."""
     if any(e.ns <= 0 or not math.isfinite(e.ns) or e.end <= e.start for e in events):
         raise ValueError("invalid dispatch duration")
     ticks = sum(e.end - e.start for e in events)
@@ -260,17 +260,25 @@ def timing(events):
     # A workgroup schedule can start out of command order. A three-way
     # overlap contributes one tick of concurrent wall time and two extra
     # ticks to the sum of dispatch durations.
-    boundaries = [(e.start, 1) for e in events]
-    boundaries.extend((e.end, -1) for e in events)
+    boundaries = [(e.start, 1, i) for i, e in enumerate(events)]
+    boundaries.extend((e.end, -1, i) for i, e in enumerate(events))
     boundaries.sort()
     last = boundaries[0][0]
-    active = idle = concurrent = 0
-    for tick, delta in boundaries:
+    active = idle = concurrent = active_index_sum = 0
+    for tick, delta, index in boundaries:
         if not active:
             idle += tick - last
         elif active > 1:
             concurrent += tick - last
+        elif exclusive_ns is not None:
+            # With exactly one active interval, the sum of active indices
+            # identifies its owner. No timestamp comparison across ranks.
+            owner = events[active_index_sum]
+            exclusive_ns[owner.name, owner.grid, owner.size] += (
+                (tick - last) * busy / ticks
+            )
         active += delta
+        active_index_sum += delta * index
         last = tick
     span_ticks = last - boundaries[0][0]
     covered = span_ticks - idle
@@ -391,10 +399,13 @@ def summarize(lines, ranks):
         totals = collections.Counter()
         calls = collections.Counter()
         kernel_times = collections.defaultdict(collections.Counter)
+        shape_times = collections.defaultdict(list)
+        shape_totals = collections.defaultdict(collections.Counter)
+        exclusive = collections.Counter()
         by_rank = collections.defaultdict(list)
         details = []
         for session, buffer, submission, events in runs:
-            stats = timing(events)
+            stats = timing(events, exclusive_ns=exclusive)
             by_rank[session].append(stats)
             details.append(
                 {
@@ -408,6 +419,9 @@ def summarize(lines, ranks):
                 totals[e.name] += e.ns
                 kernel_times[e.name][session] += e.ns
                 calls[e.name] += 1
+                shape = (e.name, e.grid, e.size)
+                shape_times[shape].append(e.ns)
+                shape_totals[shape][session] += e.ns
 
         # No cross-device timestamp differences. A spread of mean durations
         # reveals imbalance, without needing host clock fits or pairing
@@ -426,6 +440,28 @@ def summarize(lines, ranks):
             {"session": rank, "submissions": len(samples), **means(samples)}
             for rank, samples in sorted(by_rank.items())
         ]
+        shapes = []
+        for shape, durations in shape_times.items():
+            durations.sort()
+            ns = sum(durations)
+            shapes.append(
+                {
+                    "name": shape[0],
+                    "grid": shape[1],
+                    "workgroup_size": shape[2],
+                    "calls_per_submission": len(durations) // len(runs),
+                    "mean_total_ns": ns / len(runs),
+                    "mean_exclusive_ns": exclusive[shape] / len(runs),
+                    "median_call_ns": statistics.median(durations),
+                    "p95_call_ns": durations[math.ceil(0.95 * len(durations)) - 1],
+                    "rank_mean_total_range_ns": spread(
+                        [
+                            total / per_rank[rank]
+                            for rank, total in shape_totals[shape].items()
+                        ]
+                    ),
+                }
+            )
         graphs.append(
             {
                 "dispatches": len(signature),
@@ -435,6 +471,15 @@ def summarize(lines, ranks):
                 "ranks": ranks_summary,
                 "rank_mean_span_range_ns": spread(
                     [row["mean_span_ns"] for row in ranks_summary]
+                ),
+                "shapes": sorted(
+                    shapes,
+                    key=lambda s: (
+                        -s["mean_total_ns"],
+                        s["name"],
+                        s["grid"],
+                        s["workgroup_size"],
+                    ),
                 ),
                 "kernels": [
                     {

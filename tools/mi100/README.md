@@ -587,3 +587,35 @@ hipcc -std=c++17 -O3 -ffp-contract=off -fno-strict-aliasing --offload-arch=gfx90
   "$k/gemm_a8w8_m16_gfx908.hip" -o /tmp/aiter-reference
 ROCR_VISIBLE_DEVICES=0 /tmp/aiter-reference > aiter.csv
 ```
+
+## Dispatch time by launch geometry
+
+`dispatch_delta --summarize` also groups each command graph by emitted
+entry name, workgroup count and workgroup size. The [four captures by
+geometry](results/2026-12-28-shapes.csv) join the stripe experiment by
+run and graph. A zero grid in the raw profile becomes `unknown` in this
+table. Its row can combine different indirect dispatch sizes. Per-call
+p95 uses the nearest rank in the sorted duration samples. Per-submission
+time sums all occurrences then averages over rank submissions. Exclusive
+time includes only intervals with exactly one running dispatch in that
+submission. Its sum plus concurrent time equals coverage. No synchronized
+clock across GPUs is assumed.
+
+The two single-owner captures averaged 12.411 ms of decode dispatches
+and 279.285 ms of prefill dispatches. The three largest entries in each
+graph were as follows.
+
+| Graph | Entry | Grid | Threads | Calls | Mean total per rank |
+|---|---|---|---:|---:|---:|
+| Decode | All-reduce | 1 | 1,024 | 68 | 1.425 ms |
+| Decode | Tiled Q8 GEMV | 768 | 256 | 64 | 0.921 ms |
+| Decode | Grouped MXFP4 GEMV | Unknown | 64 | 56 | 0.832 ms |
+| Prefill | Grouped MXFP4 matrix multiply | Unknown | 256 | 56 | 64.436 ms |
+| Prefill | Large all-reduce | 64 | 256 | 188 | 54.827 ms |
+| Prefill | Chunked recurrence | Unknown | 256 | 32 | 39.161 ms |
+
+With no observed overlap these entries alone consumed 3.178 ms of the
+2.5 ms decode budget and 158.424 ms of the 128 ms budget for a 512-token
+prefill chunk. Collective durations include any time spent waiting for
+other ranks. These profiles cannot determine how much of that time can
+be recovered by improving the collective in isolation.
