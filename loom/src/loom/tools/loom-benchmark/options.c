@@ -40,7 +40,7 @@ IREE_FLAG(string, pipeline, "default",
           "or a comma-separated pass list for an explicit pipeline.");
 IREE_FLAG_LIST(string, disable_pass,
                "Pass key omitted from --pipeline=default. Repeat for multiple "
-               "passes. A key the pipeline never runs fails the run.");
+               "passes. A key the pipeline never runs fails the run." " A combine.<provider> key leaves that source-combine provider out of every combine pass instead of removing a pass.");
 IREE_FLAG(string, target, "",
           "Optional compiler target as `family:selector` for every HAL kernel "
           "launch. The selected device must be able to load the target. Empty "

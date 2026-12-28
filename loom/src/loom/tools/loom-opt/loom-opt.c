@@ -41,7 +41,7 @@ IREE_FLAG_LIST(string, pass,
 IREE_FLAG_LIST(string, disable_pass,
                "Pass key omitted from --pipeline=source-low or prepared-low. "
                "Repeat for multiple passes. A key the pipeline never runs "
-               "fails the build.");
+               "fails the build." " A combine.<provider> key leaves that source-combine provider out of every combine pass instead of removing a pass.");
 IREE_FLAG_LIST(
     string, config,
     "Compile/link-time config binding. Repeat as --config=key=value. Bindings "

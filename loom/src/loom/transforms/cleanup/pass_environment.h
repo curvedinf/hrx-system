@@ -82,6 +82,16 @@ const loom_cleanup_pattern_registry_t*
 loom_cleanup_pass_capability_pattern_registry(
     const loom_cleanup_pass_capability_t* capability);
 
+// Returns the composed source-combine registry selected by |pass|'s cleanup
+// capability, or NULL when the capability or registry is absent.
+const loom_rewrite_pattern_registry_t* loom_cleanup_pass_source_combine_registry(
+    const loom_pass_t* pass);
+
+// Returns the providers that composed |pass|'s source-combine registry, in
+// dispatch order. The list is empty without a cleanup capability.
+loom_rewrite_pattern_provider_list_t loom_cleanup_pass_source_combine_providers(
+    const loom_pass_t* pass);
+
 // Resolves function-scoped canonicalizer semantics through |capability|.
 // Missing capabilities and resolvers produce an empty target-neutral context.
 iree_status_t loom_cleanup_pass_capability_resolve_canonicalizer_context(

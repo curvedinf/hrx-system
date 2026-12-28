@@ -84,6 +84,20 @@ static const loom_pass_option_schema_t kCanonicalizeOptionSchema[] = {
     },
 };
 
+// Schemas must be strictly sorted by name.
+static const loom_pass_option_schema_t kCombineOptionSchema[] = {
+    {
+        .name = IREE_SVL("disable-providers"),
+        .kind = LOOM_PASS_OPTION_SCHEMA_STRING,
+    },
+    {
+        .name = IREE_SVL("max-iterations"),
+        .kind = LOOM_PASS_OPTION_SCHEMA_UINT32,
+        .minimum_uint32 = 1,
+        .maximum_uint32 = UINT32_MAX,
+    },
+};
+
 static const loom_pass_option_schema_t kMathLegalizeOptionSchema[] = {
     {
         .name = IREE_SVL("max-iterations"),
@@ -484,9 +498,9 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .key = IREE_SVL("combine"),
         .info = loom_combine_pass_info,
         .function_run = loom_combine_run,
-        .create = loom_canonicalizer_pass_create,
-        .option_schema = kCanonicalizeOptionSchema,
-        .option_schema_count = IREE_ARRAYSIZE(kCanonicalizeOptionSchema),
+        .create = loom_combine_pass_create,
+        .option_schema = kCombineOptionSchema,
+        .option_schema_count = IREE_ARRAYSIZE(kCombineOptionSchema),
         .requirement_defs = kSourceCombineRequirements,
         .requirement_count = IREE_ARRAYSIZE(kSourceCombineRequirements),
     },

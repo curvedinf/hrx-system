@@ -19,7 +19,7 @@ IREE_FLAG(string, launch_fusion, "both",
           "both, overlap (without fusion), both-overlap.");
 IREE_FLAG_LIST(string, disable_pass,
                "Pass key omitted from every kernel pipeline. Repeat for "
-               "multiple passes. A key no pipeline runs fails the request.");
+               "multiple passes. A key no pipeline runs fails the request." " A combine.<provider> key leaves that source-combine provider out of every combine pass instead of removing a pass.");
 IREE_FLAG(int32_t, collective_control_bytes, 0,
           "Size of the collective arena prefix requiring system atomic access. "
           "A positive value enables device-local peer placement for the "

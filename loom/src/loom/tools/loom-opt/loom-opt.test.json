@@ -1264,6 +1264,80 @@
           "exists": false
         }
       ]
+    },
+    {
+      "name": "leaves a combine provider out of its pass",
+      "run": {
+        "tool": "loom-opt",
+        "args": ["--pass=combine{disable-providers=view}", "--output=-"]
+      },
+      "stdin": {"text": "func.def public @pair(%input: buffer) -> (i32, i32) {\n  %base = index.constant 0 : offset\n  %words = buffer.view %input[%base] : buffer -> view<8xi32>\n  %c0 = index.constant 0 : index\n  %c1 = index.constant 1 : index\n  %first = view.load %words[%c0] : view<8xi32> -> i32\n  %second = view.load %words[%c1] : view<8xi32> -> i32\n  func.return %first, %second : i32, i32\n}\n"},
+      "exit": 0,
+      "stderr": {"empty": true},
+      "stdout": {
+        "contains": [
+          "%first = view.load %words[%c0] : view<8xi32> -> i32",
+          "%second = view.load %words[%c1] : view<8xi32> -> i32"
+        ],
+        "not_contains": ["vector.load"]
+      }
+    },
+    {
+      "name": "coalesces loads when an unrelated provider is left out",
+      "run": {
+        "tool": "loom-opt",
+        "args": ["--pass=combine{disable-providers=scalar}", "--output=-"]
+      },
+      "stdin": {"text": "func.def public @pair(%input: buffer) -> (i32, i32) {\n  %base = index.constant 0 : offset\n  %words = buffer.view %input[%base] : buffer -> view<8xi32>\n  %c0 = index.constant 0 : index\n  %c1 = index.constant 1 : index\n  %first = view.load %words[%c0] : view<8xi32> -> i32\n  %second = view.load %words[%c1] : view<8xi32> -> i32\n  func.return %first, %second : i32, i32\n}\n"},
+      "exit": 0,
+      "stderr": {"empty": true},
+      "stdout": {
+        "contains": ["vector.load %words[%c0] : view<8xi32> -> vector<2xi32>"]
+      }
+    },
+    {
+      "name": "rejects an unknown combine provider",
+      "run": {
+        "tool": "loom-opt",
+        "args": ["--pass=combine{disable-providers=view|nope}", "--output=-"]
+      },
+      "stdin": {"text": "func.def public @pair(%input: buffer) -> (i32, i32) {\n  %base = index.constant 0 : offset\n  %words = buffer.view %input[%base] : buffer -> view<8xi32>\n  %c0 = index.constant 0 : index\n  %c1 = index.constant 1 : index\n  %first = view.load %words[%c0] : view<8xi32> -> i32\n  %second = view.load %words[%c1] : view<8xi32> -> i32\n  func.return %first, %second : i32, i32\n}\n"},
+      "exit": 1,
+      "stdout": {"empty": true},
+      "stderr": {
+        "contains": ["unknown source-combine provider in 'view|nope'"]
+      }
+    },
+    {
+      "name": "rejects a combine provider key without the pass",
+      "run": {
+        "tool": "loom-opt",
+        "args": [
+          "--pipeline=source-low",
+          "--disable_pass=combine",
+          "--disable_pass=combine.view",
+          "--output={tmp}/unused.loom"
+        ]
+      },
+      "stdin": {"text": "func.def public @pair(%input: buffer) -> (i32, i32) {\n  %base = index.constant 0 : offset\n  %words = buffer.view %input[%base] : buffer -> view<8xi32>\n  %c0 = index.constant 0 : index\n  %c1 = index.constant 1 : index\n  %first = view.load %words[%c0] : view<8xi32> -> i32\n  %second = view.load %words[%c1] : view<8xi32> -> i32\n  func.return %first, %second : i32, i32\n}\n"},
+      "exit": 1,
+      "stdout": {"empty": true},
+      "stderr": {
+        "contains": ["disabled pass 'combine.view' does not run in pipeline"]
+      },
+      "files": [{"path": "{tmp}/unused.loom", "exists": false}]
+    },
+    {
+      "name": "rejects a combine provider key that names nothing",
+      "run": {
+        "tool": "loom-opt",
+        "args": ["--pipeline=source-low", "--disable_pass=combine.", "--output={tmp}/unused.loom"]
+      },
+      "stdin": {"text": "func.def public @pair(%input: buffer) -> (i32, i32) {\n  %base = index.constant 0 : offset\n  %words = buffer.view %input[%base] : buffer -> view<8xi32>\n  %c0 = index.constant 0 : index\n  %c1 = index.constant 1 : index\n  %first = view.load %words[%c0] : view<8xi32> -> i32\n  %second = view.load %words[%c1] : view<8xi32> -> i32\n  func.return %first, %second : i32, i32\n}\n"},
+      "exit": 1,
+      "stdout": {"empty": true},
+      "stderr": {"contains": ["names no provider"]},
+      "files": [{"path": "{tmp}/unused.loom", "exists": false}]
     }
   ]
 }

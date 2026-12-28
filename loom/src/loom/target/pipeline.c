@@ -6,6 +6,9 @@
 
 #include "loom/target/pipeline.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "loom/codegen/low/pipeline/pipeline.h"
 #include "loom/pass/builder.h"
 #include "loom/sanitizer/options.h"
@@ -1307,12 +1310,32 @@ typedef struct loom_target_pipeline_visit_t {
   bool was_empty;
 } loom_target_pipeline_visit_t;
 
+#define LOOM_TARGET_PIPELINE_COMBINE_PROVIDER_PREFIX "combine."
+
 typedef struct loom_target_pipeline_disabled_passes_t {
-  // Interned ids of the requested keys.
+  // Interned ids of the requested pass keys, in request order among them.
   loom_string_id_t* key_ids;
-  // Whether each key removed at least one pass.run.
-  bool* matched;
+  // Request position of each pass key.
+  size_t* key_slots;
   size_t count;
+  // Providers named by keys of the form combine.<provider>, in request order
+  // among them. Each is left out of every combine pass instead of removing a
+  // pass. The bytes stay borrowed from the options.
+  iree_string_view_t* providers;
+  // Request position of each provider key.
+  size_t* provider_slots;
+  size_t provider_count;
+  // Per request position: the key reached a pass run.
+  bool* reached;
+  // Interned id of the combine pass key.
+  loom_string_id_t combine_key_id;
+  // combine runs that need the provider option, in pipeline order.
+  loom_op_t** combine_runs;
+  size_t combine_run_count;
+  size_t combine_run_capacity;
+  // True when the combine run list could not grow. The build then fails
+  // instead of dropping the option.
+  bool combine_runs_exhausted;
   // Pipelines already filtered. Each entry is one module symbol's defining
   // op, so the module symbol count bounds the list.
   loom_target_pipeline_visit_t* visited;
@@ -1424,9 +1447,32 @@ static bool loom_target_pipeline_filter_region(
         const loom_string_id_t key_id = loom_pass_run_key(op);
         for (size_t i = 0; i < disabled->count; ++i) {
           if (disabled->key_ids[i] == key_id) {
-            disabled->matched[i] = true;
+            disabled->reached[disabled->key_slots[i]] = true;
             keep = false;
             break;
+          }
+        }
+        if (keep && key_id == disabled->combine_key_id &&
+            disabled->provider_count != 0) {
+          if (disabled->combine_run_count == disabled->combine_run_capacity) {
+            // Filtering is not on the hot path; grow from the system
+            // allocator and release the list after the options are set.
+            const size_t capacity =
+                disabled->combine_run_capacity == 0
+                    ? 8
+                    : disabled->combine_run_capacity * 2;
+            loom_op_t** grown = (loom_op_t**)realloc(disabled->combine_runs,
+                                                     capacity * sizeof(*grown));
+            if (grown == NULL) {
+              disabled->combine_runs_exhausted = true;
+              break;
+            }
+            disabled->combine_runs = grown;
+            disabled->combine_run_capacity = capacity;
+          }
+          disabled->combine_runs[disabled->combine_run_count++] = op;
+          for (size_t i = 0; i < disabled->provider_count; ++i) {
+            disabled->reached[disabled->provider_slots[i]] = true;
           }
         }
         break;
@@ -1447,12 +1493,101 @@ static bool loom_target_pipeline_filter_region(
   return loom_target_pipeline_region_is_empty(region);
 }
 
-// Removes the disabled passes from |pipeline_op| and every pipeline it calls.
-// When |validate| is set, each requested key must remove at least one
-// pass.run; a key naming a pass this pipeline never runs fails the build
-// instead of silently doing nothing. Callers that filter a secondary
-// pipeline built from the same options pass false, because the entry point
-// validates the keys once against its main pipeline.
+// Sorts providers by spelling and joins them with '|'.
+static iree_status_t loom_target_pipeline_join_providers(
+    const iree_string_view_t* providers, size_t count, iree_allocator_t allocator,
+    iree_string_view_t* out_joined) {
+  *out_joined = iree_string_view_empty();
+  if (count == 0) {
+    return iree_ok_status();
+  }
+  iree_string_view_t* sorted = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      allocator, count, sizeof(*sorted), (void**)&sorted));
+  size_t length = 0;
+  for (size_t i = 0; i < count; ++i) {
+    sorted[i] = providers[i];
+    size_t j = i;
+    while (j > 0 && iree_string_view_compare(sorted[j - 1], sorted[j]) > 0) {
+      const iree_string_view_t swap = sorted[j - 1];
+      sorted[j - 1] = sorted[j];
+      sorted[j] = swap;
+      --j;
+    }
+    length += sorted[i].size + 1;
+  }
+  char* joined = NULL;
+  iree_status_t status =
+      iree_allocator_malloc(allocator, length, (void**)&joined);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(allocator, sorted);
+    return status;
+  }
+  size_t offset = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (i != 0) {
+      joined[offset++] = '|';
+    }
+    memcpy(joined + offset, sorted[i].data, sorted[i].size);
+    offset += sorted[i].size;
+  }
+  iree_allocator_free(allocator, sorted);
+  *out_joined = iree_make_string_view(joined, offset);
+  return iree_ok_status();
+}
+
+// Sets the disable-providers option on every recorded combine run. The
+// providers are sorted, so one key set always builds the same option value.
+static iree_status_t loom_target_pipeline_set_combine_providers(
+    loom_module_t* module, loom_target_pipeline_disabled_passes_t* disabled) {
+  const iree_allocator_t allocator = iree_allocator_system();
+  iree_string_view_t joined = iree_string_view_empty();
+  IREE_RETURN_IF_ERROR(loom_target_pipeline_join_providers(
+      disabled->providers, disabled->provider_count, allocator, &joined));
+  loom_string_id_t value_id = LOOM_STRING_ID_INVALID;
+  loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+  iree_status_t status = loom_module_intern_string(module, joined, &value_id);
+  if (iree_status_is_ok(status)) {
+    status = loom_module_intern_string(module, IREE_SV("disable-providers"),
+                                       &name_id);
+  }
+  for (size_t i = 0;
+       iree_status_is_ok(status) && i < disabled->combine_run_count; ++i) {
+    loom_op_t* run_op = disabled->combine_runs[i];
+    const loom_named_attr_slice_t existing = loom_pass_run_options(run_op);
+    loom_named_attr_t* entries = NULL;
+    status = iree_allocator_malloc_array(
+        allocator, existing.count + 1, sizeof(*entries), (void**)&entries);
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    for (iree_host_size_t entry = 0; entry < existing.count; ++entry) {
+      entries[entry] = existing.entries[entry];
+    }
+    entries[existing.count] =
+        (loom_named_attr_t){.name_id = name_id,
+                            .value = loom_attr_string(value_id)};
+    loom_attribute_t attr = {0};
+    status = loom_module_make_canonical_attr_dict(
+        module, loom_make_named_attr_slice(entries, existing.count + 1),
+        &attr);
+    if (iree_status_is_ok(status)) {
+      status = loom_op_set_attr(module, run_op, 1, attr);
+    }
+    iree_allocator_free(allocator, entries);
+  }
+  iree_allocator_free(allocator, (void*)joined.data);
+  return status;
+}
+
+// Applies the disabled pass keys to |pipeline_op| and every pipeline it
+// calls. A pass key removes its pass.run ops. A key of the form
+// combine.<provider> removes no pass; it names a source-combine provider that
+// every combine pass leaves out. When |validate| is set, each requested key
+// must reach at least one pass.run; a key naming a pass this pipeline never
+// runs fails the build instead of silently doing nothing. Callers that filter
+// a secondary pipeline built from the same options pass false, because the
+// entry point validates the keys once against its main pipeline.
 static iree_status_t loom_target_pipeline_filter_disabled_passes(
     loom_module_t* module, const loom_op_t* pipeline_op,
     const loom_target_pipeline_options_t* options, bool validate) {
@@ -1460,40 +1595,83 @@ static iree_status_t loom_target_pipeline_filter_disabled_passes(
     return iree_ok_status();
   }
   const iree_allocator_t allocator = iree_allocator_system();
+  const size_t requested = options->disabled_pass_count;
   loom_target_pipeline_disabled_passes_t disabled = {0};
-  disabled.count = options->disabled_pass_count;
   iree_status_t status = iree_allocator_malloc_array(
-      allocator, disabled.count, sizeof(*disabled.key_ids),
+      allocator, requested, sizeof(*disabled.key_ids),
       (void**)&disabled.key_ids);
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc_array(
-        allocator, disabled.count, sizeof(*disabled.matched),
-        (void**)&disabled.matched);
+        allocator, requested, sizeof(*disabled.key_slots),
+        (void**)&disabled.key_slots);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        allocator, requested, sizeof(*disabled.providers),
+        (void**)&disabled.providers);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        allocator, requested, sizeof(*disabled.provider_slots),
+        (void**)&disabled.provider_slots);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        allocator, requested, sizeof(*disabled.reached),
+        (void**)&disabled.reached);
   }
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc_array(
         allocator, module->symbols.count, sizeof(*disabled.visited),
         (void**)&disabled.visited);
   }
-  for (size_t i = 0; iree_status_is_ok(status) && i < disabled.count; ++i) {
+  if (iree_status_is_ok(status)) {
+    status = loom_module_intern_string(module, IREE_SV("combine"),
+                                       &disabled.combine_key_id);
+  }
+  const iree_string_view_t prefix =
+      IREE_SV(LOOM_TARGET_PIPELINE_COMBINE_PROVIDER_PREFIX);
+  for (size_t i = 0; iree_status_is_ok(status) && i < requested; ++i) {
     const iree_string_view_t key = options->disabled_pass_keys[i];
-    disabled.matched[i] = false;
+    disabled.reached[i] = false;
     if (iree_string_view_is_empty(key)) {
       status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "disabled pass key must not be empty");
       break;
     }
-    status = loom_module_intern_string(module, key, &disabled.key_ids[i]);
+    if (iree_string_view_starts_with(key, prefix)) {
+      const iree_string_view_t provider =
+          iree_string_view_substr(key, prefix.size, key.size - prefix.size);
+      if (iree_string_view_is_empty(provider)) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "disabled pass key 'combine.' names no provider");
+        break;
+      }
+      disabled.provider_slots[disabled.provider_count] = i;
+      disabled.providers[disabled.provider_count++] = provider;
+      continue;
+    }
+    disabled.key_slots[disabled.count] = i;
+    status = loom_module_intern_string(module, key,
+                                       &disabled.key_ids[disabled.count++]);
   }
   if (iree_status_is_ok(status)) {
     disabled.visited[disabled.visited_count++] =
         (loom_target_pipeline_visit_t){.pipeline_op = pipeline_op};
     loom_target_pipeline_filter_region(
         module, loom_pass_pipeline_body(pipeline_op), &disabled);
+    if (disabled.combine_runs_exhausted) {
+      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "could not record the combine passes");
+    }
   }
-  for (size_t i = 0; validate && iree_status_is_ok(status) && i < disabled.count;
+  if (iree_status_is_ok(status)) {
+    status = loom_target_pipeline_set_combine_providers(module, &disabled);
+  }
+  for (size_t i = 0; validate && iree_status_is_ok(status) && i < requested;
        ++i) {
-    if (disabled.matched[i]) {
+    if (disabled.reached[i]) {
       continue;
     }
     const iree_string_view_t name = loom_target_pipeline_symbol_name(
@@ -1504,8 +1682,12 @@ static iree_status_t loom_target_pipeline_filter_disabled_passes(
         (int)options->disabled_pass_keys[i].size,
         options->disabled_pass_keys[i].data, (int)name.size, name.data);
   }
+  iree_allocator_free(allocator, disabled.combine_runs);
   iree_allocator_free(allocator, disabled.visited);
-  iree_allocator_free(allocator, disabled.matched);
+  iree_allocator_free(allocator, disabled.reached);
+  iree_allocator_free(allocator, disabled.provider_slots);
+  iree_allocator_free(allocator, disabled.providers);
+  iree_allocator_free(allocator, disabled.key_slots);
   iree_allocator_free(allocator, disabled.key_ids);
   return status;
 }

@@ -65,6 +65,25 @@ loom_cleanup_pass_capability_pattern_registry(
   return capability ? capability->pattern_registry : NULL;
 }
 
+const loom_rewrite_pattern_registry_t* loom_cleanup_pass_source_combine_registry(
+    const loom_pass_t* pass) {
+  const loom_cleanup_pass_capability_t* capability =
+      loom_cleanup_pass_capability_from_pass(pass);
+  const loom_cleanup_pattern_registry_t* registry =
+      loom_cleanup_pass_capability_pattern_registry(capability);
+  return registry ? registry->source_combine : NULL;
+}
+
+loom_rewrite_pattern_provider_list_t loom_cleanup_pass_source_combine_providers(
+    const loom_pass_t* pass) {
+  const loom_cleanup_pass_capability_t* capability =
+      loom_cleanup_pass_capability_from_pass(pass);
+  const loom_cleanup_pattern_registry_t* registry =
+      loom_cleanup_pass_capability_pattern_registry(capability);
+  return registry ? registry->source_combine_providers
+                  : loom_rewrite_pattern_provider_list_empty();
+}
+
 iree_status_t loom_cleanup_pass_capability_resolve_canonicalizer_context(
     const loom_cleanup_pass_capability_t* capability, const loom_pass_t* pass,
     const loom_module_t* module, loom_func_like_t function,

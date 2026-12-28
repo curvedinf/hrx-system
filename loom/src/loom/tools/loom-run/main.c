@@ -39,7 +39,7 @@ IREE_FLAG(string, pipeline, "default",
           "'canonicalize,cse'.");
 IREE_FLAG_LIST(string, disable_pass,
                "Pass key omitted from --pipeline=default. Repeat for multiple "
-               "passes. A key the pipeline never runs fails the run.");
+               "passes. A key the pipeline never runs fails the run." " A combine.<provider> key leaves that source-combine provider out of every combine pass instead of removing a pass.");
 IREE_FLAG(string, target, "",
           "Optional compiler target as `family:selector`. The selected HAL "
           "device must be able to load the target. Empty derives the best "

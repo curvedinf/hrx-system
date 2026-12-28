@@ -18,6 +18,7 @@ loom_check_test_suite(
         "assumption_preservation.loom-test",
         "callable_types.loom-test",
         "combine_legalize.loom-test",
+        "combine_providers.loom-test",
         "conversion_phases.loom-test",
         "dce.loom-test",
         "fact_refinement.loom-test",

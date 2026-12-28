@@ -1,0 +1,53 @@
+// RUN: pass combine{disable-providers=view}
+
+// Leaving out the view provider keeps adjacent loads separate.
+func.def public @adjacent_loads_stay_separate(%input: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<8xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %first = view.load %words[%c0] : view<8xi32> -> i32
+  %second = view.load %words[%c1] : view<8xi32> -> i32
+  func.return %first, %second : i32, i32
+}
+
+// ====
+
+// RUN: pass combine{disable-providers=scalar|view}
+
+// The provider is left out wherever it appears in the list.
+func.def public @adjacent_loads_stay_separate_in_a_list(%input: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<8xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %first = view.load %words[%c0] : view<8xi32> -> i32
+  %second = view.load %words[%c1] : view<8xi32> -> i32
+  func.return %first, %second : i32, i32
+}
+
+// ====
+
+// RUN: pass combine{disable-providers=scalar}
+
+// Unrelated providers leave the view combines in place.
+func.def public @adjacent_loads_coalesce(%input: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<8xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %first = view.load %words[%c0] : view<8xi32> -> i32
+  %second = view.load %words[%c1] : view<8xi32> -> i32
+  func.return %first, %second : i32, i32
+}
+
+// ----
+func.def public @adjacent_loads_coalesce(%input: buffer) -> (i32, i32) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %input[%base] : buffer -> view<8xi32>
+  %c0 = index.constant 0 : index
+  %9 = vector.load %words[%c0] : view<8xi32> -> vector<2xi32>
+  %first = vector.extract %9[0] : vector<2xi32> -> i32
+  %second = vector.extract %9[1] : vector<2xi32> -> i32
+  func.return %first, %second : i32, i32
+}

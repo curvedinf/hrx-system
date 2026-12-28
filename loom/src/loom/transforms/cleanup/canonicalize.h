@@ -27,6 +27,12 @@ const loom_pass_info_t* loom_combine_pass_info(void);
 iree_status_t loom_canonicalizer_pass_create(loom_pass_t* pass,
                                              iree_string_view_t options);
 
+// Creates combine state from a textual option dictionary. The pass applies the
+// composed source-combine registry without the providers named by its
+// disable-providers option. A name that matches no provider fails the pass.
+iree_status_t loom_combine_pass_create(loom_pass_t* pass,
+                                       iree_string_view_t options);
+
 // Applies universal simplifications without recomposing representations chosen
 // by legalization. Safe for source, intermediate, and final cleanup. Resolves
 // pass-scoped facts and math policy and records changes and statistics.

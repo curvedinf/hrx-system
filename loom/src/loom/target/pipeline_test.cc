@@ -1004,5 +1004,95 @@ TEST_F(TargetPipelineTest, DisabledPassMustRunInTheRequestedPipeline) {
   EXPECT_EQ(pipeline_op, nullptr);
 }
 
+// Every pass.run key in the main pipeline and, for each combine run, its
+// disable-providers option.
+struct PipelineRunOptionContext {
+  loom_module_t* module = nullptr;
+  std::vector<std::string> keys;
+  std::vector<std::string> combine_options;
+};
+
+iree_status_t InspectPipelineRunOptions(void* user_data, loom_op_t* op,
+                                        const loom_walk_context_t* context,
+                                        loom_walk_result_t* out_result) {
+  (void)context;
+  *out_result = LOOM_WALK_CONTINUE;
+  PipelineRunOptionContext* runs = static_cast<PipelineRunOptionContext*>(user_data);
+  if (!loom_pass_run_isa(op)) {
+    return iree_ok_status();
+  }
+  const iree_string_view_t key =
+      loom_string_table_get(&runs->module->strings, loom_pass_run_key(op));
+  runs->keys.emplace_back(key.data, key.size);
+  if (iree_string_view_equal(key, IREE_SV("combine"))) {
+    const iree_string_view_t value = FindStringOption(
+        runs->module, loom_pass_run_options(op), IREE_SV("disable-providers"));
+    runs->combine_options.emplace_back(value.data, value.size);
+  }
+  return iree_ok_status();
+}
+
+TEST_F(TargetPipelineTest, DisabledCombineProviderBecomesAnOption) {
+  ModulePtr module = AllocateModule(IREE_SV("filtered"));
+  const iree_string_view_t disabled[] = {
+      IREE_SV("combine.view"), IREE_SV("cse"), IREE_SV("combine.scalar")};
+  const loom_target_pipeline_options_t options = {
+      .disabled_pass_keys = disabled,
+      .disabled_pass_count = IREE_ARRAYSIZE(disabled),
+  };
+  loom_op_t* pipeline_op = nullptr;
+  IREE_ASSERT_OK(loom_target_pipeline_build_to_prepared_low(
+      module.get(), IREE_SV("compile"), &options, &environment_,
+      loom_pass_environment_empty(), &pipeline_op));
+
+  // cse is gone and every remaining combine run carries the sorted providers.
+  PipelineRunOptionContext runs{module.get()};
+  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
+  IREE_ASSERT_OK(loom_walk_region(
+      module.get(), loom_pass_pipeline_body(pipeline_op), LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){InspectPipelineRunOptions, &runs}, &walk_result));
+  EXPECT_EQ(walk_result, LOOM_WALK_CONTINUE);
+  const size_t combine_runs = static_cast<size_t>(
+      std::count(runs.keys.begin(), runs.keys.end(), std::string("combine")));
+  ASSERT_GT(combine_runs, 0u);
+  EXPECT_EQ(runs.combine_options.size(), combine_runs);
+  for (const std::string& value : runs.combine_options) {
+    EXPECT_EQ(value, "scalar|view") << value;
+  }
+  EXPECT_EQ(
+      std::count(runs.keys.begin(), runs.keys.end(), std::string("cse")), 0u);
+}
+
+TEST_F(TargetPipelineTest, DisabledCombineProviderNeedsACombinePass) {
+  // The provider key reaches a run only through a combine pass that remains.
+  const iree_string_view_t contradicted[] = {IREE_SV("combine"),
+                                             IREE_SV("combine.view")};
+  const loom_target_pipeline_options_t contradicted_options = {
+      .disabled_pass_keys = contradicted,
+      .disabled_pass_count = IREE_ARRAYSIZE(contradicted),
+  };
+  ModulePtr module = AllocateModule(IREE_SV("contradicted"));
+  loom_op_t* pipeline_op = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_target_pipeline_build_to_prepared_low(
+          module.get(), IREE_SV("compile"), &contradicted_options,
+          &environment_, loom_pass_environment_empty(), &pipeline_op));
+  EXPECT_EQ(pipeline_op, nullptr);
+
+  const iree_string_view_t nameless[] = {IREE_SV("combine.")};
+  const loom_target_pipeline_options_t nameless_options = {
+      .disabled_pass_keys = nameless,
+      .disabled_pass_count = IREE_ARRAYSIZE(nameless),
+  };
+  ModulePtr nameless_module = AllocateModule(IREE_SV("nameless"));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_target_pipeline_build_to_prepared_low(
+          nameless_module.get(), IREE_SV("compile"), &nameless_options,
+          &environment_, loom_pass_environment_empty(), &pipeline_op));
+  EXPECT_EQ(pipeline_op, nullptr);
+}
+
 }  // namespace
 }  // namespace loom

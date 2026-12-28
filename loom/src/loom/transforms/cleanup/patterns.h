@@ -84,6 +84,9 @@ typedef struct loom_cleanup_pattern_registry_t {
   const loom_rewrite_pattern_registry_t* universal_post_type;
   // Source representation combines disabled after target legalization.
   const loom_rewrite_pattern_registry_t* source_combine;
+  // Providers |source_combine| was composed from, in dispatch order. A pass
+  // may compose the same providers minus selected ones.
+  loom_rewrite_pattern_provider_list_t source_combine_providers;
   // Optional operation-kind lookup for batched dialect substitutions.
   loom_cleanup_lookup_value_builder_fn_t lookup_value_builder;
   // Dialect-backed special-value recognition and builders, or NULL.

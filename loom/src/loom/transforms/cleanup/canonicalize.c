@@ -19,6 +19,15 @@ static const loom_pass_option_def_t kCanonicalizeOptions[] = {
      IREE_SVL("Maximum number of worklist iterations.")},
 };
 
+// The combine pass shares the iteration budget and adds provider selection.
+static const loom_pass_option_def_t kCombineOptions[] = {
+    {IREE_SVL("disable-providers"),
+     IREE_SVL("'|'-separated source-combine providers to leave out, for "
+              "example view|vector.")},
+    {IREE_SVL("max-iterations"),
+     IREE_SVL("Maximum number of worklist iterations.")},
+};
+
 #define LOOM_CANONICALIZE_STATISTICS(V, statistics_type)                       \
   V(statistics_type, ops_modified, "ops-modified",                             \
     "Number of ops simplified or combined.")                                   \
@@ -49,8 +58,8 @@ static const loom_pass_info_t loom_combine_pass_info_storage = {
     .description =
         IREE_SVL("Combine source operations before target legalization."),
     .kind = LOOM_PASS_FUNCTION,
-    .option_defs = kCanonicalizeOptions,
-    .option_count = IREE_ARRAYSIZE(kCanonicalizeOptions),
+    .option_defs = kCombineOptions,
+    .option_count = IREE_ARRAYSIZE(kCombineOptions),
     .statistic_layout = &loom_canonicalize_statistics_layout,
 };
 
@@ -119,6 +128,180 @@ iree_status_t loom_canonicalizer_pass_create(
                                      .fn = loom_canonicalize_parse_option,
                                      .user_data = pass,
                                  });
+}
+
+// State of one combine pass. The canonicalizer driver reads the iteration
+// budget through the leading member.
+typedef struct loom_combine_pass_options_t {
+  // Iteration budget shared with the canonicalizer driver.
+  loom_canonicalize_pass_options_t canonicalize;
+  // Providers to leave out, as authored.
+  iree_string_view_t disabled_providers;
+  // Registry composed without |disabled_providers|, when any was named.
+  loom_rewrite_pattern_registry_storage_t filtered;
+  // Registry the pass applies. It points at |filtered| when a provider was
+  // left out and at the composed source-combine registry otherwise.
+  const loom_rewrite_pattern_registry_t* source_combine;
+} loom_combine_pass_options_t;
+
+// Calls |visit| for every '|'-separated name in |names| and returns true at
+// the first name |visit| rejects (returns false for).
+static bool loom_combine_any_name(
+    iree_string_view_t names, bool (*visit)(void* user_data, iree_string_view_t),
+    void* user_data) {
+  iree_string_view_t rest = names;
+  while (!iree_string_view_is_empty(rest)) {
+    const iree_host_size_t separator =
+        iree_string_view_find_char(rest, '|', 0);
+    const iree_string_view_t name =
+        separator == IREE_STRING_VIEW_NPOS
+            ? rest
+            : iree_string_view_substr(rest, 0, separator);
+    if (!visit(user_data, name)) {
+      return true;
+    }
+    rest = separator == IREE_STRING_VIEW_NPOS
+               ? iree_string_view_empty()
+               : iree_string_view_substr(rest, separator + 1,
+                                         rest.size - separator - 1);
+  }
+  return false;
+}
+
+static bool loom_combine_name_is_provider(void* user_data,
+                                          iree_string_view_t name) {
+  loom_rewrite_pattern_provider_list_t* providers = user_data;
+  for (iree_host_size_t i = 0; i < providers->count; ++i) {
+    if (iree_string_view_equal(name, providers->values[i]->name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when |name| is one of the '|'-separated names in |names|.
+static bool loom_combine_is_named(iree_string_view_t names,
+                                  iree_string_view_t name) {
+  iree_string_view_t rest = names;
+  while (!iree_string_view_is_empty(rest)) {
+    const iree_host_size_t separator =
+        iree_string_view_find_char(rest, '|', 0);
+    const iree_string_view_t current =
+        separator == IREE_STRING_VIEW_NPOS
+            ? rest
+            : iree_string_view_substr(rest, 0, separator);
+    if (iree_string_view_equal(current, name)) {
+      return true;
+    }
+    rest = separator == IREE_STRING_VIEW_NPOS
+               ? iree_string_view_empty()
+               : iree_string_view_substr(rest, separator + 1,
+                                         rest.size - separator - 1);
+  }
+  return false;
+}
+
+// Composes the source-combine registry without the disabled providers. A name
+// that matches no provider fails the pass, so a misspelling cannot silently
+// keep the provider it meant to leave out.
+static iree_status_t loom_combine_select_providers(loom_pass_t* pass) {
+  loom_combine_pass_options_t* options = pass->state;
+  loom_rewrite_pattern_provider_list_t providers =
+      loom_cleanup_pass_source_combine_providers(pass);
+  options->source_combine = loom_cleanup_pass_source_combine_registry(pass);
+  if (iree_string_view_is_empty(options->disabled_providers)) {
+    return iree_ok_status();
+  }
+  if (loom_combine_any_name(options->disabled_providers,
+                            loom_combine_name_is_provider, &providers)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "unknown source-combine provider in '%.*s' for pass 'combine'",
+        (int)options->disabled_providers.size,
+        options->disabled_providers.data);
+  }
+  const loom_rewrite_pattern_provider_t** kept = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      pass->instance_arena, providers.count, sizeof(*kept), (void**)&kept));
+  iree_host_size_t kept_count = 0;
+  for (iree_host_size_t i = 0; i < providers.count; ++i) {
+    if (loom_combine_is_named(options->disabled_providers,
+                              providers.values[i]->name)) {
+      continue;
+    }
+    kept[kept_count++] = providers.values[i];
+  }
+  IREE_RETURN_IF_ERROR(loom_rewrite_pattern_registry_storage_initialize(
+      loom_rewrite_pattern_provider_list_make(kept, kept_count),
+      iree_arena_allocator(pass->instance_arena), &options->filtered));
+  options->source_combine =
+      loom_rewrite_pattern_registry_storage_registry(&options->filtered);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_combine_parse_option(void* user_data,
+                                               iree_string_view_t name,
+                                               iree_string_view_t value) {
+  loom_pass_t* pass = (loom_pass_t*)user_data;
+  loom_combine_pass_options_t* options = pass->state;
+  if (iree_string_view_equal(name, IREE_SV("disable-providers"))) {
+    if (!iree_string_view_is_empty(options->disabled_providers)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "pass 'combine' option 'disable-providers' was given twice");
+    }
+    options->disabled_providers = value;
+    return iree_ok_status();
+  }
+  if (iree_string_view_equal(name, IREE_SV("max-iterations"))) {
+    // Zero is rejected below, so a nonzero budget means the option was set.
+    if (options->canonicalize.max_iterations != 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "duplicate option 'max-iterations' for pass 'combine'");
+    }
+    IREE_RETURN_IF_ERROR(loom_pass_option_parse_uint32(
+        IREE_SV("combine"), name, value,
+        &options->canonicalize.max_iterations));
+    if (options->canonicalize.max_iterations == 0) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "pass 'combine' option 'max-iterations' must be greater than 0");
+    }
+    return iree_ok_status();
+  }
+  return iree_make_status(
+      IREE_STATUS_INVALID_ARGUMENT,
+      "unknown option '%.*s' for pass 'combine'", (int)name.size, name.data);
+}
+
+iree_status_t loom_combine_pass_create(loom_pass_t* pass,
+                                       iree_string_view_t options_string) {
+  loom_combine_pass_options_t* options = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      pass->instance_arena, sizeof(*options), (void**)&options));
+  *options = (loom_combine_pass_options_t){0};
+  pass->state = options;
+  if (pass->decoded_options) {
+    for (uint16_t i = 0; i < pass->decoded_options->option_count; ++i) {
+      const loom_pass_decoded_option_t* option =
+          &pass->decoded_options->options[i];
+      if (!option->present) {
+        continue;
+      }
+      if (option->schema->kind == LOOM_PASS_OPTION_SCHEMA_UINT32) {
+        options->canonicalize.max_iterations = option->uint32_value;
+      } else if (option->schema->kind == LOOM_PASS_OPTION_SCHEMA_STRING) {
+        options->disabled_providers = option->string_value;
+      }
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_pass_options_parse(
+        pass->info->name, options_string,
+        (loom_pass_option_parse_callback_t){
+            .fn = loom_combine_parse_option, .user_data = pass}));
+  }
+  return loom_combine_select_providers(pass);
 }
 
 static iree_status_t loom_canonicalizer_run_pass(
@@ -228,9 +411,17 @@ iree_status_t loom_combine_run(loom_pass_t* pass, loom_module_t* module,
       loom_cleanup_pass_capability_pattern_registry(cleanup_capability);
   IREE_ASSERT(registry != NULL);
   IREE_ASSERT(registry->source_combine != NULL);
+  const loom_rewrite_pattern_registry_t* source_combine =
+      registry->source_combine;
+  if (pass->state) {
+    // The create step selected this pass's providers.
+    source_combine =
+        ((const loom_combine_pass_options_t*)pass->state)->source_combine;
+  }
+  IREE_ASSERT(source_combine != NULL);
   loom_canonicalizer_pattern_registries_t patterns =
       loom_canonicalizer_pattern_registries_from_cleanup_registry(registry);
-  patterns.post_canonicalization = registry->source_combine;
+  patterns.post_canonicalization = source_combine;
   return loom_canonicalizer_run_pass(
       pass, module, function, cleanup_capability, patterns,
       /*preserve_cse_fact_identities=*/true, loom_combine_integer_division);
