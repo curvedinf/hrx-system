@@ -1470,6 +1470,38 @@ static iree_status_t loom_scf_if_move_region_prefix(
   return iree_ok_status();
 }
 
+// A dependent guarded load and recurrence can share their branch. Once
+// both prefixes have moved, an internal use sees the value yielded on its
+// own path. Uses outside the branch still receive the merged result.
+static iree_status_t loom_scf_if_forward_arm_values(
+    loom_rewriter_t* rewriter, loom_op_t* producer, loom_op_t* merged,
+    loom_block_t* then_block, loom_block_t* else_block,
+    const loom_value_id_t* then_values, const loom_value_id_t* else_values) {
+  const loom_value_id_t* results = loom_op_const_results(producer);
+  for (uint16_t i = 0; i < producer->result_count; ++i) {
+    const loom_value_t* value = loom_module_value(rewriter->module, results[i]);
+    // Removing one use may move the last use into its slot.
+    for (uint32_t u = value->use_count; u > 0; --u) {
+      const loom_use_t use = loom_value_uses(value)[u - 1];
+      loom_op_t* user = loom_use_user_op(use);
+      const loom_op_t* child = user;
+      while (child && child->parent_op != merged) {
+        child = child->parent_op;
+      }
+      if (!child) {
+        continue;
+      }
+      IREE_ASSERT(child->parent_block == then_block ||
+                  child->parent_block == else_block);
+      const loom_value_id_t replacement =
+          child->parent_block == then_block ? then_values[i] : else_values[i];
+      IREE_RETURN_IF_ERROR(loom_rewriter_set_operand(
+          rewriter, user, loom_use_operand_index(use), replacement));
+    }
+  }
+  return iree_ok_status();
+}
+
 // Merges adjacent, same-condition scf.if operations (allowing intervening
 // relocatable pure operations to move before the merged conditional). The
 // merged conditional concatenates then/else payloads and results, preserving
@@ -1547,8 +1579,21 @@ static iree_status_t loom_scf_if_merge_adjacent_same_condition(
       return iree_ok_status();
     }
   }
-  if (loom_scf_if_results_used_under_op(module, op, second)) {
-    return iree_ok_status();
+  const bool forward = loom_scf_if_results_used_under_op(module, op, second);
+  if (forward) {
+    for (uint16_t i = 0; i < op->result_count; ++i) {
+      const loom_type_t type = loom_module_value_type(module, op_results[i]);
+      if ((!loom_type_is_scalar(type) && !loom_type_is_vector(type)) ||
+          op_results[i] == loom_scf_if_condition(second) ||
+          !loom_type_equal(
+              type, loom_module_value_type(
+                        module, loom_scf_yield_values(then_yield).values[i])) ||
+          !loom_type_equal(
+              type, loom_module_value_type(
+                        module, loom_scf_yield_values(else_yield).values[i]))) {
+        return iree_ok_status();
+      }
+    }
   }
   if (loom_scf_if_results_used_under_op(module, second, op)) {
     return iree_ok_status();
@@ -1638,6 +1683,11 @@ static iree_status_t loom_scf_if_merge_adjacent_same_condition(
   loom_builder_restore(&rewriter->builder, saved_ip);
   loom_builder_restore(&rewriter->builder, outer_ip);
 
+  if (forward) {
+    IREE_RETURN_IF_ERROR(loom_scf_if_forward_arm_values(
+        rewriter, op, merged, merged_then_block, merged_else_block, then_values,
+        else_values));
+  }
   const loom_value_slice_t merged_results = loom_scf_if_results(merged);
   if (op->result_count != 0) {
     IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
@@ -1681,6 +1731,18 @@ iree_status_t loom_scf_if_canonicalize(loom_op_t* op,
       op, rewriter, &merged));
   if (merged || iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     return iree_ok_status();
+  }
+  // The cleanup worklist can visit an update before its guarded read.
+  // Check that dependency before converting the update to an eager select.
+  loom_op_t* previous = op->prev_op;
+  if (loom_scf_if_op_is_mergeable(previous) &&
+      loom_scf_if_condition(previous) == loom_scf_if_condition(op) &&
+      loom_scf_if_results_used_under_op(rewriter->module, previous, op)) {
+    IREE_RETURN_IF_ERROR(
+        loom_scf_if_merge_adjacent_same_condition(previous, rewriter, &merged));
+    if (merged) {
+      return iree_ok_status();
+    }
   }
   if (loom_scf_if_else_region(op)) {
     IREE_RETURN_IF_ERROR(

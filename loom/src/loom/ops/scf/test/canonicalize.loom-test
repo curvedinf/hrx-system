@@ -2590,8 +2590,8 @@ func.def @if_keeps_different_conditions(%c1: i1, %c2: i1, %input: view<8xi32>) -
 
 // ====
 
-// A second conditional whose arm reads the first result stays separate.
-func.def @if_keeps_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
+// Forward the loaded index inside the true arm and keep its external use.
+func.def @if_forwards_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
   %first = scf.if %cond -> (i32) {
     %a = view.load %input[0] : view<8xi32> -> i32
     scf.yield %a : i32
@@ -2612,22 +2612,17 @@ func.def @if_keeps_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32)
 }
 
 // ----
-func.def @if_keeps_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
-  %first = scf.if %cond -> (i32) {
+func.def @if_forwards_dependent_second_arm(%cond: i1, %input: view<8xi32>, %b: i32) -> (i32, i32) {
+  %first, %second = scf.if %cond -> (i32, i32) {
     %a = view.load %input[0] : view<8xi32> -> i32
-    scf.yield %a : i32
-  } else {
-    %z0 = scalar.constant 0 : i32
-    scf.yield %z0 : i32
-  }
-  %second = scf.if %cond -> (i32) {
-    %idx = index.cast %first : i32 to index
+    %idx = index.cast %a : i32 to index
     %b_loaded = view.load %input[%idx] : view<8xi32> -> i32
     %sum = scalar.addi %b_loaded, %b : i32
-    scf.yield %sum : i32
+    scf.yield %a, %sum : i32, i32
   } else {
+    %z0 = scalar.constant 0 : i32
     %z1 = scalar.constant 0 : i32
-    scf.yield %z1 : i32
+    scf.yield %z0, %z1 : i32, i32
   }
   func.return %first, %second : i32, i32
 }
@@ -2675,4 +2670,37 @@ func.def @if_keeps_effect_between_conditions(%cond: i1, %input: view<8xi32>, %ou
     scf.yield %z1 : i32
   }
   func.return %first, %second : i32, i32
+}
+
+// ====
+
+// Preserve update order and the fallback state when a row is absent.
+func.def @guarded_state(%valid: i1, %row: index, %table: view<8x4xf32>, %state: vector<4xf32>) -> (vector<4xf32>) {
+  %value = scf.if %valid -> (vector<4xf32>) {
+    %entry = vector.load %table[%row, 0] : view<8x4xf32> -> vector<4xf32>
+    scf.yield %entry : vector<4xf32>
+  } else {
+    scf.yield %state : vector<4xf32>
+  }
+  %next = scf.if %valid -> (vector<4xf32>) {
+    %term = vector.mulf %value, %value : vector<4xf32>
+    %sum = vector.addf %state, %term : vector<4xf32>
+    scf.yield %sum : vector<4xf32>
+  } else {
+    scf.yield %value : vector<4xf32>
+  }
+  func.return %next : vector<4xf32>
+}
+
+// ----
+func.def @guarded_state(%valid: i1, %row: index, %table: view<8x4xf32>, %state: vector<4xf32>) -> (vector<4xf32>) {
+  %next = scf.if %valid -> (vector<4xf32>) {
+    %entry = vector.load %table[%row, 0] : view<8x4xf32> -> vector<4xf32>
+    %term = vector.mulf %entry, %entry : vector<4xf32>
+    %sum = vector.addf %state, %term : vector<4xf32>
+    scf.yield %sum : vector<4xf32>
+  } else {
+    scf.yield %state : vector<4xf32>
+  }
+  func.return %next : vector<4xf32>
 }
