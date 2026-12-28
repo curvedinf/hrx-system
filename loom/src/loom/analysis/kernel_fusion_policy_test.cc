@@ -156,6 +156,7 @@ TEST(KernelFusionPolicyTest, PairPlanMatchesExhaustiveSearch) {
     loom_kernel_fusion_edge_t edges[5] = {};
     for (unsigned i = 0; i < 5; ++i) {
       edges[i].first_site = i + (i == 4);
+      edges[i].second_site = edges[i].first_site + 1;
       edges[i].expected_savings_ns = (pattern >> (2 * i)) & 3;
     }
     uint64_t expected = 0;
@@ -188,6 +189,51 @@ TEST(KernelFusionPolicyTest, PairPlanMatchesExhaustiveSearch) {
     EXPECT_EQ(realized, expected);
   }
   EXPECT_EQ(loom_kernel_fusion_plan_pairs(nullptr, 0), 0u);
+}
+
+TEST(KernelFusionPolicyTest, IntervalPlanMatchesExhaustiveSearch) {
+  // Compare all 4^6 cost assignments on overlapping short and long spans.
+  for (unsigned pattern = 0; pattern < 4096; ++pattern) {
+    loom_kernel_fusion_edge_t edges[6] = {};
+    const unsigned starts[] = {0, 1, 0, 2, 1, 3};
+    const unsigned ends[] = {1, 2, 2, 3, 4, 4};
+    for (unsigned i = 0; i < 6; ++i) {
+      edges[i].first_site = starts[i];
+      edges[i].second_site = ends[i];
+      edges[i].expected_savings_ns = (pattern >> (2 * i)) & 3;
+    }
+    uint64_t expected = 0;
+    for (unsigned mask = 0; mask < 64; ++mask) {
+      uint64_t cost = 0;
+      unsigned free_site = 0;
+      for (unsigned i = 0; i < 6; ++i) {
+        if (!(mask & (1u << i))) {
+          continue;
+        }
+        if (starts[i] < free_site) {
+          cost = 0;
+          break;
+        }
+        free_site = ends[i] + 1;
+        cost += edges[i].expected_savings_ns;
+      }
+      if (cost > expected) {
+        expected = cost;
+      }
+    }
+    EXPECT_EQ(loom_kernel_fusion_plan_pairs(edges, 6), expected);
+    uint64_t realized = 0;
+    unsigned free_site = 0;
+    for (const auto& edge : edges) {
+      if (!edge.selected) {
+        continue;
+      }
+      ASSERT_GE(edge.first_site, free_site);
+      free_site = edge.second_site + 1;
+      realized += edge.expected_savings_ns;
+    }
+    EXPECT_EQ(realized, expected);
+  }
 }
 
 TEST(KernelFusionPolicyTest, PreservesBaselineAcrossExpensiveBarrier) {

@@ -1032,27 +1032,42 @@ iree_status_t loom_kernel_launch_graph_build(
     }
   }
 
-  // Block order makes consecutive launch ordinals a constant-time lookup.
+  if (site_capacity > UINT32_MAX / LOOM_KERNEL_LAUNCH_MAX_DISTANCE) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "launch window exceeds site ordinal capacity");
+  }
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, site_capacity, sizeof(*out_graph->candidates),
-      (void**)&out_graph->candidates));
+      arena, site_capacity * LOOM_KERNEL_LAUNCH_MAX_DISTANCE,
+      sizeof(*out_graph->candidates), (void**)&out_graph->candidates));
+  uint32_t independent = 0;
   for (uint32_t i = 1; i < out_graph->site_count; ++i) {
-    const loom_kernel_launch_site_t* a = &out_graph->sites[i - 1];
+    const loom_kernel_launch_site_t* prev = &out_graph->sites[i - 1];
     const loom_kernel_launch_site_t* b = &out_graph->sites[i];
-    if (a->parent_block != b->parent_block ||
-        a->launch_op->next_op != b->launch_op) {
-      continue;
+    const uint32_t window = loom_kernel_launch_window_advance(
+        independent, prev->parent_block == b->parent_block &&
+                         prev->launch_op->next_op == b->launch_op);
+    independent = 0;
+    for (uint32_t d = 1; d <= LOOM_KERNEL_LAUNCH_MAX_DISTANCE; ++d) {
+      const uint32_t bit = 1u << (d - 1);
+      if (!(window & bit)) {
+        continue;
+      }
+      const loom_kernel_launch_site_t* a = &out_graph->sites[i - d];
+      loom_kernel_launch_fusion_candidate_t* candidate =
+          &out_graph->candidates[out_graph->candidate_count++];
+      loom_kernel_launch_classify_pair(facts, a, b, candidate);
+      if (candidate->legal && !loom_kernel_fusion_contracts_match(
+                                  module, a->kernel_def_op, b->kernel_def_op)) {
+        candidate->legal = false;
+        candidate->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH;
+      }
+      if (candidate->legal &&
+          candidate->scope == LOOM_KERNEL_DEPENDENCY_INDEPENDENT) {
+        independent |= bit;
+      }
+      candidate->first_site_ordinal = i - d;
+      candidate->second_site_ordinal = i;
     }
-    loom_kernel_launch_fusion_candidate_t* candidate =
-        &out_graph->candidates[out_graph->candidate_count++];
-    loom_kernel_launch_classify_pair(facts, a, b, candidate);
-    if (candidate->legal && !loom_kernel_fusion_contracts_match(
-                                module, a->kernel_def_op, b->kernel_def_op)) {
-      candidate->legal = false;
-      candidate->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH;
-    }
-    candidate->first_site_ordinal = i - 1;
-    candidate->second_site_ordinal = i;
   }
   return iree_ok_status();
 }

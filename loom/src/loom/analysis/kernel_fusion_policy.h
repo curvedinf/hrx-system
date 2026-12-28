@@ -128,18 +128,19 @@ typedef struct loom_kernel_fusion_decision_t {
   uint32_t expected_savings_ns;
 } loom_kernel_fusion_decision_t;
 
-// One alternative for adjacent launches [first_site, first_site + 1].
+// An alternative occupies the full interval [first_site, second_site].
 // The zero-cost baseline leaves both dispatches intact.
 typedef struct loom_kernel_fusion_edge_t {
   uint32_t first_site;
+  uint32_t second_site;
   uint32_t expected_savings_ns;
   // Solver scratch and result. Neither is retained in the IR.
   uint64_t best_prefix_ns;
   bool selected;
 } loom_kernel_fusion_edge_t;
 
-// Maximizes estimated total savings in linear time. Inputs are in strictly
-// increasing launch order. Gaps separate independent chains.
+// Maximize total savings over nonoverlapping intervals sorted by end site.
+// Emit shorter alternatives first at equal endpoints to prefer them on ties.
 uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
                                        iree_host_size_t count);
 

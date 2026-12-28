@@ -118,7 +118,8 @@ static iree_status_t loom_launch_fusion_replace_launches(
     }
   }
   loom_builder_t* builder = &rewriter->builder;
-  loom_builder_set_before(builder, first->launch_op);
+  // The window proves that the first launch may move to the second.
+  loom_builder_set_before(builder, second->launch_op);
   loom_op_t* new_launch = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_launch_build(
       builder, fused_ref, /*workloads=*/NULL, /*workloads_count=*/0, arguments,
@@ -178,8 +179,9 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
   for (iree_host_size_t i = 0;
        i < graph.candidate_count && iree_status_is_ok(status); ++i) {
     loom_kernel_launch_fusion_candidate_t* candidate = &graph.candidates[i];
-    edges[i] = (loom_kernel_fusion_edge_t){.first_site =
-                                               candidate->first_site_ordinal};
+    edges[i] = (loom_kernel_fusion_edge_t){
+        .first_site = candidate->first_site_ordinal,
+        .second_site = candidate->second_site_ordinal};
     if (candidate->legal) {
       loom_kernel_fusion_decision_t decision;
       const loom_target_facts_t* target_facts = NULL;

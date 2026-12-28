@@ -195,7 +195,18 @@ typedef enum loom_kernel_dependency_scope_e {
   LOOM_KERNEL_DEPENDENCY_GRID,
 } loom_kernel_dependency_scope_t;
 
-// One adjacent launch-pair classification.
+// Bit d-1 represents the earlier launch at distance d. Carry an endpoint
+// forward only when the previous pair proved complete independence. An
+// opaque operation or a block boundary clears the whole window.
+#define LOOM_KERNEL_LAUNCH_MAX_DISTANCE 3u
+static inline uint32_t loom_kernel_launch_window_advance(uint32_t independent,
+                                                         bool transparent) {
+  return transparent ? ((independent << 1) | 1u) &
+                           ((1u << LOOM_KERNEL_LAUNCH_MAX_DISTANCE) - 1u)
+                     : 0;
+}
+
+// One launch-pair classification.
 typedef struct loom_kernel_launch_fusion_candidate_t {
   // Classification when legal, or NONE for a rejected pair.
   loom_kernel_launch_fusion_kind_t kind;
@@ -228,7 +239,7 @@ typedef struct loom_kernel_launch_graph_t {
   loom_kernel_launch_site_t* sites;
   // Number of launch sites.
   iree_host_size_t site_count;
-  // Classified adjacent launch pairs.
+  // Classified launch pairs in increasing end-site order.
   loom_kernel_launch_fusion_candidate_t* candidates;
   // Number of classified pairs.
   iree_host_size_t candidate_count;
