@@ -370,7 +370,6 @@ static bool loom_wls_materialize_value(loom_wls_materializer_t* materializer,
   const loom_location_id_t location = def->location;
   loom_value_id_t result = LOOM_VALUE_ID_INVALID;
   const loom_value_id_t* operands = loom_op_const_operands(def);
-  uint16_t materialized_count = 0;
   loom_value_id_t materialized[3] = {
       LOOM_VALUE_ID_INVALID,
       LOOM_VALUE_ID_INVALID,
@@ -384,7 +383,6 @@ static bool loom_wls_materialize_value(loom_wls_materializer_t* materializer,
                                     &materialized[i])) {
       return false;
     }
-    ++materialized_count;
   }
   const loom_type_t result_type =
       loom_module_value_type(materializer->module, value_id);
