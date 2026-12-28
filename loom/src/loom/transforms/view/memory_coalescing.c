@@ -127,6 +127,37 @@ static bool loom_view_memory_coalescing_op_is_transparent(
   return loom_view_memory_coalescing_op_is_transparent_impl(module, op, 0);
 }
 
+// Ordinary reads can be reordered even if their views alias. Cross only
+// a small number of other streams to bound both the search and the new live
+// ranges. Keep this permission local to loads. Stores require disjointness.
+static bool loom_view_memory_coalescing_can_cross_read(
+    const loom_module_t* module, const loom_op_t* op, loom_value_id_t view,
+    uint32_t* remaining_reads) {
+  if (loom_view_memory_coalescing_op_is_transparent(module, op)) {
+    return true;
+  }
+  if (!*remaining_reads || iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+    return false;
+  }
+  if (loom_view_load_isa(op)) {
+    if (loom_view_load_view(op) == view ||
+        !loom_view_memory_coalescing_memory_flags_allowed(
+            loom_view_load_memory_flags(op))) {
+      return false;
+    }
+  } else if (loom_vector_load_isa(op)) {
+    if (loom_vector_load_view(op) == view ||
+        !loom_view_memory_coalescing_memory_flags_allowed(
+            loom_vector_load_memory_flags(op))) {
+      return false;
+    }
+  } else {
+    return false;
+  }
+  --*remaining_reads;
+  return true;
+}
+
 // Returns true when the innermost coordinate of |load| is a literal index.
 // Crossing pure operations for a dynamic innermost coordinate can produce a
 // vector access whose runtime bound is not implied by the individual scalar
@@ -499,19 +530,20 @@ iree_status_t loom_view_load_coalescing_rewrite(
   uint32_t before_count = 0;
   loom_op_t* current_load = op;
   loom_op_t* cursor = op;
-  bool before_crossed_pure = false;
+  uint32_t remaining_reads = maximum_lanes * 2;
+  bool before_crossed_gap = false;
   while (before_count + 1 < maximum_lanes) {
     loom_op_t* previous_op = cursor->prev_op;
     if (previous_op == NULL) {
       break;
     }
-    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
-                                                      previous_op)) {
+    if (loom_view_memory_coalescing_can_cross_read(
+            rewriter->module, previous_op, view, &remaining_reads)) {
       if (!loom_view_memory_coalescing_load_last_axis_is_static(
               current_load, view_rank)) {
         break;
       }
-      before_crossed_pure = true;
+      before_crossed_gap = true;
       cursor = previous_op;
       continue;
     }
@@ -524,7 +556,7 @@ iree_status_t loom_view_load_coalescing_rewrite(
             scalar_type) ||
         !loom_view_memory_coalescing_cache_policy_matches(
             rewriter->module, previous_op, &cache_policy) ||
-        (before_crossed_pure &&
+        (before_crossed_gap &&
          !loom_view_memory_coalescing_load_last_axis_is_static(previous_op,
                                                                view_rank))) {
       break;
@@ -546,32 +578,31 @@ iree_status_t loom_view_load_coalescing_rewrite(
   uint32_t forward_count = 1;
   current_load = op;
   cursor = op;
-  bool forward_crossed_pure = false;
+  bool forward_crossed_gap = false;
   while (before_count + forward_count < maximum_lanes) {
     loom_op_t* next_op = cursor->next_op;
     if (next_op == NULL) {
       break;
     }
-    if (loom_view_memory_coalescing_op_is_transparent(rewriter->module,
-                                                      next_op)) {
+    if (loom_view_memory_coalescing_can_cross_read(rewriter->module, next_op,
+                                                   view, &remaining_reads)) {
       if (!loom_view_memory_coalescing_load_last_axis_is_static(
               current_load, view_rank)) {
         break;
       }
-      forward_crossed_pure = true;
+      forward_crossed_gap = true;
       cursor = next_op;
       continue;
     }
     if (!loom_view_load_isa(next_op) ||
         loom_view_load_memory_flags(next_op) != memory_flags ||
         loom_view_load_view(next_op) != view ||
-        !loom_type_equal(
-            loom_module_value_type(rewriter->module,
-                                   loom_view_load_result(next_op)),
-            scalar_type) ||
+        !loom_type_equal(loom_module_value_type(rewriter->module,
+                                                loom_view_load_result(next_op)),
+                         scalar_type) ||
         !loom_view_memory_coalescing_cache_policy_matches(
             rewriter->module, next_op, &cache_policy) ||
-        (forward_crossed_pure &&
+        (forward_crossed_gap &&
          !loom_view_memory_coalescing_load_last_axis_is_static(next_op,
                                                                view_rank))) {
       break;

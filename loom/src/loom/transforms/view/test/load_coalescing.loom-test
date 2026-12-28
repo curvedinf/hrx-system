@@ -304,9 +304,9 @@ func.def @adjacent_stores_across_pure_ops_to_vector_store(%view: view<8xf32>, %a
 
 // ====
 
-func.def @intervening_load_blocks_coalescing(%left: view<2xf32>, %right: view<2xf32>) -> (f32, f32, f32) {
+func.def @intervening_volatile_load_blocks_coalescing(%left: view<2xf32>, %right: view<2xf32>) -> (f32, f32, f32) {
   %a = view.load %left[0] : view<2xf32> -> f32
-  %other = view.load %right[0] : view<2xf32> -> f32
+  %other = view.load<volatile> %right[0] : view<2xf32> -> f32
   %b = view.load %left[1] : view<2xf32> -> f32
   func.return %a, %b, %other : f32, f32, f32
 }
@@ -472,4 +472,34 @@ func.def @interleaved_dynamic_offsets_stay_scalar(%buffer: buffer, %base: offset
   view.store %a1, %left[1] : i16, view<4xi16>
   view.store %b1, %right[1] : i16, view<4xi16>
   func.return
+}
+
+// ====
+
+func.def @interleaved_loads_coalesce_by_stream(%a: view<4xf32>, %b: view<4xf32>) -> (f32, f32, f32, f32) {
+  %x = view.load %a[0] : view<4xf32> -> f32
+  %y = view.load %b[0] : view<4xf32> -> f32
+  %z = view.load %a[1] : view<4xf32> -> f32
+  %w = view.load %b[1] : view<4xf32> -> f32
+  func.return %x, %y, %z, %w : f32, f32, f32, f32
+}
+
+// ----
+func.def @interleaved_loads_coalesce_by_stream(%a: view<4xf32>, %b: view<4xf32>) -> (f32, f32, f32, f32) {
+  %13 = vector.load %a[0] : view<4xf32> -> vector<2xf32>
+  %x = vector.extract %13[0] : vector<2xf32> -> f32
+  %10 = vector.load %b[0] : view<4xf32> -> vector<2xf32>
+  %y = vector.extract %10[0] : vector<2xf32> -> f32
+  %z = vector.extract %13[1] : vector<2xf32> -> f32
+  %w = vector.extract %10[1] : vector<2xf32> -> f32
+  func.return %x, %y, %z, %w : f32, f32, f32, f32
+}
+
+// ====
+
+func.def @intervening_write_preserves_order(%a: view<4xf32>, %b: view<4xf32>) -> (f32, f32) {
+  %x = view.load %a[0] : view<4xf32> -> f32
+  view.store %x, %b[0] : f32, view<4xf32>
+  %z = view.load %a[1] : view<4xf32> -> f32
+  func.return %x, %z : f32, f32
 }
