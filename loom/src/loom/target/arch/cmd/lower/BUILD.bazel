@@ -174,6 +174,39 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "launch_fusion_realization",
+    srcs = ["launch_fusion_realization.c"],
+    hdrs = ["launch_fusion_realization.h"],
+    deps = [
+        "//loom/src/loom/analysis:kernel_fusion_policy",
+        "//loom/src/loom/analysis:kernel_launch_graph",
+        "//loom/src/loom/analysis:symbol_facts",
+        "//loom/src/loom/error:emitter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/link:linker",
+        "//loom/src/loom/link:materialization_environment",
+        "//loom/src/loom/link:symbol_policy",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/rewrite:materialize",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/transforms/kernel:fusion_builder",
+        "//loom/src/loom/transforms/kernel:kernel_class_materializer",
+        "//loom/src/loom/transforms/kernel:kernel_request_producer",
+        "//loom/src/loom/util:fact_table",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "program_plan",
     srcs = [
         "program_plan.c",
@@ -187,6 +220,7 @@ loom_cc_library(
     deps = [
         ":dispatch_counts",
         ":launch_count_realization",
+        ":launch_fusion_realization",
         ":lower",
         ":parameters",
         ":schedule",
@@ -209,6 +243,7 @@ loom_cc_library(
         "//loom/src/loom/rewrite:module_projection",
         "//loom/src/loom/runtime/command:program",
         "//loom/src/loom/target/arch/cmd:abi_layout",
+        "//loom/src/loom/target/reporting:report",
         "//loom/src/loom/transforms/cleanup:pass_environment",
         "//loom/src/loom/transforms/kernel:kernel_request_producer",
         "//loom/src/loom/transforms/kernel:resolve_launches",

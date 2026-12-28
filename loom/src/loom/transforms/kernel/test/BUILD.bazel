@@ -4,7 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
+load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
+load("//loom/target:execution_profiles.bzl", "GPU_HARDWARE_PROFILES")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -24,6 +27,7 @@ loom_check_test_suite(
         "kernel_barrier_control.loom-test",
         "kernel_resources.loom-test",
         "kernel_synchronization_legality.loom-test",
+        "launch_fusion.loom-test",
         "predicate_storage.loom-test",
         "private_storage_copies.loom-test",
         "private_storage_unobserved.loom-test",
@@ -37,8 +41,33 @@ loom_check_test_suite(
         "promote_private_storage.loom-test",
         "stage_loop_carried_fragments.loom-test",
         "subgroup_match.loom-test",
+        "upstream_fusion_fixture.loom-test",
         "workgroup_collective_fusion.loom-test",
         "workgroup_collectives.loom-test",
         "workgroup_scan_presence.loom-test",
     ],
+)
+
+loom_py_test(
+    name = "upstream_fixture_gate_test",
+    size = "small",
+    srcs = ["upstream_fixture_gate_test.py"],
+    args = [
+        "$(rootpath //loom/src/loom/tools/loom-check:loom-check)",
+        "$(rootpath //loom/src/loom/tools/loom-compile:loom-compile)",
+        "$(rootpath :upstream_fusion_fixture.loom-test)",
+    ],
+    data = [
+        "upstream_fusion_fixture.loom-test",
+        "//loom/src/loom/tools/loom-check",
+        "//loom/src/loom/tools/loom-compile",
+    ],
+    main = "upstream_fixture_gate_test.py",
+)
+
+loom_test(
+    name = "fusion_execution_test",
+    srcs = ["fusion_execution.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
 )

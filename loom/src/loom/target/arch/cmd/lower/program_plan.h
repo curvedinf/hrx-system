@@ -18,6 +18,8 @@
 #include "loom/runtime/command/program.h"
 #include "loom/target/arch/cmd/abi_layout.h"
 #include "loom/target/arch/cmd/lower/parameters.h"
+#include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
+#include "loom/target/reporting/report.h"
 #include "loom/transforms/kernel/kernel_request_producer.h"
 
 #ifdef __cplusplus
@@ -189,6 +191,15 @@ typedef struct loom_cmd_program_plan_t {
 
   // Number of entries in |entry_requirements|.
   iree_host_size_t entry_requirement_count;
+
+  // Launch-fusion summary counts from plan construction.
+  loom_target_compile_report_fusion_summary_t launch_fusion_summary;
+
+  // Owned launch-fusion decision rows in visitation order.
+  loom_cmd_launch_fusion_row_t* launch_fusion_rows;
+
+  // Number of entries in |launch_fusion_rows|.
+  iree_host_size_t launch_fusion_row_count;
 
   // Host allocator used for all plan-owned host tables.
   iree_allocator_t host_allocator;

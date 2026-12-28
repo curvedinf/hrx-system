@@ -1,0 +1,267 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/transforms/kernel/launch_fusion.h"
+
+#include <string.h>
+
+#include "loom/analysis/kernel_fusion_policy.h"
+#include "loom/analysis/kernel_launch_graph.h"
+#include "loom/analysis/symbol_facts.h"
+#include "loom/ir/attribute.h"
+#include "loom/ir/module.h"
+#include "loom/ir/types.h"
+#include "loom/ops/index/ops.h"
+#include "loom/ops/kernel/ops.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/ops/target/facts.h"
+#include "loom/pass/report.h"
+#include "loom/pass/value_facts.h"
+#include "loom/rewrite/materialize.h"
+#include "loom/rewrite/remap.h"
+#include "loom/rewrite/rewriter.h"
+#include "loom/transforms/kernel/fusion_builder.h"
+
+static const loom_pass_statistic_field_t kLaunchFusionStatisticFields[] = {
+    LOOM_LAUNCH_FUSION_STATISTICS(LOOM_PASS_STATISTIC_LAYOUT_FIELD_,
+                                  loom_launch_fusion_statistics_t)};
+
+static const loom_pass_statistic_layout_t kLaunchFusionStatisticLayout =
+    LOOM_PASS_STATISTIC_LAYOUT(loom_launch_fusion_statistics_t,
+                               kLaunchFusionStatisticFields);
+
+static const loom_pass_info_t loom_launch_fusion_pass_info_storage = {
+    .name = IREE_SVL("launch-fusion"),
+    .description = IREE_SVL(
+        "Fuse inferred adjacent kernel launches into single dispatches."),
+    .kind = LOOM_PASS_MODULE,
+    .statistic_layout = &kLaunchFusionStatisticLayout,
+};
+
+const loom_pass_info_t* loom_launch_fusion_pass_info(void) {
+  return &loom_launch_fusion_pass_info_storage;
+}
+
+static iree_status_t loom_launch_fusion_report_candidate(
+    loom_pass_t* pass, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    const loom_kernel_launch_fusion_candidate_t* candidate,
+    iree_string_view_t outcome) {
+  const loom_pass_report_detail_field_t fields[] = {
+      loom_pass_report_detail_string_field(
+          IREE_SV("kind"), loom_kernel_fusion_kind_name(candidate->kind)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("reason"), loom_kernel_fusion_reason_name(candidate->reason)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("first_idiom"),
+          loom_kernel_fusion_idiom_name(first->body.idiom)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("second_idiom"),
+          loom_kernel_fusion_idiom_name(second->body.idiom)),
+      loom_pass_report_detail_string_field(IREE_SV("outcome"), outcome),
+  };
+  return loom_pass_report_append_detail(pass, IREE_SV("launch-fusion"), fields,
+                                        IREE_ARRAYSIZE(fields));
+}
+
+static iree_status_t loom_launch_fusion_reserve_symbol(
+    loom_module_t* module, const loom_symbol_ref_t* first_ref,
+    const loom_symbol_ref_t* second_ref, uint32_t* next_name,
+    loom_symbol_ref_t* out_symbol) {
+  *out_symbol = loom_symbol_ref_null();
+  char text[64];
+  while (true) {
+    iree_snprintf(text, sizeof(text), "__launch_fusion_%u", (*next_name)++);
+    loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_module_intern_string(
+        module, iree_make_cstring_view(text), &name_id));
+    if (loom_module_find_symbol(module, name_id) != LOOM_SYMBOL_ID_INVALID) {
+      continue;
+    }
+    loom_symbol_id_t symbol_id = LOOM_SYMBOL_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_module_add_symbol(module, name_id, &symbol_id));
+    const loom_symbol_ref_t candidate = {
+        .module_id = 0,
+        .symbol_id = symbol_id,
+    };
+    if ((loom_symbol_ref_is_valid(*first_ref) &&
+         first_ref->symbol_id == candidate.symbol_id) ||
+        (loom_symbol_ref_is_valid(*second_ref) &&
+         second_ref->symbol_id == candidate.symbol_id)) {
+      continue;
+    }
+    *out_symbol = candidate;
+    return iree_ok_status();
+  }
+}
+
+static iree_status_t loom_launch_fusion_replace_launches(
+    loom_pass_t* pass, loom_rewriter_t* rewriter,
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second, loom_symbol_ref_t fused_ref) {
+  const iree_host_size_t argument_count =
+      first->arguments.count + second->arguments.count;
+  loom_value_id_t* arguments = NULL;
+  if (argument_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        pass->arena, argument_count, sizeof(*arguments), (void**)&arguments));
+    if (first->arguments.count != 0) {
+      memcpy(arguments, first->arguments.values,
+             first->arguments.count * sizeof(*arguments));
+    }
+    if (second->arguments.count != 0) {
+      memcpy(arguments + first->arguments.count, second->arguments.values,
+             second->arguments.count * sizeof(*arguments));
+    }
+  }
+  loom_builder_t* builder = &rewriter->builder;
+  loom_builder_set_before(builder, first->launch_op);
+  loom_op_t* new_launch = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_launch_build(
+      builder, fused_ref, /*workloads=*/NULL, /*workloads_count=*/0, arguments,
+      argument_count, first->launch_op->location, &new_launch));
+  return iree_ok_status();
+}
+
+static iree_status_t loom_launch_fusion_fuse_candidate(
+    loom_pass_t* pass, loom_module_t* module, loom_rewriter_t* rewriter,
+    const loom_kernel_launch_graph_t* graph,
+    const loom_kernel_launch_fusion_candidate_t* candidate, uint32_t* next_name,
+    bool* out_fused) {
+  *out_fused = false;
+  const loom_kernel_launch_site_t* first =
+      &graph->sites[candidate->first_site_ordinal];
+  const loom_kernel_launch_site_t* second =
+      &graph->sites[candidate->second_site_ordinal];
+  loom_symbol_ref_t fused_ref = loom_symbol_ref_null();
+  IREE_RETURN_IF_ERROR(loom_launch_fusion_reserve_symbol(
+      module, &first->callee, &second->callee, next_name, &fused_ref));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build(
+      module, first, second, candidate->kind, fused_ref, pass->arena));
+  IREE_RETURN_IF_ERROR(loom_launch_fusion_replace_launches(
+      pass, rewriter, first, second, fused_ref));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, first->launch_op));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, second->launch_op));
+  *out_fused = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
+  IREE_ASSERT_ARGUMENT(pass);
+  IREE_ASSERT_ARGUMENT(module);
+  loom_value_fact_table_t* facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_pass_value_facts_acquire(
+      pass, module, loom_pass_value_fact_scope_module(), &facts));
+  loom_kernel_launch_graph_t graph = {0};
+  IREE_RETURN_IF_ERROR(
+      loom_kernel_launch_graph_build(module, facts, pass->arena, &graph));
+  loom_launch_fusion_statistics_t* statistics =
+      loom_launch_fusion_statistics(pass);
+  statistics->sites_visited += (int64_t)graph.site_count;
+
+  uint8_t* consumed = NULL;
+  if (graph.site_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        pass->arena, graph.site_count, sizeof(*consumed), (void**)&consumed));
+    memset(consumed, 0, graph.site_count);
+  }
+  loom_symbol_fact_table_t symbols;
+  loom_symbol_fact_table_initialize(&symbols, pass->arena);
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, pass->arena);
+  uint32_t next_name = 0;
+  bool changed = false;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < graph.candidate_count && iree_status_is_ok(status); ++i) {
+    loom_kernel_launch_fusion_candidate_t* candidate = &graph.candidates[i];
+    if (candidate->legal) {
+      loom_kernel_fusion_decision_t decision;
+      const loom_target_facts_t* target_facts = NULL;
+      const loom_symbol_ref_t target = loom_kernel_def_target(
+          graph.sites[candidate->first_site_ordinal].kernel_def_op);
+      if (loom_symbol_ref_is_valid(target)) {
+        const loom_symbol_facts_base_t* base = NULL;
+        status =
+            loom_symbol_fact_table_lookup_ref(&symbols, module, target, &base);
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
+        const loom_target_symbol_facts_t* sf =
+            loom_target_symbol_facts_cast(base);
+        if (sf) {
+          target_facts = sf->projection;
+        }
+      }
+      status = loom_kernel_fusion_evaluate(
+          target_facts, &graph.sites[candidate->first_site_ordinal],
+          &graph.sites[candidate->second_site_ordinal], candidate, &decision);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    ++statistics->candidates_considered;
+    if (!candidate->legal) {
+      ++statistics->rejected;
+      status = loom_launch_fusion_report_candidate(
+          pass, &graph.sites[candidate->first_site_ordinal],
+          &graph.sites[candidate->second_site_ordinal], candidate,
+          IREE_SV("rejected"));
+      continue;
+    }
+    const uint32_t first_ordinal = candidate->first_site_ordinal;
+    const uint32_t second_ordinal = candidate->second_site_ordinal;
+    if (first_ordinal >= graph.site_count ||
+        second_ordinal >= graph.site_count || consumed[first_ordinal] ||
+        consumed[second_ordinal]) {
+      ++statistics->rejected;
+      status = loom_launch_fusion_report_candidate(
+          pass, &graph.sites[candidate->first_site_ordinal],
+          &graph.sites[candidate->second_site_ordinal], candidate,
+          IREE_SV("skipped"));
+      continue;
+    }
+    const loom_kernel_launch_site_t* first = &graph.sites[first_ordinal];
+    const loom_kernel_launch_site_t* second = &graph.sites[second_ordinal];
+    if (iree_any_bit_set(first->launch_op->flags, LOOM_OP_FLAG_DEAD) ||
+        iree_any_bit_set(second->launch_op->flags, LOOM_OP_FLAG_DEAD)) {
+      ++statistics->rejected;
+      status = loom_launch_fusion_report_candidate(
+          pass, first, second, candidate, IREE_SV("skipped"));
+      continue;
+    }
+    bool fused = false;
+    status = loom_launch_fusion_fuse_candidate(pass, module, &rewriter, &graph,
+                                               candidate, &next_name, &fused);
+    if (!iree_status_is_ok(status) || !fused) {
+      ++statistics->rejected;
+      if (iree_status_is_ok(status)) {
+        status = loom_launch_fusion_report_candidate(
+            pass, first, second, candidate, IREE_SV("rejected"));
+      }
+      continue;
+    }
+    status = loom_launch_fusion_report_candidate(pass, first, second, candidate,
+                                                 IREE_SV("fused"));
+    if (!iree_status_is_ok(status)) {
+      break;
+    }
+    consumed[first_ordinal] = 1;
+    consumed[second_ordinal] = 1;
+    changed = true;
+    if (candidate->kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+      ++statistics->vertical_fused;
+    } else {
+      ++statistics->horizontal_fused;
+    }
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  if (iree_status_is_ok(status) && changed) {
+    loom_pass_mark_changed(pass);
+    loom_pass_value_fact_owner_invalidate(pass->value_facts);
+  }
+  return status;
+}

@@ -72,3 +72,22 @@ iree_py_test(
         ":w1_w5_gate",
     ],
 )
+
+iree_py_library(
+    name = "fusion_gate",
+    srcs = ["fusion_gate.py"],
+)
+
+iree_py_binary(
+    name = "fusion_gate_tool",
+    srcs = ["fusion_gate.py"],
+    main = "fusion_gate.py",
+    deps = [":fusion_gate"],
+)
+
+iree_py_test(
+    name = "fusion_gate_test",
+    srcs = ["fusion_gate_test.py"],
+    main = "fusion_gate_test.py",
+    deps = [":fusion_gate"],
+)

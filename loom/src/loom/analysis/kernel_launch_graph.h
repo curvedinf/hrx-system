@@ -1,0 +1,222 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Inferred launch-level dependency and fusion-candidate graph.
+//
+// The graph inspects existing source IR without requiring annotations. Each
+// kernel.launch site is paired with its defining kernel body when the body is
+// present in the same module, summarized from kernel body structure, buffer
+// access roots, workgroup/workitem mapping, and synchronization/effect use.
+// Adjacent launch pairs are classified as vertical producer-consumer or
+// horizontal same-geometry candidates with conservative legality checks.
+
+#ifndef LOOM_ANALYSIS_KERNEL_LAUNCH_GRAPH_H_
+#define LOOM_ANALYSIS_KERNEL_LAUNCH_GRAPH_H_
+
+#include "iree/base/api.h"
+#include "iree/base/internal/arena.h"
+#include "loom/ir/ir.h"
+#include "loom/ops/op_defs.h"
+#include "loom/target/types.h"
+#include "loom/util/fact_table.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Canonical body-idiom class inferred from operation structure (no names).
+typedef enum loom_kernel_body_idiom_e {
+  LOOM_KERNEL_BODY_IDIOM_UNKNOWN = 0,
+  LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE = 1,
+  LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION = 2,
+  LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX = 3,
+} loom_kernel_body_idiom_t;
+
+// Body-structure facts inferred from one kernel definition.
+typedef struct loom_kernel_body_summary_t {
+  // True when |kernel_op| is a kernel.def whose body was analyzed.
+  bool valid;
+  // True when the body has one block ending in kernel.return.
+  bool single_block;
+  // Workgroup-ID axes referenced by the body, one bit per dimension.
+  uint8_t workgroup_id_axes_mask;
+  // Workitem-ID axes referenced by the body, one bit per dimension.
+  uint8_t workitem_id_axes_mask;
+  // True when the body contains kernel.barrier or a memory fence.
+  bool has_barrier;
+  // True when the body contains an atomic operation.
+  bool has_atomic;
+  // True when the body contains async-copy/async-group operations.
+  bool has_async;
+  // True when the body contains a workgroup collective operation.
+  bool has_collective;
+  // True when the body queries workgroup-cluster dispatch coordinates.
+  bool has_cluster;
+  // True when a memory effect could not be attributed to one kernel argument.
+  bool has_opaque_memory;
+  // True when the body contains vector load/store memory operations.
+  bool has_vector_memory;
+  // True when the body contains matrix fragment/MMA operations.
+  bool has_matrix_operations;
+  // Canonical body idiom inferred from operation structure.
+  loom_kernel_body_idiom_t idiom;
+  // Number of visited operations in the body, including nested regions.
+  uint32_t operation_count;
+  // Sum of statically sized workgroup storage allocations in the body.
+  uint64_t workgroup_storage_bytes;
+  // True when a workgroup allocation has a dynamic byte length.
+  bool has_dynamic_workgroup_storage;
+  // Canonical structural identity over operation kinds and memory accesses.
+  uint64_t structural_hash;
+  // Number of launch arguments in the kernel signature.
+  uint16_t parameter_count;
+  // Per-parameter read bit (1 when read, 0 otherwise).
+  uint8_t* read_parameters;
+  // Per-parameter write bit (1 when written, 0 otherwise).
+  uint8_t* write_parameters;
+} loom_kernel_body_summary_t;
+
+// One kernel.launch site in the module.
+typedef struct loom_kernel_launch_site_t {
+  // Launch operation.
+  loom_op_t* launch_op;
+  // Block containing the launch operation.
+  loom_block_t* parent_block;
+  // Enclosing function-like operation.
+  loom_op_t* parent_function_op;
+  // Logical kernel callee reference.
+  loom_symbol_ref_t callee;
+  // Defining kernel.def operation when available in this module, else NULL.
+  loom_op_t* kernel_def_op;
+  // Borrowed launch workload argument slice.
+  loom_value_slice_t workloads;
+  // Borrowed launch argument slice.
+  loom_value_slice_t arguments;
+  // Inferred body summary.
+  loom_kernel_body_summary_t body;
+  // Number of kernel config/workload arguments in the kernel signature.
+  uint16_t config_parameter_count;
+  // True when static workgroup count/size was proven from the kernel config.
+  bool has_static_geometry;
+  // Static workgroup count when |has_static_geometry| is true.
+  loom_target_dispatch_workgroup_count_t workgroup_count;
+  // Static workgroup size when |has_static_geometry| is true.
+  loom_target_workgroup_size_t workgroup_size;
+} loom_kernel_launch_site_t;
+
+// Launch-level fusion candidate kind.
+typedef enum loom_kernel_launch_fusion_kind_e {
+  LOOM_KERNEL_LAUNCH_FUSION_NONE = 0,
+  // Producer launch followed by its consumer launch.
+  LOOM_KERNEL_LAUNCH_FUSION_VERTICAL = 1,
+  // Independent same-geometry launches merged into one dispatch.
+  LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL = 2,
+} loom_kernel_launch_fusion_kind_t;
+
+// Conservative reason a candidate pair was rejected or deferred.
+typedef enum loom_kernel_launch_fusion_reason_e {
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE = 0,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_BODY_UNAVAILABLE,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_BODY_NOT_SINGLE_BLOCK,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_GEOMETRY_MISMATCH,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_OPAQUE_MEMORY,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_UNSUPPORTED_EFFECT,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_NO_DEPENDENCY,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_ALIAS_CONFLICT,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_DIFFERENT_CALLEE,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_REPLACEMENT_LIMIT,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_NO_PROVIDER,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_FALLBACK,
+} loom_kernel_launch_fusion_reason_t;
+
+// Narrowest proven synchronization domain for a potential data dependency.
+typedef enum loom_kernel_dependency_scope_e {
+  LOOM_KERNEL_DEPENDENCY_UNKNOWN,
+  LOOM_KERNEL_DEPENDENCY_INDEPENDENT,
+  LOOM_KERNEL_DEPENDENCY_WORKITEM,
+  LOOM_KERNEL_DEPENDENCY_SUBGROUP,
+  LOOM_KERNEL_DEPENDENCY_WORKGROUP,
+  LOOM_KERNEL_DEPENDENCY_GRID,
+} loom_kernel_dependency_scope_t;
+
+// One adjacent launch-pair classification.
+typedef struct loom_kernel_launch_fusion_candidate_t {
+  // Classification when legal, or NONE for a rejected pair.
+  loom_kernel_launch_fusion_kind_t kind;
+  loom_kernel_dependency_scope_t scope;
+  // Legal to rewrite.
+  bool legal;
+  // Reason classification when not legal.
+  loom_kernel_launch_fusion_reason_t reason;
+  // First site ordinal (producer for vertical, left for horizontal).
+  uint32_t first_site_ordinal;
+  // Second site ordinal (consumer for vertical, right for horizontal).
+  uint32_t second_site_ordinal;
+  // Intermediate buffer value for vertical candidates, else INVALID.
+  loom_value_id_t intermediate_value;
+  // Producer argument ordinal written for vertical candidates.
+  uint16_t producer_write_argument;
+  // Consumer argument ordinal read for vertical candidates.
+  uint16_t consumer_read_argument;
+} loom_kernel_launch_fusion_candidate_t;
+
+// Arena-owned inferred launch graph for one module snapshot.
+typedef struct loom_kernel_launch_graph_t {
+  // Module inspected by this graph.
+  const loom_module_t* module;
+  // Launch sites in module traversal order.
+  loom_kernel_launch_site_t* sites;
+  // Number of launch sites.
+  iree_host_size_t site_count;
+  // Classified adjacent launch pairs.
+  loom_kernel_launch_fusion_candidate_t* candidates;
+  // Number of classified pairs.
+  iree_host_size_t candidate_count;
+} loom_kernel_launch_graph_t;
+
+// Summarizes one kernel definition body.
+//
+// The kernel definition may live in any module whose IR is modern enough for
+// the structural op set (raw source bodies or materialized class products).
+// All returned storage is arena-owned.
+iree_status_t loom_kernel_body_summary_build(
+    const loom_module_t* module, const loom_op_t* kernel_op,
+    iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary);
+
+// Checks compatible specialization contracts in the same module.
+bool loom_kernel_fusion_contracts_match(const loom_module_t* module,
+                                        const loom_op_t* a, const loom_op_t* b);
+
+// Both direct launches and materialized dispatches use the same dependency
+// test. Argument IDs are in the caller's fact domain.
+void loom_kernel_launch_classify_pair(
+    const loom_value_fact_table_t* facts,
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    loom_kernel_launch_fusion_candidate_t* out_candidate);
+
+// Builds the inferred launch graph for |module|.
+//
+// All returned storage is arena-owned and remains valid while |arena| is live
+// and the module is unmodified. The graph is invalidated by any IR mutation.
+iree_status_t loom_kernel_launch_graph_build(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    iree_arena_allocator_t* arena, loom_kernel_launch_graph_t* out_graph);
+
+// Returns true when |summary| permits cloning both bodies into a fused
+// single-block kernel without introducing unmodeled memory effects.
+bool loom_kernel_body_summary_is_fusion_safe(
+    const loom_kernel_body_summary_t* summary);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // LOOM_ANALYSIS_KERNEL_LAUNCH_GRAPH_H_

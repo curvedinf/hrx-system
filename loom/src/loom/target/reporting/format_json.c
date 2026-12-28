@@ -1649,6 +1649,71 @@ iree_status_t loom_target_compile_report_format_json(
     IREE_RETURN_IF_ERROR(loom_target_compile_report_format_commands_json(
         report, options->mode, stream));
   }
+  if (report->fusion.sites_visited != 0 ||
+      report->fusion.candidates_considered != 0 ||
+      report->fusion_rows.count != 0) {
+    IREE_RETURN_IF_ERROR(
+        loom_json_object_begin_field(&object, IREE_SV("fusion")));
+    loom_json_object_writer_t fusion;
+    IREE_RETURN_IF_ERROR(loom_json_object_begin(stream, &fusion));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("sites_visited"), report->fusion.sites_visited));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("candidates_considered"),
+        report->fusion.candidates_considered));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("vertical_fused"), report->fusion.vertical_fused));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("horizontal_fused"),
+        report->fusion.horizontal_fused));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("rejected"), report->fusion.rejected));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("launches_saved"), report->fusion.launches_saved));
+    if (options->mode == LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS &&
+        report->fusion_rows.count != 0) {
+      IREE_RETURN_IF_ERROR(
+          loom_json_object_begin_field(&fusion, IREE_SV("rows")));
+      loom_json_array_writer_t array;
+      IREE_RETURN_IF_ERROR(loom_json_array_begin(stream, &array));
+      for (const loom_target_compile_report_vec_t* block =
+               report->fusion_rows.head;
+           block != NULL; block = block->next) {
+        const loom_target_compile_report_fusion_row_t* rows =
+            (const loom_target_compile_report_fusion_row_t*)
+                loom_target_compile_report_vec_const_rows(block);
+        for (iree_host_size_t i = 0; i < block->count; ++i) {
+          const loom_target_compile_report_fusion_row_t* row = &rows[i];
+          IREE_RETURN_IF_ERROR(loom_json_array_begin_element(&array));
+          loom_json_object_writer_t row_object;
+          IREE_RETURN_IF_ERROR(loom_json_object_begin(stream, &row_object));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("kind"), row->kind));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("reason"), row->reason));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("first_idiom"), row->first_idiom));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("second_idiom"), row->second_idiom));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("match"), row->match));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("shape_class"), row->shape_class));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
+              &row_object, IREE_SV("provider"), row->provider));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
+              &row_object, IREE_SV("fused"), row->fused));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("launches_saved"), row->launches_saved));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+              &row_object, IREE_SV("structural_hash"), row->structural_hash));
+          IREE_RETURN_IF_ERROR(loom_json_object_end(&row_object));
+        }
+      }
+      IREE_RETURN_IF_ERROR(loom_json_array_end(&array));
+    }
+    IREE_RETURN_IF_ERROR(loom_json_object_end(&fusion));
+  }
   IREE_RETURN_IF_ERROR(
       loom_target_compile_report_json_write_optional_string_field(
           &object, IREE_SV("function"), report->function_name));

@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "loom/analysis/kernel_fusion_policy.h"
 #include "loom/codegen/low/text_asm.h"
 #include "loom/format/text/printer.h"
 #include "loom/ir/module.h"
@@ -34,6 +35,41 @@ static iree_string_view_t loom_cmd_program_artifact_set_copy_string(
   return iree_make_string_view(target, source.size);
 }
 
+static iree_status_t loom_cmd_program_artifact_set_record_fusion(
+    const loom_cmd_program_plan_t* plan, loom_target_compile_report_t* report,
+    iree_allocator_t host_allocator) {
+  if (report == NULL) {
+    return iree_ok_status();
+  }
+  loom_target_compile_report_fusion_row_t* rows = NULL;
+  if (plan->launch_fusion_row_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        host_allocator, plan->launch_fusion_row_count, sizeof(*rows),
+        (void**)&rows));
+    for (iree_host_size_t i = 0; i < plan->launch_fusion_row_count; ++i) {
+      const loom_cmd_launch_fusion_row_t* source = &plan->launch_fusion_rows[i];
+      rows[i] = (loom_target_compile_report_fusion_row_t){
+          .kind = loom_kernel_fusion_kind_name(source->kind),
+          .reason = loom_kernel_fusion_reason_name(source->reason),
+          .first_idiom = loom_kernel_fusion_idiom_name(source->first_idiom),
+          .second_idiom = loom_kernel_fusion_idiom_name(source->second_idiom),
+          .match = loom_kernel_fusion_match_name(source->match),
+          .shape_class =
+              loom_kernel_fusion_shape_class_name(source->shape_class),
+          .provider = source->provider,
+          .fused = source->fused,
+          .launches_saved = source->launches_saved,
+          .structural_hash = source->structural_hash,
+      };
+    }
+  }
+  const iree_status_t status = loom_target_compile_report_record_fusion(
+      report, &plan->launch_fusion_summary, rows,
+      plan->launch_fusion_row_count);
+  iree_allocator_free(host_allocator, rows);
+  return status;
+}
+
 iree_status_t loom_cmd_program_artifact_set_build(
     const loom_cmd_program_plan_t* plan, loom_target_compile_report_t* report,
     iree_allocator_t host_allocator,
@@ -44,6 +80,9 @@ iree_status_t loom_cmd_program_artifact_set_build(
                             "a populated command program plan is required");
   }
   *out_artifact_set = (loom_cmd_program_artifact_set_t){0};
+
+  IREE_RETURN_IF_ERROR(loom_cmd_program_artifact_set_record_fusion(
+      plan, report, host_allocator));
 
   iree_host_size_t string_storage_size = 0;
   iree_host_size_t entry_projection_count = 0;

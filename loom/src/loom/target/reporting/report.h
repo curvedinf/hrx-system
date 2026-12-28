@@ -40,7 +40,7 @@ typedef enum loom_target_compile_artifact_kind_e {
   LOOM_TARGET_COMPILE_ARTIFACT_KIND_TARGET_ARTIFACT = 4,
 } loom_target_compile_artifact_kind_t;
 
-typedef uint32_t loom_target_compile_report_detail_flags_t;
+typedef uint64_t loom_target_compile_report_detail_flags_t;
 enum {
   // No optional report details are populated.
   LOOM_TARGET_COMPILE_REPORT_DETAIL_NONE = 0u,
@@ -108,6 +108,8 @@ enum {
   LOOM_TARGET_COMPILE_REPORT_DETAIL_CALL_EDGES = 1u << 30,
   // Compiled command order and resource-placement detail rows were recorded.
   LOOM_TARGET_COMPILE_REPORT_DETAIL_COMMAND_PLAN_ROWS = 1u << 31,
+  // Launch-fusion decision detail rows were recorded.
+  LOOM_TARGET_COMPILE_REPORT_DETAIL_FUSION_ROWS = UINT64_C(1) << 32,
 };
 
 typedef enum loom_target_compile_report_move_cause_e {
@@ -1946,6 +1948,40 @@ typedef struct loom_target_compile_report_legalization_row_t {
 // Releases storage whose lifetime is retained by a compile report.
 typedef void (*loom_target_compile_report_storage_release_fn_t)(void* storage);
 
+// Aggregate launch-fusion decision counts from one command plan build.
+typedef struct loom_target_compile_report_fusion_summary_t {
+  // Adjacent launch sites/pairs inspected.
+  uint64_t sites_visited;
+  uint64_t candidates_considered;
+  uint64_t vertical_fused;
+  uint64_t horizontal_fused;
+  uint64_t rejected;
+  uint64_t launches_saved;
+} loom_target_compile_report_fusion_summary_t;
+
+// One launch-fusion decision row copied into a compile report.
+typedef struct loom_target_compile_report_fusion_row_t {
+  // Selected fusion kind spelling.
+  iree_string_view_t kind;
+  // Rejection reason spelling, or "none" when fused.
+  iree_string_view_t reason;
+  // Inferred first and second body idioms.
+  iree_string_view_t first_idiom;
+  iree_string_view_t second_idiom;
+  // Canonical structural match class.
+  iree_string_view_t match;
+  // Shape class used for tuning.
+  iree_string_view_t shape_class;
+  // Selected provider spelling, or empty on fallback.
+  iree_string_view_t provider;
+  // True when the pair was rewritten.
+  bool fused;
+  // Number of launches eliminated by the decision.
+  uint32_t launches_saved;
+  // Canonical structural pair hash.
+  uint64_t structural_hash;
+} loom_target_compile_report_fusion_row_t;
+
 // Structured feedback from one module-to-artifact compilation.
 //
 // Reports borrow string views from the compiled module, target records,
@@ -2118,6 +2154,10 @@ typedef struct loom_target_compile_report_t {
   loom_target_compile_report_row_list_t pipeline_copies;
   // Compiled command roots and optional order/resource-placement rows.
   loom_target_compile_report_row_list_t command_plans;
+  // Aggregate launch-fusion decision counts.
+  loom_target_compile_report_fusion_summary_t fusion;
+  // Owned launch-fusion decision rows.
+  loom_target_compile_report_row_list_t fusion_rows;
   // Owned emitted artifact entry summary rows.
   loom_target_compile_report_row_list_t entry_rows;
   // Owned direct function-call edge summaries.
@@ -2231,6 +2271,14 @@ static inline bool loom_target_compile_report_wants_details(
   return report != NULL &&
          iree_all_bits_set(report->requested_detail_flags, detail_flags);
 }
+
+// Records launch-fusion summary counters and optional owned detail rows.
+// Detail rows are retained only when FUSION_ROWS was requested.
+iree_status_t loom_target_compile_report_record_fusion(
+    loom_target_compile_report_t* report,
+    const loom_target_compile_report_fusion_summary_t* summary,
+    const loom_target_compile_report_fusion_row_t* rows,
+    iree_host_size_t row_count);
 
 // Releases row storage owned by |report| and resets it to zero.
 void loom_target_compile_report_deinitialize(

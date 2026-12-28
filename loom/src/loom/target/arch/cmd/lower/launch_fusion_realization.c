@@ -1,0 +1,1028 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
+
+#include <string.h>
+
+#include "loom/analysis/kernel_fusion_policy.h"
+#include "loom/analysis/kernel_launch_graph.h"
+#include "loom/analysis/symbol_facts.h"
+#include "loom/ir/ir.h"
+#include "loom/link/linker.h"
+#include "loom/link/symbol_policy.h"
+#include "loom/ops/buffer/ops.h"
+#include "loom/ops/func/ops.h"
+#include "loom/ops/index/ops.h"
+#include "loom/ops/kernel/launch_config.h"
+#include "loom/ops/kernel/ops.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/ops/target/facts.h"
+#include "loom/ops/view/ops.h"
+#include "loom/rewrite/materialize.h"
+#include "loom/rewrite/remap.h"
+#include "loom/rewrite/rewriter.h"
+#include "loom/transforms/kernel/fusion_builder.h"
+
+typedef struct loom_cmd_fusion_site_t {
+  // Dispatch operation in the plan module.
+  loom_op_t* dispatch_op;
+  // Block containing the dispatch.
+  loom_block_t* block;
+  // Resolved entry declaration reference.
+  loom_symbol_ref_t entry_ref;
+  // Indexed source definition ordinal, or INVALID_ORDINAL.
+  iree_host_size_t source_symbol_ordinal;
+  // Borrowed dispatch operand slices.
+  loom_value_slice_t counts;
+  loom_value_slice_t arguments;
+  loom_value_slice_t workgroup_size;
+  // True when the entry names an indexed source kernel.
+  bool has_source;
+  // True once product materialization has been attempted.
+  bool product_requested;
+  // True when |product| holds a materialized class product.
+  bool product_available;
+  // Materialized specialized source product.
+  loom_kernel_class_product_t product;
+  // True once |summary|/workgroup size have been computed.
+  bool summarized;
+  // Inferred body structure summary.
+  loom_kernel_body_summary_t summary;
+  // Static required workgroup size from the product kernel config.
+  loom_target_workgroup_size_t workgroup_size_static;
+  // True when |workgroup_size_static| was resolved.
+  bool has_static_workgroup_size;
+  // True when the site was consumed by a fused dispatch.
+  bool consumed;
+} loom_cmd_fusion_site_t;
+
+typedef struct loom_cmd_fusion_capture_t {
+  // Product destination.
+  loom_kernel_class_product_t product;
+  // True once a product has been captured.
+  bool has_product;
+  // Materialization diagnostics.
+  iree_diagnostic_emitter_t diagnostics;
+  // Invocation block pool.
+  iree_arena_block_pool_t* block_pool;
+  // Host allocator for owned product modules.
+  iree_allocator_t allocator;
+} loom_cmd_fusion_capture_t;
+
+static iree_status_t loom_cmd_fusion_capture_publish(
+    void* user_data, const loom_kernel_request_t* request) {
+  loom_cmd_fusion_capture_t* capture = (loom_cmd_fusion_capture_t*)user_data;
+  if (capture->has_product) {
+    return iree_ok_status();
+  }
+  capture->has_product = true;
+  return loom_kernel_request_materialize(request, capture->diagnostics,
+                                         capture->block_pool,
+                                         capture->allocator, &capture->product);
+}
+
+static iree_status_t loom_cmd_fusion_collect_dispatches(
+    loom_region_t* region, iree_arena_allocator_t* arena,
+    loom_cmd_fusion_site_t** inout_sites, iree_host_size_t* inout_count,
+    iree_host_size_t* inout_capacity) {
+  loom_block_t* block = NULL;
+  loom_region_for_each_block(region, block) {
+    // Record top-level dispatches of this block contiguously first so block
+    // grouping preserves adjacency order, then recurse into nested regions.
+    loom_op_t* op = NULL;
+    loom_block_for_each_op(block, op) {
+      if (!loom_kernel_dispatch_isa(op)) {
+        continue;
+      }
+      if (*inout_count >= *inout_capacity) {
+        const iree_host_size_t old_capacity = *inout_capacity;
+        const iree_host_size_t new_capacity =
+            old_capacity == 0 ? 64 : old_capacity * 2;
+        loom_cmd_fusion_site_t* grown = NULL;
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            arena, new_capacity, sizeof(*grown), (void**)&grown));
+        if (*inout_count != 0) {
+          memcpy(grown, *inout_sites, *inout_count * sizeof(*grown));
+        }
+        *inout_sites = grown;
+        *inout_capacity = new_capacity;
+      }
+      loom_cmd_fusion_site_t* site = &(*inout_sites)[*inout_count];
+      memset(site, 0, sizeof(*site));
+      site->dispatch_op = op;
+      site->block = block;
+      site->entry_ref = loom_kernel_dispatch_callee(op);
+      site->counts = loom_kernel_dispatch_workgroup_counts(op);
+      site->arguments = loom_kernel_dispatch_arguments(op);
+      site->workgroup_size = loom_kernel_dispatch_workgroup_size(op);
+      site->source_symbol_ordinal = LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
+      ++(*inout_count);
+    }
+    loom_block_for_each_op(block, op) {
+      loom_region_t* const* regions = loom_op_regions(op);
+      for (uint8_t i = 0; i < op->region_count; ++i) {
+        if (regions[i] && regions[i]->block_count != 0) {
+          IREE_RETURN_IF_ERROR(loom_cmd_fusion_collect_dispatches(
+              regions[i], arena, inout_sites, inout_count, inout_capacity));
+        }
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+static bool loom_cmd_fusion_lookup_exact(const loom_value_fact_table_t* facts,
+                                         loom_value_id_t value_id,
+                                         int64_t* out_value) {
+  if (!facts || value_id == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  return loom_value_facts_as_exact_i64(
+      loom_value_fact_table_lookup(facts, value_id), out_value);
+}
+
+static loom_value_id_t loom_cmd_fusion_effective_count(
+    const loom_cmd_fusion_site_t* site, uint8_t dimension) {
+  if (dimension >= site->counts.count) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  return site->counts.values[dimension];
+}
+
+static bool loom_cmd_fusion_site_counts_are_direct(
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
+    const loom_cmd_fusion_site_t* site, uint32_t* out_counts) {
+  out_counts[0] = 1;
+  out_counts[1] = 1;
+  out_counts[2] = 1;
+  if (site->counts.count == 0 || site->counts.count > 3) {
+    return false;
+  }
+  for (uint8_t dimension = 0; dimension < 3; ++dimension) {
+    const loom_value_id_t value =
+        loom_cmd_fusion_effective_count(site, dimension);
+    if (value == LOOM_VALUE_ID_INVALID) {
+      continue;
+    }
+    const loom_type_t type = loom_module_value_type(module, value);
+    if (!loom_type_is_scalar(type) ||
+        loom_type_element_type(type) != LOOM_SCALAR_TYPE_INDEX) {
+      return false;
+    }
+    int64_t exact = 0;
+    if (!loom_cmd_fusion_lookup_exact(facts, value, &exact) || exact <= 0 ||
+        exact > UINT32_MAX) {
+      return false;
+    }
+    out_counts[dimension] = (uint32_t)exact;
+  }
+  return true;
+}
+
+static iree_status_t loom_cmd_fusion_ensure_site_product(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    const loom_cmd_launch_fusion_source_t* source,
+    iree_diagnostic_emitter_t diagnostic_emitter,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, loom_cmd_fusion_site_t* site) {
+  if (site->product_requested) {
+    return iree_ok_status();
+  }
+  site->product_requested = true;
+  if (!source || source->provider.publish == NULL || !source->environment ||
+      !source->source_definitions || !site->has_source) {
+    return iree_ok_status();
+  }
+  const loom_kernel_class_site_t class_site = {
+      .facts = facts,
+      .argument_values = site->arguments.values,
+  };
+  loom_cmd_fusion_capture_t capture = {
+      .diagnostics = diagnostic_emitter,
+      .block_pool = block_pool,
+      .allocator = host_allocator,
+  };
+  const loom_decision_class_ordinal_t* site_classes = NULL;
+  IREE_RETURN_IF_ERROR(
+      source->provider.publish(source->provider.user_data, source->environment,
+                               site->source_symbol_ordinal, module, &class_site,
+                               1, &source->collection_options,
+                               (loom_kernel_request_sink_t){
+                                   .publish = loom_cmd_fusion_capture_publish,
+                                   .user_data = &capture,
+                               },
+                               arena, &site_classes));
+  if (capture.has_product && capture.product.module != NULL &&
+      loom_symbol_ref_is_valid(capture.product.kernel)) {
+    site->product = capture.product;
+    site->product_available = true;
+  } else {
+    loom_kernel_class_product_deinitialize(&capture.product);
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_fusion_ensure_site_summary(
+    loom_cmd_fusion_site_t* site, iree_arena_allocator_t* arena) {
+  if (site->summarized) {
+    return iree_ok_status();
+  }
+  site->summarized = true;
+  if (!site->product_available || site->product.module == NULL) {
+    return iree_ok_status();
+  }
+  const loom_module_t* module = site->product.module;
+  const loom_symbol_ref_t kernel_ref = site->product.kernel;
+  if (kernel_ref.module_id != 0 ||
+      kernel_ref.symbol_id >= module->symbols.count) {
+    return iree_ok_status();
+  }
+  const loom_op_t* kernel_op =
+      module->symbols.entries[kernel_ref.symbol_id].defining_op;
+  if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_kernel_body_summary_build(module, kernel_op, arena, &site->summary));
+  if (site->summary.valid) {
+    site->has_static_workgroup_size = loom_kernel_def_static_workgroup_size(
+        module, kernel_op, &site->workgroup_size_static);
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_fusion_build_index_constant(
+    loom_builder_t* builder, int64_t value, loom_location_id_t location,
+    loom_value_id_t* out_value) {
+  loom_op_t* constant_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(value), loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
+      location, &constant_op));
+  *out_value = loom_index_constant_result(constant_op);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_fusion_reserve_symbol(
+    loom_module_t* module, const char* prefix, uint32_t* next_name,
+    loom_symbol_ref_t* out_symbol) {
+  *out_symbol = loom_symbol_ref_null();
+  char text[96];
+  while (true) {
+    iree_snprintf(text, sizeof(text), "%s%u", prefix, (*next_name)++);
+    loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_module_intern_string(
+        module, iree_make_cstring_view(text), &name_id));
+    if (loom_module_find_symbol(module, name_id) != LOOM_SYMBOL_ID_INVALID) {
+      continue;
+    }
+    loom_symbol_id_t symbol_id = LOOM_SYMBOL_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_module_add_symbol(module, name_id, &symbol_id));
+    *out_symbol = (loom_symbol_ref_t){
+        .module_id = 0,
+        .symbol_id = symbol_id,
+    };
+    return iree_ok_status();
+  }
+}
+
+static iree_status_t loom_cmd_fusion_deduplicate_source_symbols(
+    loom_module_t* target_module, loom_module_t* source_module,
+    uint32_t* next_name) {
+  for (iree_host_size_t i = 0; i < source_module->symbols.count; ++i) {
+    const loom_symbol_t* symbol = &source_module->symbols.entries[i];
+    if (symbol->defining_op == NULL ||
+        loom_link_symbol_is_declaration(symbol) ||
+        !loom_link_symbol_has_global_identity(source_module, symbol)) {
+      continue;
+    }
+    const iree_string_view_t name =
+        loom_string_table_get(&source_module->strings, symbol->name_id);
+    const loom_string_id_t existing =
+        loom_module_lookup_string(target_module, name);
+    if (existing == LOOM_STRING_ID_INVALID) {
+      continue;
+    }
+    char suffix[32];
+    while (true) {
+      iree_snprintf(suffix, sizeof(suffix), "$fuse%u", (*next_name)++);
+      char text[512];
+      const iree_host_size_t prefix_length =
+          name.size < sizeof(text) - sizeof(suffix)
+              ? name.size
+              : sizeof(text) - sizeof(suffix);
+      memcpy(text, name.data, prefix_length);
+      const iree_host_size_t suffix_length = strlen(suffix);
+      memcpy(text + prefix_length, suffix, suffix_length);
+      const iree_string_view_t candidate =
+          iree_make_string_view(text, prefix_length + suffix_length);
+      loom_string_id_t fresh_id = LOOM_STRING_ID_INVALID;
+      IREE_RETURN_IF_ERROR(
+          loom_module_intern_string(source_module, candidate, &fresh_id));
+      if (loom_module_find_symbol(source_module, fresh_id) !=
+          LOOM_SYMBOL_ID_INVALID) {
+        continue;
+      }
+      source_module->symbols.entries[i].name_id = fresh_id;
+      break;
+    }
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_fusion_lookup_kernel_op(
+    loom_module_t* module, loom_symbol_ref_t kernel_ref, loom_op_t** out_op) {
+  *out_op = NULL;
+  if (!loom_symbol_ref_is_valid(kernel_ref) ||
+      kernel_ref.symbol_id >= module->symbols.count) {
+    return iree_ok_status();
+  }
+  loom_op_t* op = module->symbols.entries[kernel_ref.symbol_id].defining_op;
+  if (op && loom_kernel_def_isa(op)) {
+    *out_op = op;
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_cmd_fusion_build_linked_kernel(
+    loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
+    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_counts[3],
+    const uint32_t second_counts[3], loom_module_t* plan_module,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
+    uint32_t* next_rename_ordinal, loom_kernel_class_product_t* out_product) {
+  *out_product = (loom_kernel_class_product_t){0};
+  loom_module_t* module_a = first->product.module;
+  loom_module_t* module_b = second->product.module;
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_deduplicate_source_symbols(
+      module_a, module_b, next_rename_ordinal));
+
+  loom_linker_t* linker = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_linker_allocate(plan_module->context,
+                           &(loom_linker_options_t){
+                               .module_name = IREE_SV("launch_fusion"),
+                           },
+                           block_pool, host_allocator, &linker));
+
+  loom_symbol_ref_t* map_a = NULL;
+  loom_symbol_ref_t* map_b = NULL;
+  iree_status_t status = iree_ok_status();
+  if (module_a->symbols.count != 0) {
+    status = iree_arena_allocate_array(arena, module_a->symbols.count,
+                                       sizeof(*map_a), (void**)&map_a);
+  }
+  if (iree_status_is_ok(status) && module_b->symbols.count != 0) {
+    status = iree_arena_allocate_array(arena, module_b->symbols.count,
+                                       sizeof(*map_b), (void**)&map_b);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_linker_add_exact_module(
+        linker, module_a, loom_linker_selected_symbol_target_list_empty(),
+        loom_linker_source_symbol_output_list_empty(),
+        (loom_linker_target_symbol_list_t){
+            .count = module_a->symbols.count,
+            .values = map_a,
+        });
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_linker_add_exact_module(
+        linker, module_b, loom_linker_selected_symbol_target_list_empty(),
+        loom_linker_source_symbol_output_list_empty(),
+        (loom_linker_target_symbol_list_t){
+            .count = module_b->symbols.count,
+            .values = map_b,
+        });
+  }
+  const bool linker_rejected = loom_linker_is_rejected(linker);
+  loom_module_t* linked_module = NULL;
+  if (iree_status_is_ok(status) && !linker_rejected) {
+    status = loom_linker_finish(linker, &linked_module);
+  }
+  loom_linker_free(linker);
+  if (!iree_status_is_ok(status) || linked_module == NULL) {
+    return status;
+  }
+
+  // Map both source kernels into the linked module.
+  loom_op_t* kernel_op_a = NULL;
+  loom_op_t* kernel_op_b = NULL;
+  if (first->product.kernel.symbol_id < module_a->symbols.count) {
+    status = loom_cmd_fusion_lookup_kernel_op(
+        linked_module, map_a[first->product.kernel.symbol_id], &kernel_op_a);
+  }
+  if (iree_status_is_ok(status) &&
+      second->product.kernel.symbol_id < module_b->symbols.count) {
+    status = loom_cmd_fusion_lookup_kernel_op(
+        linked_module, map_b[second->product.kernel.symbol_id], &kernel_op_b);
+  }
+  if (!iree_status_is_ok(status) || !kernel_op_a || !kernel_op_b) {
+    loom_module_free(linked_module);
+    return status;
+  }
+
+  if (!loom_kernel_fusion_contracts_match(linked_module, kernel_op_a,
+                                          kernel_op_b)) {
+    loom_module_free(linked_module);
+    return iree_ok_status();
+  }
+  loom_symbol_ref_t fused_ref = loom_symbol_ref_null();
+  status = loom_cmd_fusion_reserve_symbol(
+      linked_module, "__launch_fusion_kernel_", next_fusion_name, &fused_ref);
+  if (iree_status_is_ok(status)) {
+    const loom_kernel_launch_site_t left = {
+        .kernel_def_op = kernel_op_a,
+        .workgroup_size = first->workgroup_size_static,
+        .workgroup_count = {first_counts[0], first_counts[1], first_counts[2]},
+    };
+    const loom_kernel_launch_site_t right = {
+        .kernel_def_op = kernel_op_b,
+        .workgroup_size = second->workgroup_size_static,
+        .workgroup_count = {second_counts[0], second_counts[1],
+                            second_counts[2]},
+    };
+    status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
+                                      fused_ref, arena);
+  }
+
+  // Project just the fused kernel closure into a standalone product module.
+  loom_module_t* product_module = NULL;
+  loom_symbol_ref_t product_kernel = loom_symbol_ref_null();
+  if (iree_status_is_ok(status) &&
+      fused_ref.symbol_id < linked_module->symbols.count) {
+    const iree_string_view_t fused_name = loom_string_table_get(
+        &linked_module->strings,
+        linked_module->symbols.entries[fused_ref.symbol_id].name_id);
+    const loom_module_t* sources[] = {linked_module};
+    status = loom_link_materialized_modules(
+        sources, IREE_ARRAYSIZE(sources),
+        &(loom_link_options_t){
+            .module_name = IREE_SV("launch_fusion_product"),
+            .root_symbols = {.values = &fused_name, .count = 1},
+            .root_target_symbols = {.values = &product_kernel, .count = 1},
+        },
+        block_pool, host_allocator, &product_module);
+  }
+  loom_module_free(linked_module);
+  if (iree_status_is_ok(status) && product_module != NULL &&
+      loom_symbol_ref_is_valid(product_kernel)) {
+    *out_product = (loom_kernel_class_product_t){
+        .module = product_module,
+        .kernel = product_kernel,
+    };
+  } else {
+    if (product_module != NULL) {
+      loom_module_free(product_module);
+    }
+  }
+  return status;
+}
+
+static iree_status_t loom_cmd_fusion_rewrite_pair(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_rewriter_t* rewriter, loom_cmd_fusion_site_t* first,
+    loom_cmd_fusion_site_t* second, loom_kernel_launch_fusion_kind_t kind,
+    const uint32_t first_counts[3], const uint32_t second_counts[3],
+    const loom_kernel_class_product_t* product, uint32_t* next_entry_name,
+    loom_cmd_launch_fusion_realization_t* out, iree_arena_allocator_t* arena) {
+  const loom_location_id_t location = first->dispatch_op->location;
+
+  loom_symbol_ref_t new_entry_ref = loom_symbol_ref_null();
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_reserve_symbol(
+      module, "__launch_fusion_entry_", next_entry_name, &new_entry_ref));
+  loom_op_t* existing_entry_op =
+      module->symbols.entries[first->entry_ref.symbol_id].defining_op;
+  loom_op_t* second_entry_op =
+      module->symbols.entries[second->entry_ref.symbol_id].defining_op;
+  IREE_ASSERT(loom_kernel_entry_decl_isa(existing_entry_op));
+  IREE_ASSERT(loom_kernel_entry_decl_isa(second_entry_op));
+  const loom_symbol_ref_t target =
+      loom_kernel_entry_decl_target(existing_entry_op);
+  const loom_func_like_t existing_entry =
+      loom_func_like_cast(module, existing_entry_op);
+  loom_kernel_entry_decl_build_flags_t entry_flags = 0;
+  if (loom_symbol_ref_is_valid(target)) {
+    entry_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_TARGET;
+  }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(existing_entry);
+  if (loom_func_like_has_requires(existing_entry)) {
+    entry_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_REQUIRES;
+  }
+  const loom_value_slice_t first_decl_args =
+      loom_kernel_entry_decl_args(existing_entry_op);
+  const loom_value_slice_t second_decl_args =
+      loom_kernel_entry_decl_args(second_entry_op);
+  const iree_host_size_t argument_count =
+      (iree_host_size_t)first_decl_args.count + second_decl_args.count;
+  loom_type_t* argument_types = NULL;
+  if (argument_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, argument_count,
+                                                   sizeof(*argument_types),
+                                                   (void**)&argument_types));
+    for (uint16_t i = 0; i < first_decl_args.count; ++i) {
+      argument_types[i] =
+          loom_module_value_type(module, first_decl_args.values[i]);
+    }
+    for (uint16_t i = 0; i < second_decl_args.count; ++i) {
+      argument_types[first_decl_args.count + i] =
+          loom_module_value_type(module, second_decl_args.values[i]);
+    }
+  }
+  // The entry declaration is a module-level symbol definition.
+  loom_builder_t module_builder;
+  loom_builder_initialize(module, &module->arena, loom_module_block(module),
+                          &module_builder);
+  loom_op_t* entry_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_entry_decl_build(
+      &module_builder, entry_flags, /*retain=*/0, target, new_entry_ref,
+      argument_types, argument_count, requirements, location, &entry_op));
+  loom_builder_t* builder = &rewriter->builder;
+  // Insert the fused dispatch at the second site so values defined in
+  // transparent operations between both original sites dominate every operand.
+  loom_builder_set_before(builder, second->dispatch_op);
+
+  const iree_host_size_t total_arguments =
+      first->arguments.count + second->arguments.count;
+  loom_value_id_t* arguments = NULL;
+  if (total_arguments != 0) {
+    IREE_RETURN_IF_ERROR(
+        iree_arena_allocate_array(rewriter->arena, total_arguments,
+                                  sizeof(*arguments), (void**)&arguments));
+    if (first->arguments.count != 0) {
+      memcpy(arguments, first->arguments.values,
+             first->arguments.count * sizeof(*arguments));
+    }
+    if (second->arguments.count != 0) {
+      memcpy(arguments + first->arguments.count, second->arguments.values,
+             second->arguments.count * sizeof(*arguments));
+    }
+  }
+
+  loom_value_id_t counts[3] = {
+      LOOM_VALUE_ID_INVALID,
+      LOOM_VALUE_ID_INVALID,
+      LOOM_VALUE_ID_INVALID,
+  };
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+    const bool had_count[3] = {
+        first->counts.count > 0,
+        first->counts.count > 1,
+        first->counts.count > 2,
+    };
+    for (uint8_t dimension = 0; dimension < 3; ++dimension) {
+      if (had_count[dimension]) {
+        counts[dimension] = first->counts.values[dimension];
+      } else {
+        IREE_RETURN_IF_ERROR(loom_cmd_fusion_build_index_constant(
+            builder, 1, location, &counts[dimension]));
+      }
+    }
+  } else {
+    const uint64_t total_a =
+        (uint64_t)first_counts[0] * first_counts[1] * first_counts[2];
+    const uint64_t total_b =
+        (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
+    const uint64_t total = total_a + total_b;
+    if (total > UINT32_MAX) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(loom_cmd_fusion_build_index_constant(
+        builder, (int64_t)total, location, &counts[0]));
+    IREE_RETURN_IF_ERROR(
+        loom_cmd_fusion_build_index_constant(builder, 1, location, &counts[1]));
+    IREE_RETURN_IF_ERROR(
+        loom_cmd_fusion_build_index_constant(builder, 1, location, &counts[2]));
+  }
+  (void)facts;
+
+  loom_op_t* new_dispatch = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_dispatch_build(
+      builder, new_entry_ref, counts, IREE_ARRAYSIZE(counts), arguments,
+      total_arguments, first->workgroup_size.values,
+      first->workgroup_size.count, location, &new_dispatch));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, second->dispatch_op));
+  IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, first->dispatch_op));
+
+  if (out->kernel_count >= out->kernel_capacity) {
+    const iree_host_size_t new_capacity =
+        out->kernel_capacity == 0 ? 16 : out->kernel_capacity * 2;
+    loom_cmd_launch_fusion_kernel_t* grown = NULL;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, new_capacity, sizeof(*grown), (void**)&grown));
+    if (out->kernel_count != 0) {
+      memcpy(grown, out->kernels, out->kernel_count * sizeof(*grown));
+    }
+    out->kernels = grown;
+    out->kernel_capacity = new_capacity;
+  }
+  out->kernels[out->kernel_count++] = (loom_cmd_launch_fusion_kernel_t){
+      .entry = new_entry_ref,
+      .product = *product,
+      .launches_replaced = 2,
+  };
+  return iree_ok_status();
+}
+
+static loom_kernel_launch_site_t loom_cmd_fusion_endpoint(
+    const loom_cmd_fusion_site_t* site, const uint32_t counts[3]) {
+  return (loom_kernel_launch_site_t){
+      .launch_op = site->dispatch_op,
+      .arguments = site->arguments,
+      .body = site->summary,
+      .has_static_geometry =
+          site->has_static_workgroup_size && !site->workgroup_size.count,
+      .workgroup_count = {counts[0], counts[1], counts[2]},
+      .workgroup_size = site->workgroup_size_static};
+}
+
+static iree_status_t loom_cmd_launch_fusion_realize_pair(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    const loom_target_facts_t* target_facts, loom_cmd_fusion_site_t* first,
+    loom_cmd_fusion_site_t* second, loom_rewriter_t* rewriter,
+    loom_cmd_launch_fusion_source_t const* source,
+    iree_diagnostic_emitter_t diagnostic_emitter,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
+    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
+    uint32_t* next_entry_name, uint32_t* next_rename_ordinal,
+    loom_cmd_launch_fusion_realization_t* out,
+    loom_cmd_launch_fusion_row_t* row, bool* out_fused) {
+  *out_fused = false;
+  ++out->candidates_considered;
+  *row = (loom_cmd_launch_fusion_row_t){
+      .kind = LOOM_KERNEL_LAUNCH_FUSION_NONE,
+      .reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE,
+      .first_idiom = first->summary.valid ? first->summary.idiom
+                                          : LOOM_KERNEL_BODY_IDIOM_UNKNOWN,
+      .second_idiom = second->summary.valid ? second->summary.idiom
+                                            : LOOM_KERNEL_BODY_IDIOM_UNKNOWN,
+      .shape_class = LOOM_CMD_LAUNCH_FUSION_SHAPE_UNKNOWN,
+  };
+
+  uint32_t first_counts[3] = {1, 1, 1};
+  uint32_t second_counts[3] = {1, 1, 1};
+  if (!loom_cmd_fusion_site_counts_are_direct(module, facts, first,
+                                              first_counts) ||
+      !loom_cmd_fusion_site_counts_are_direct(module, facts, second,
+                                              second_counts)) {
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_GEOMETRY_MISMATCH;
+    ++out->rejected;
+    return iree_ok_status();
+  }
+  if (!first->has_source || !second->has_source) {
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_BODY_UNAVAILABLE;
+    ++out->rejected;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_ensure_site_product(
+      module, facts, source, diagnostic_emitter, block_pool, arena,
+      host_allocator, first));
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_ensure_site_product(
+      module, facts, source, diagnostic_emitter, block_pool, arena,
+      host_allocator, second));
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_ensure_site_summary(first, arena));
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_ensure_site_summary(second, arena));
+
+  row->first_idiom = first->summary.valid ? first->summary.idiom
+                                          : LOOM_KERNEL_BODY_IDIOM_UNKNOWN;
+  row->second_idiom = second->summary.valid ? second->summary.idiom
+                                            : LOOM_KERNEL_BODY_IDIOM_UNKNOWN;
+  const loom_kernel_launch_site_t a =
+      loom_cmd_fusion_endpoint(first, first_counts);
+  const loom_kernel_launch_site_t b =
+      loom_cmd_fusion_endpoint(second, second_counts);
+  loom_kernel_launch_fusion_candidate_t candidate;
+  loom_kernel_launch_classify_pair(facts, &a, &b, &candidate);
+  loom_kernel_fusion_decision_t policy_decision;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_evaluate(
+      target_facts, &a, &b, &candidate, &policy_decision));
+  row->shape_class = policy_decision.shape_class;
+  const loom_kernel_launch_fusion_kind_t kind = candidate.kind;
+  if (!policy_decision.allowed) {
+    row->reason = policy_decision.reason;
+    row->provider = iree_string_view_empty();
+    row->match = policy_decision.match;
+    ++out->rejected;
+    return iree_ok_status();
+  }
+  row->match = policy_decision.match;
+  row->structural_hash = policy_decision.structural_hash;
+  row->provider = policy_decision.provider != NULL
+                      ? policy_decision.provider->name
+                      : iree_string_view_empty();
+
+  loom_kernel_class_product_t fused_product = {0};
+  iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
+      first, second, kind, first_counts, second_counts, module, block_pool,
+      arena, host_allocator, next_fusion_name, next_rename_ordinal,
+      &fused_product);
+  if (!iree_status_is_ok(link_status)) {
+    loom_kernel_class_product_deinitialize(&fused_product);
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;
+    ++out->rejected;
+    return link_status;
+  }
+  if (fused_product.module == NULL) {
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;
+    ++out->rejected;
+    return iree_ok_status();
+  }
+
+  iree_status_t status = loom_cmd_fusion_rewrite_pair(
+      module, facts, rewriter, first, second, kind, first_counts, second_counts,
+      &fused_product, next_entry_name, out, arena);
+  if (!iree_status_is_ok(status)) {
+    loom_kernel_class_product_deinitialize(&fused_product);
+    return status;
+  }
+  first->consumed = true;
+  second->consumed = true;
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+    ++out->vertical_fused;
+  } else {
+    ++out->horizontal_fused;
+  }
+  row->kind = kind;
+  row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
+  row->fused = true;
+  row->launches_saved = 1;
+  out->changed = true;
+  *out_fused = true;
+  return iree_ok_status();
+}
+
+iree_status_t loom_cmd_launch_fusion_realize(
+    loom_module_t* module, loom_op_t* const* root_ops,
+    iree_host_size_t root_count, const loom_value_fact_table_t* facts,
+    const loom_cmd_launch_fusion_source_t* source,
+    iree_diagnostic_emitter_t diagnostic_emitter,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
+    iree_allocator_t host_allocator, bool* out_valid,
+    loom_cmd_launch_fusion_realization_t* out_realization) {
+  IREE_ASSERT_ARGUMENT(module);
+  IREE_ASSERT_ARGUMENT(facts);
+  IREE_ASSERT_ARGUMENT(scratch_arena);
+  IREE_ASSERT_ARGUMENT(out_valid);
+  IREE_ASSERT_ARGUMENT(out_realization);
+  *out_realization = (loom_cmd_launch_fusion_realization_t){0};
+  *out_valid = true;
+  if (root_count == 0 || source == NULL || source->provider.publish == NULL ||
+      source->environment == NULL || source->source_definitions == NULL) {
+    return iree_ok_status();
+  }
+
+  loom_cmd_fusion_site_t* sites = NULL;
+  iree_host_size_t site_count = 0;
+  iree_host_size_t site_capacity = 0;
+  loom_op_t** unique_roots = NULL;
+  iree_host_size_t unique_root_count = 0;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, root_count, sizeof(*unique_roots), (void**)&unique_roots));
+  for (iree_host_size_t i = 0; i < root_count; ++i) {
+    bool duplicate = false;
+    for (iree_host_size_t j = 0; j < unique_root_count; ++j) {
+      if (unique_roots[j] == root_ops[i]) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      unique_roots[unique_root_count++] = root_ops[i];
+    }
+  }
+  for (iree_host_size_t i = 0; i < unique_root_count; ++i) {
+    const loom_func_like_t function = loom_func_like_cast(module, root_ops[i]);
+    if (!loom_func_like_isa(function)) {
+      continue;
+    }
+    loom_region_t* body = loom_func_like_body(function);
+    if (!body) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_cmd_fusion_collect_dispatches(
+        body, scratch_arena, &sites, &site_count, &site_capacity));
+  }
+  out_realization->sites_visited = (int64_t)site_count;
+  if (site_count == 0) {
+    return iree_ok_status();
+  }
+
+  // Resolve indexed source symbols for each dispatch entry.
+  for (iree_host_size_t i = 0; i < site_count; ++i) {
+    loom_cmd_fusion_site_t* site = &sites[i];
+    if (!loom_symbol_ref_is_valid(site->entry_ref) ||
+        site->entry_ref.module_id != 0 ||
+        site->entry_ref.symbol_id >= module->symbols.count) {
+      continue;
+    }
+    const loom_op_t* entry_op =
+        module->symbols.entries[site->entry_ref.symbol_id].defining_op;
+    if (!entry_op || !loom_kernel_entry_decl_isa(entry_op)) {
+      continue;
+    }
+    if (site->entry_ref.symbol_id >= source->source_definition_count) {
+      continue;
+    }
+    const iree_host_size_t source_ordinal =
+        source->source_definitions[site->entry_ref.symbol_id];
+    if (source_ordinal == LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+      continue;
+    }
+    site->source_symbol_ordinal = source_ordinal;
+    site->has_source = true;
+  }
+
+  // Collect adjacent dispatch pairs per block separated only by transparent
+  // pure operations.
+  uint32_t* pair_first = NULL;
+  uint32_t* pair_second = NULL;
+  iree_host_size_t pair_count = 0;
+  const iree_host_size_t pair_capacity = site_count;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, pair_capacity, sizeof(*pair_first), (void**)&pair_first));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(scratch_arena, pair_capacity,
+                                                 sizeof(*pair_second),
+                                                 (void**)&pair_second));
+  for (iree_host_size_t block_cursor = 0; block_cursor < site_count;) {
+    const loom_block_t* block = sites[block_cursor].block;
+    iree_host_size_t block_end = block_cursor;
+    while (block_end < site_count && sites[block_end].block == block) {
+      ++block_end;
+    }
+    uint32_t previous = UINT32_MAX;
+    for (uint32_t ordinal = (uint32_t)block_cursor;
+         ordinal < (uint32_t)block_end; ++ordinal) {
+      if (previous != UINT32_MAX) {
+        bool transparent = true;
+        for (const loom_op_t* op = sites[previous].dispatch_op->next_op;
+             op != NULL && op != sites[ordinal].dispatch_op; op = op->next_op) {
+          if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+            continue;
+          }
+          if (op->region_count != 0 || op->successor_count != 0 ||
+              loom_func_call_isa(op)) {
+            transparent = false;
+            break;
+          }
+          if (loom_buffer_alloca_isa(op) || loom_view_alloca_isa(op)) {
+            continue;
+          }
+          const loom_trait_flags_t traits =
+              loom_op_effective_traits(module, op);
+          if (iree_any_bit_set(traits, LOOM_TRAIT_READS_MEMORY |
+                                           LOOM_TRAIT_WRITES_MEMORY |
+                                           LOOM_TRAIT_UNKNOWN_EFFECTS |
+                                           LOOM_TRAIT_NON_DETERMINISTIC |
+                                           LOOM_TRAIT_MEMORY_FENCE |
+                                           LOOM_TRAIT_TERMINATOR)) {
+            transparent = false;
+            break;
+          }
+        }
+        if (transparent) {
+          IREE_ASSERT_LT(pair_count, pair_capacity);
+          pair_first[pair_count] = previous;
+          pair_second[pair_count] = ordinal;
+          ++pair_count;
+        }
+      }
+      previous = ordinal;
+    }
+    block_cursor = block_end;
+  }
+
+  loom_symbol_fact_table_t symbol_facts;
+  loom_symbol_fact_table_initialize(&symbol_facts, scratch_arena);
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, scratch_arena);
+  uint32_t next_fusion_name = 0;
+  uint32_t next_entry_name = 0;
+  uint32_t next_rename_ordinal = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < pair_count && iree_status_is_ok(status);
+       ++i) {
+    loom_cmd_fusion_site_t* first = &sites[pair_first[i]];
+    loom_cmd_fusion_site_t* second = &sites[pair_second[i]];
+    if (first->consumed || second->consumed) {
+      continue;
+    }
+    bool fused = false;
+    loom_cmd_launch_fusion_row_t row = {0};
+    const loom_target_facts_t* target_facts = NULL;
+    if (first->has_source && second->has_source) {
+      const loom_op_t* lhs =
+          module->symbols.entries[first->entry_ref.symbol_id].defining_op;
+      const loom_op_t* rhs =
+          module->symbols.entries[second->entry_ref.symbol_id].defining_op;
+      if (!loom_kernel_fusion_contracts_match(module, lhs, rhs)) {
+        row.reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH;
+        ++out_realization->candidates_considered;
+        ++out_realization->rejected;
+      } else {
+        const loom_symbol_ref_t target = loom_kernel_entry_decl_target(lhs);
+        if (loom_symbol_ref_is_valid(target)) {
+          const loom_symbol_facts_base_t* base = NULL;
+          status = loom_symbol_fact_table_lookup_ref(&symbol_facts, module,
+                                                     target, &base);
+          if (!iree_status_is_ok(status)) {
+            break;
+          }
+          const loom_target_symbol_facts_t* sf =
+              loom_target_symbol_facts_cast(base);
+          if (sf) {
+            target_facts = sf->projection;
+          }
+        }
+      }
+    }
+    if (row.reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE) {
+      status = loom_cmd_launch_fusion_realize_pair(
+          module, facts, target_facts, first, second, &rewriter, source,
+          diagnostic_emitter, block_pool, scratch_arena, host_allocator,
+          &next_fusion_name, &next_entry_name, &next_rename_ordinal,
+          out_realization, &row, &fused);
+    }
+    if (iree_status_is_ok(status)) {
+      if (out_realization->row_count >= out_realization->row_capacity) {
+        const iree_host_size_t new_capacity =
+            out_realization->row_capacity == 0
+                ? 64
+                : out_realization->row_capacity * 2;
+        loom_cmd_launch_fusion_row_t* grown = NULL;
+        status = iree_arena_allocate_array(scratch_arena, new_capacity,
+                                           sizeof(*grown), (void**)&grown);
+        if (iree_status_is_ok(status)) {
+          if (out_realization->row_count != 0) {
+            memcpy(grown, out_realization->rows,
+                   out_realization->row_count * sizeof(*grown));
+          }
+          out_realization->rows = grown;
+          out_realization->row_capacity = new_capacity;
+        }
+      }
+      if (iree_status_is_ok(status)) {
+        out_realization->rows[out_realization->row_count++] = row;
+      }
+    }
+  }
+  loom_rewriter_deinitialize(&rewriter);
+
+  if (iree_status_is_ok(status) && out_realization->changed) {
+    // Retire any class products that were not consumed; fused products have
+    // been transferred into the realization.
+    for (iree_host_size_t i = 0; i < site_count; ++i) {
+      loom_kernel_class_product_deinitialize(&sites[i].product);
+    }
+    out_realization->symbol_count = module->symbols.count;
+    if (out_realization->symbol_count != 0) {
+      status = iree_arena_allocate_array(
+          scratch_arena, out_realization->symbol_count,
+          sizeof(*out_realization->kernel_by_symbol),
+          (void**)&out_realization->kernel_by_symbol);
+      if (iree_status_is_ok(status)) {
+        memset(out_realization->kernel_by_symbol, 0,
+               out_realization->symbol_count *
+                   sizeof(*out_realization->kernel_by_symbol));
+        for (iree_host_size_t i = 0; i < out_realization->kernel_count; ++i) {
+          const loom_cmd_launch_fusion_kernel_t* kernel =
+              &out_realization->kernels[i];
+          if (loom_symbol_ref_is_valid(kernel->entry) &&
+              kernel->entry.symbol_id < out_realization->symbol_count) {
+            out_realization->kernel_by_symbol[kernel->entry.symbol_id] = kernel;
+          }
+        }
+      }
+    }
+    if (!iree_status_is_ok(status)) {
+      // Roll back products on allocation failure.
+      loom_cmd_launch_fusion_realization_deinitialize(out_realization);
+    }
+  } else if (iree_status_is_ok(status)) {
+    for (iree_host_size_t i = 0; i < site_count; ++i) {
+      loom_kernel_class_product_deinitialize(&sites[i].product);
+    }
+  } else {
+    for (iree_host_size_t i = 0; i < site_count; ++i) {
+      loom_kernel_class_product_deinitialize(&sites[i].product);
+    }
+    loom_cmd_launch_fusion_realization_deinitialize(out_realization);
+  }
+  if (iree_status_is_ok(status)) {
+    *out_valid = true;
+  }
+  return status;
+}
+
+void loom_cmd_launch_fusion_realization_deinitialize(
+    loom_cmd_launch_fusion_realization_t* realization) {
+  if (!realization) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < realization->kernel_count; ++i) {
+    loom_kernel_class_product_deinitialize(&realization->kernels[i].product);
+  }
+  memset(realization, 0, sizeof(*realization));
+}

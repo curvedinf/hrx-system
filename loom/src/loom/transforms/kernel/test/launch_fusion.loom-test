@@ -1,0 +1,389 @@
+// RUN: pass launch-fusion
+
+kernel.def @produce() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%input: buffer, %mid: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%mid: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) launch() {
+  kernel.launch @produce(%input, %mid) : (buffer, buffer)
+  kernel.launch @consume(%mid, %output) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @produce() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%input: buffer, %mid: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%mid: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) launch() {
+  kernel.launch @__launch_fusion_0(%input, %mid, %mid, %output) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %25 = index.constant 1 : index
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 64 : index
+  %29 = index.constant 1 : index
+  %30 = index.constant 1 : index
+  kernel.launch.config workgroups(%25, %26, %27) workgroup_size(%28, %29, %30) : index
+} launch(%21: buffer, %22: buffer, %23: buffer, %24: buffer) {
+  %origin$31 = index.constant 0 : offset
+  %group$32 = kernel.workitem.id<x> : index
+  %in$33 = buffer.view %21[%origin$31] : buffer -> view<64xi32>
+  %out$34 = buffer.view %22[%origin$31] : buffer -> view<64xi32>
+  %value$35 = view.load %in$33[%group$32] : view<64xi32> -> i32
+  view.store %value$35, %out$34[%group$32] : i32, view<64xi32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %origin$36 = index.constant 0 : offset
+  %group$37 = kernel.workitem.id<x> : index
+  %in$38 = buffer.view %23[%origin$36] : buffer -> view<64xi32>
+  %out$39 = buffer.view %24[%origin$36] : buffer -> view<64xi32>
+  %value$40 = view.load %in$38[%group$37] : view<64xi32> -> i32
+  view.store %value$40, %out$39[%group$37] : i32, view<64xi32>
+  kernel.return
+}
+
+// ====
+// RUN: pass launch-fusion
+
+kernel.def @copy_rows() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @horizontal(%input: buffer, %first: buffer, %second: buffer) launch() {
+  %read, %left, %right = buffer.assume.noalias %input, %first, %second : buffer, buffer, buffer
+  kernel.launch @copy_rows(%read, %left) : (buffer, buffer)
+  kernel.launch @copy_rows(%read, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @copy_rows() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @horizontal(%input: buffer, %first: buffer, %second: buffer) launch() {
+  %read, %left, %right = buffer.assume.noalias %input, %first, %second : buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%read, %left, %read, %right) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %19 = index.constant 4 : index
+  %20 = index.constant 1 : index
+  %21 = index.constant 1 : index
+  %22 = index.constant 1 : index
+  %23 = index.constant 1 : index
+  %24 = index.constant 1 : index
+  kernel.launch.config workgroups(%19, %20, %21) workgroup_size(%22, %23, %24) : index
+} launch(%15: buffer, %16: buffer, %17: buffer, %18: buffer) {
+  %25 = kernel.workgroup.id<x> : index
+  %26 = index.constant 2 : index
+  %27 = index.cmp ult, %25, %26 : index
+  scf.if %27 {
+    %28 = index.assume %25 [range(%25, 0, 1)] : index
+    %origin = index.constant 0 : offset
+    %in = buffer.view %15[%origin] : buffer -> view<2xi32>
+    %out = buffer.view %16[%origin] : buffer -> view<2xi32>
+    %value = view.load %in[%28] : view<2xi32> -> i32
+    view.store %value, %out[%28] : i32, view<2xi32>
+  } else {
+    %34 = index.sub %25, %26 : index
+    %35 = index.assume %34 [range(%34, 0, 1)] : index
+    %origin = index.constant 0 : offset
+    %in = buffer.view %17[%origin] : buffer -> view<2xi32>
+    %out = buffer.view %18[%origin] : buffer -> view<2xi32>
+    %value = view.load %in[%35] : view<2xi32> -> i32
+    view.store %value, %out[%35] : i32, view<2xi32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: pass launch-fusion
+
+kernel.def @produce_small() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%input: buffer, %mid: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %input[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %mid[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+kernel.def @consume_large() {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%mid: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %mid[%origin] : buffer -> view<4xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<4xi32>
+  %value = view.load %in[%group] : view<4xi32> -> i32
+  view.store %value, %out[%group] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def public @geometry_mismatch(%input: buffer, %mid: buffer, %output: buffer) launch() {
+  kernel.launch @produce_small(%input, %mid) : (buffer, buffer)
+  kernel.launch @consume_large(%mid, %output) : (buffer, buffer)
+  command.return
+}
+
+// ====
+// RUN: pass launch-fusion
+
+kernel.def @copy_same() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @horizontal_alias_conflict(%input: buffer, %target: buffer) launch() {
+  kernel.launch @copy_same(%input, %target) : (buffer, buffer)
+  kernel.launch @copy_same(%input, %target) : (buffer, buffer)
+  command.return
+}
+
+// ====
+// RUN: pass launch-fusion
+
+kernel.def @copy_a() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+kernel.def @copy_b() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @different_callee_fallback(%input: buffer, %first: buffer, %second: buffer) launch() {
+  kernel.launch @copy_a(%input, %first) : (buffer, buffer)
+  kernel.launch @copy_b(%input, %second) : (buffer, buffer)
+  command.return
+}
+
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+kernel.def @produce() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%input: buffer, %mid: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%mid: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%origin] : buffer -> view<64xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out[%group] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) launch() {
+  kernel.launch @produce(%input, %mid) : (buffer, buffer)
+  kernel.launch @consume(%mid, %output) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"statistics":{"sites-visited":2,"candidates-considered":1,"vertical-fused":1,"horizontal-fused":0,"rejected":0}*
+CHECK: *{"category":"launch-fusion","kind":"vertical","reason":"none","first_idiom":"row-elementwise","second_idiom":"row-elementwise","outcome":"fused"}*
+// ====
+// RUN: with-checks pass launch-fusion
+
+kernel.def @produce() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%input: buffer, %mid: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %input[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %mid[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c2, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%mid: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %in = buffer.view %mid[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %output[%origin] : buffer -> view<2xi32>
+  %last = index.constant 1 : index
+  %peer = index.sub %last, %group : index
+  %value = view.load %in[%peer] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) launch() {
+  kernel.launch @produce(%input, %mid) : (buffer, buffer)
+  kernel.launch @consume(%mid, %output) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @produce(*
+CHECK: *kernel.launch @consume(*
+CHECK-NOT: *__launch_fusion*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+kernel.def @copy_rows() {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  kernel.launch.config workgroups(%c1, %c1, %c2) workgroup_size(%c1, %c1, %c1) : index
+} launch(%source: buffer, %target: buffer) {
+  %origin = index.constant 0 : offset
+  %group = kernel.workgroup.id<z> : index
+  %in = buffer.view %source[%origin] : buffer -> view<2xi32>
+  %out = buffer.view %target[%origin] : buffer -> view<2xi32>
+  %value = view.load %in[%group] : view<2xi32> -> i32
+  view.store %value, %out[%group] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public @horizontal(%input: buffer, %first: buffer, %second: buffer) launch() {
+  %read, %left, %right = buffer.assume.noalias %input, %first, %second : buffer, buffer, buffer
+  kernel.launch @copy_rows(%read, %left) : (buffer, buffer)
+  kernel.launch @copy_rows(%read, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion*
+CHECK: *index.constant 4 : index
+CHECK: *index.cmp ult,*
+CHECK: *index.sub*
+CHECK: *index.assume *
+CHECK: *view.store *

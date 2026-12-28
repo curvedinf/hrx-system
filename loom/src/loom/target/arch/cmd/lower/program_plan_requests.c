@@ -320,3 +320,67 @@ iree_status_t loom_cmd_program_plan_publish_generated_kernel_requests(
   }
   return iree_ok_status();
 }
+
+iree_status_t loom_cmd_program_plan_publish_fusion_kernel_requests(
+    loom_cmd_program_plan_t* plan, const loom_module_t* plan_module,
+    const loom_cmd_launch_fusion_realization_t* realization,
+    loom_cmd_program_kernel_request_sink_t sink,
+    loom_cmd_program_kernel_site_root_t* roots, iree_host_size_t root_count,
+    iree_arena_allocator_t* scratch_arena) {
+  IREE_ASSERT_ARGUMENT(plan);
+  IREE_ASSERT_ARGUMENT(plan_module);
+  IREE_ASSERT_ARGUMENT(realization);
+  IREE_ASSERT_ARGUMENT(sink.publish);
+  IREE_ASSERT_ARGUMENT(roots);
+  IREE_ASSERT_GT(root_count, 0u);
+  IREE_ASSERT_ARGUMENT(scratch_arena);
+  if (realization->kernel_count == 0) {
+    return iree_ok_status();
+  }
+
+  uint32_t* requirement_by_symbol = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      scratch_arena, plan_module->symbols.count, sizeof(*requirement_by_symbol),
+      (void**)&requirement_by_symbol));
+  memset(requirement_by_symbol, 0xFF,
+         plan_module->symbols.count * sizeof(*requirement_by_symbol));
+
+  for (iree_host_size_t root_ordinal = 0; root_ordinal < root_count;
+       ++root_ordinal) {
+    loom_cmd_program_kernel_site_root_t* root = &roots[root_ordinal];
+    IREE_ASSERT(root->schedule->command_count == 0 ||
+                root->requirement_indices != NULL);
+    for (iree_host_size_t command_ordinal = 0;
+         command_ordinal < root->schedule->command_count; ++command_ordinal) {
+      const loom_cmd_schedule_command_t* command =
+          &root->schedule->commands[command_ordinal];
+      if (command->kind == LOOM_CMD_SCHEDULE_COMMAND_KIND_TIMESTAMP) {
+        continue;
+      }
+      const loom_cmd_launch_fusion_kernel_t* fused =
+          loom_cmd_launch_fusion_realization_lookup(realization,
+                                                    command->callee);
+      if (fused == NULL) {
+        continue;
+      }
+      uint32_t requirement_index =
+          requirement_by_symbol[command->callee.symbol_id];
+      if (requirement_index == UINT32_MAX) {
+        const loom_op_t* declaration_op =
+            plan_module->symbols.entries[command->callee.symbol_id].defining_op;
+        IREE_ASSERT(loom_kernel_entry_decl_isa(declaration_op));
+        requirement_index = loom_cmd_program_plan_append_source_requirement(
+            plan, declaration_op);
+        requirement_by_symbol[command->callee.symbol_id] = requirement_index;
+        const loom_cmd_program_kernel_request_t request = {
+            .entry_requirement_index = requirement_index,
+            .kind = LOOM_CMD_PROGRAM_KERNEL_REQUEST_KIND_GENERATED,
+            .source.generated = &fused->product,
+        };
+        IREE_RETURN_IF_ERROR(sink.publish(sink.user_data, &request));
+      }
+      root->requirement_indices[command_ordinal] = requirement_index;
+    }
+  }
+  return iree_ok_status();
+}

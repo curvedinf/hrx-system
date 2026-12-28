@@ -1,0 +1,172 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Command-plan realization of adjacent dispatch fusion.
+//
+// After command normalization, compatible adjacent kernel.dispatch sites with static
+// geometry are fused by materializing their exact kernel class products,
+// cloning both bodies into a generated kernel definition, and replacing the
+// two dispatches with one dispatch whose entry is published as an
+// independently closed generated source product.
+
+#ifndef LOOM_TARGET_ARCH_CMD_LOWER_LAUNCH_FUSION_REALIZATION_H_
+#define LOOM_TARGET_ARCH_CMD_LOWER_LAUNCH_FUSION_REALIZATION_H_
+
+#include "iree/base/api.h"
+#include "iree/base/internal/arena.h"
+#include "loom/analysis/kernel_fusion_policy.h"
+#include "loom/analysis/kernel_launch_graph.h"
+#include "loom/error/emitter.h"
+#include "loom/ir/module.h"
+#include "loom/link/materialization_environment.h"
+#include "loom/transforms/kernel/kernel_class_materializer.h"
+#include "loom/transforms/kernel/kernel_request_producer.h"
+#include "loom/util/fact_table.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Shape class is shared with the target-independent fusion policy.
+typedef loom_kernel_fusion_shape_class_t loom_cmd_launch_fusion_shape_class_t;
+
+#define LOOM_CMD_LAUNCH_FUSION_SHAPE_UNKNOWN LOOM_KERNEL_FUSION_SHAPE_UNKNOWN
+#define LOOM_CMD_LAUNCH_FUSION_SHAPE_SINGLE_WORKGROUP \
+  LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP
+#define LOOM_CMD_LAUNCH_FUSION_SHAPE_ROW_SMALL \
+  LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL
+#define LOOM_CMD_LAUNCH_FUSION_SHAPE_ROW_LARGE \
+  LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE
+#define LOOM_CMD_LAUNCH_FUSION_SHAPE_TILED LOOM_KERNEL_FUSION_SHAPE_TILED
+
+// One visited adjacent launch-pair decision.
+typedef struct loom_cmd_launch_fusion_row_t {
+  // Selected fusion kind, or NONE for a rejected/skipped pair.
+  loom_kernel_launch_fusion_kind_t kind;
+  // Rejection or fallback reason, or NONE when fused.
+  loom_kernel_launch_fusion_reason_t reason;
+  // Inferred first and second body idioms.
+  loom_kernel_body_idiom_t first_idiom;
+  loom_kernel_body_idiom_t second_idiom;
+  // Inferred shape class for the pair.
+  loom_cmd_launch_fusion_shape_class_t shape_class;
+  // Canonical structural match class selected by the matcher.
+  loom_kernel_fusion_match_t match;
+  // Provider name selected for the fused variant, empty on fallback.
+  iree_string_view_t provider;
+  // Canonical structural identity of the pair.
+  uint64_t structural_hash;
+  // True when the pair was rewritten into one fused dispatch.
+  bool fused;
+  // Number of dispatches eliminated by the decision.
+  uint32_t launches_saved;
+} loom_cmd_launch_fusion_row_t;
+
+// One generated fused kernel product bound to a plan-module entry declaration.
+typedef struct loom_cmd_launch_fusion_kernel_t {
+  // Generated plan-module kernel.entry.decl symbol replaced at launch sites.
+  loom_symbol_ref_t entry;
+
+  // Independently closed source product containing the fused kernel.
+  loom_kernel_class_product_t product;
+
+  // Number of original dispatches replaced by this generated entry.
+  uint32_t launches_replaced;
+} loom_cmd_launch_fusion_kernel_t;
+
+// Generated fusion products and decision statistics for one plan build.
+typedef struct loom_cmd_launch_fusion_realization_t {
+  // Scratch-backed generated products in construction order.
+  loom_cmd_launch_fusion_kernel_t* kernels;
+
+  // Number of entries in |kernels|.
+  iree_host_size_t kernel_count;
+
+  // Allocated entries in |kernels|.
+  iree_host_size_t kernel_capacity;
+
+  // O(1) generated-product lookup by plan-module symbol ID.
+  const loom_cmd_launch_fusion_kernel_t** kernel_by_symbol;
+
+  // Number of entries in |kernel_by_symbol|.
+  iree_host_size_t symbol_count;
+
+  // True when any dispatch was rewritten.
+  bool changed;
+
+  // Scratch-backed decision rows in visitation order.
+  loom_cmd_launch_fusion_row_t* rows;
+
+  // Number of entries in |rows|.
+  iree_host_size_t row_count;
+
+  // Allocated entries in |rows|.
+  iree_host_size_t row_capacity;
+
+  // Decision statistics for diagnostics and reporting.
+  int64_t sites_visited;
+  int64_t candidates_considered;
+  int64_t vertical_fused;
+  int64_t horizontal_fused;
+  int64_t rejected;
+
+} loom_cmd_launch_fusion_realization_t;
+
+// Source hooks required to materialize candidate kernel class products.
+typedef struct loom_cmd_launch_fusion_source_t {
+  // Indexed kernel request provider.
+  loom_kernel_request_provider_t provider;
+
+  // Invocation environment providing diagnostics and specialization.
+  const loom_link_plan_materialization_environment_t* environment;
+
+  // Dense source-definition projection by plan-module symbol ID.
+  const iree_host_size_t* source_definitions;
+
+  // Number of entries in |source_definitions|.
+  iree_host_size_t source_definition_count;
+
+  // Bounded semantic class collection policy.
+  loom_kernel_class_collection_options_t collection_options;
+} loom_cmd_launch_fusion_source_t;
+
+// Fuses eligible adjacent dispatches in |root_ops|.
+//
+// |facts| must describe the normalized plan module. Requires |source| and its
+// provider; when absent the function returns without changing the module.
+// Generated products remain owned by |out_realization| until deinitialization.
+// Candidate materialization failures leave the original dispatches untouched.
+iree_status_t loom_cmd_launch_fusion_realize(
+    loom_module_t* module, loom_op_t* const* root_ops,
+    iree_host_size_t root_count, const loom_value_fact_table_t* facts,
+    const loom_cmd_launch_fusion_source_t* source,
+    iree_diagnostic_emitter_t diagnostic_emitter,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
+    iree_allocator_t host_allocator, bool* out_valid,
+    loom_cmd_launch_fusion_realization_t* out_realization);
+
+// Returns the generated fusion kernel bound to |entry|, or NULL.
+static inline const loom_cmd_launch_fusion_kernel_t*
+loom_cmd_launch_fusion_realization_lookup(
+    const loom_cmd_launch_fusion_realization_t* realization,
+    loom_symbol_ref_t entry) {
+  if (realization == NULL || !loom_symbol_ref_is_valid(entry) ||
+      entry.module_id != 0 || entry.symbol_id >= realization->symbol_count ||
+      realization->kernel_by_symbol == NULL) {
+    return NULL;
+  }
+  return realization->kernel_by_symbol[entry.symbol_id];
+}
+
+// Releases every generated source product and resets |realization|.
+void loom_cmd_launch_fusion_realization_deinitialize(
+    loom_cmd_launch_fusion_realization_t* realization);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // LOOM_TARGET_ARCH_CMD_LOWER_LAUNCH_FUSION_REALIZATION_H_

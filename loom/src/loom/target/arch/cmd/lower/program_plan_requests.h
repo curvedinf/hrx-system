@@ -12,6 +12,7 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 #include "loom/target/arch/cmd/lower/launch_count_realization.h"
+#include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
 #include "loom/target/arch/cmd/lower/program_plan.h"
 #include "loom/target/arch/cmd/lower/schedule.h"
 #include "loom/util/fact_table.h"
@@ -56,6 +57,18 @@ iree_status_t loom_cmd_program_plan_publish_kernel_requests(
 iree_status_t loom_cmd_program_plan_publish_generated_kernel_requests(
     loom_cmd_program_plan_t* plan, const loom_module_t* plan_module,
     const loom_cmd_launch_count_realization_t* realization,
+    loom_cmd_program_kernel_request_sink_t sink,
+    loom_cmd_program_kernel_site_root_t* roots, iree_host_size_t root_count,
+    iree_arena_allocator_t* scratch_arena);
+
+// Publishes generated fused-kernel sources and assigns their requirements.
+//
+// Fused entries are plan-generated declarations without indexed source
+// ordinals; each schedule command targeting one resolves to a single plan-wide
+// requirement publishing its independently closed fused source product.
+iree_status_t loom_cmd_program_plan_publish_fusion_kernel_requests(
+    loom_cmd_program_plan_t* plan, const loom_module_t* plan_module,
+    const loom_cmd_launch_fusion_realization_t* realization,
     loom_cmd_program_kernel_request_sink_t sink,
     loom_cmd_program_kernel_site_root_t* roots, iree_host_size_t root_count,
     iree_arena_allocator_t* scratch_arena);

@@ -421,6 +421,51 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "fusion_builder",
+    srcs = ["fusion_builder.c"],
+    hdrs = ["fusion_builder.h"],
+    deps = [
+        "//loom/src/loom/analysis:kernel_fusion_policy",
+        "//loom/src/loom/analysis:kernel_launch_graph",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/rewrite:materialize",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/rewrite:rewriter",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
+    name = "launch_fusion",
+    srcs = ["launch_fusion.c"],
+    hdrs = ["launch_fusion.h"],
+    deps = [
+        ":fusion_builder",
+        "//loom/src/loom/analysis:kernel_fusion_policy",
+        "//loom/src/loom/analysis:kernel_launch_graph",
+        "//loom/src/loom/analysis:symbol_facts",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/pass:report",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/rewrite:materialize",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/rewrite:rewriter",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "resolve_launches",
     srcs = ["resolve_launches.c"],
     hdrs = ["resolve_launches.h"],

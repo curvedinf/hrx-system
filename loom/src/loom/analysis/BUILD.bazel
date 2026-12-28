@@ -848,6 +848,50 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "kernel_launch_graph",
+    srcs = ["kernel_launch_graph.c"],
+    hdrs = ["kernel_launch_graph.h"],
+    deps = [
+        ":view_regions",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/target:types",
+        "//loom/src/loom/util:fact_table",
+        "//loom/src/loom/util:reference_facts",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
+    name = "kernel_fusion_policy",
+    srcs = ["kernel_fusion_policy.c"],
+    hdrs = ["kernel_fusion_policy.h"],
+    deps = [
+        ":kernel_launch_graph",
+        "//loom/src/loom/target:facts",
+        "//loom/src/loom/target:types",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "kernel_fusion_policy_test",
+    srcs = ["kernel_fusion_policy_test.cc"],
+    deps = [
+        ":kernel_fusion_policy",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "kernel_barrier_lifetime",
     srcs = ["kernel_barrier_lifetime.c"],
     hdrs = ["kernel_barrier_lifetime.h"],

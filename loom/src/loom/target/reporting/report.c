@@ -30,6 +30,26 @@ void loom_target_compile_report_take_storage(
   report->retained_storage.release = release;
 }
 
+iree_status_t loom_target_compile_report_record_fusion(
+    loom_target_compile_report_t* report,
+    const loom_target_compile_report_fusion_summary_t* summary,
+    const loom_target_compile_report_fusion_row_t* rows,
+    iree_host_size_t row_count) {
+  if (summary != NULL) {
+    report->fusion = *summary;
+  }
+  if (row_count != 0 &&
+      iree_any_bit_set(report->requested_detail_flags,
+                       LOOM_TARGET_COMPILE_REPORT_DETAIL_FUSION_ROWS)) {
+    for (iree_host_size_t i = 0; i < row_count; ++i) {
+      IREE_RETURN_IF_ERROR(loom_target_compile_report_row_list_append(
+          &report->fusion_rows, sizeof(*rows), report->allocator, &rows[i]));
+    }
+    report->detail_flags |= LOOM_TARGET_COMPILE_REPORT_DETAIL_FUSION_ROWS;
+  }
+  return iree_ok_status();
+}
+
 void loom_target_compile_report_deinitialize(
     loom_target_compile_report_t* report) {
   if (report == NULL) {
@@ -42,6 +62,8 @@ void loom_target_compile_report_deinitialize(
                                                    &report->pipeline_copies);
   loom_target_compile_report_command_plan_list_deinitialize(
       &report->command_plans, allocator);
+  loom_target_compile_report_row_list_deinitialize(allocator,
+                                                   &report->fusion_rows);
   loom_target_compile_report_row_list_deinitialize(allocator,
                                                    &report->entry_rows);
   loom_target_compile_report_row_list_deinitialize(allocator,

@@ -1,0 +1,242 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/analysis/kernel_fusion_policy.h"
+
+#include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
+
+namespace loom {
+namespace {
+
+iree_string_view_t FakeGfx908IdentityName(const loom_target_facts_t*) {
+  return IREE_SV("gfx908");
+}
+
+const loom_target_fact_type_t kFakeAmdgpuFactType = {
+    /*.name=*/IREE_SVL("amdgpu"),
+    /*.storage_size=*/sizeof(loom_target_facts_t),
+    /*.satisfies_identity_requirement=*/nullptr,
+    /*.satisfies_specialization_requirement=*/nullptr,
+    /*.family_state_equivalent=*/nullptr,
+    /*.apply_specialization_requirement=*/nullptr,
+    /*.rebind=*/nullptr,
+    /*.identity_name=*/FakeGfx908IdentityName,
+    /*.select_execution=*/nullptr,
+    /*.project_worker=*/nullptr,
+};
+
+struct FakeTarget {
+  loom_target_snapshot_t snapshot = {};
+  loom_target_facts_t facts = {};
+
+  FakeTarget() {
+    snapshot.max_workgroup_size = {1024, 1024, 1024};
+    snapshot.max_flat_workgroup_size = 1024;
+    snapshot.max_workgroup_storage_bytes = 65536;
+    snapshot.max_workgroup_count = {1024, 1024, 1024};
+    facts.fact_type = &kFakeAmdgpuFactType;
+    facts.storage.bundle.snapshot = &snapshot;
+  }
+};
+
+loom_kernel_body_summary_t RowSummary(bool reduction, bool barrier = false,
+                                      bool collective = false) {
+  loom_kernel_body_summary_t summary = {};
+  summary.valid = true;
+  summary.single_block = true;
+  summary.idiom = reduction ? LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION
+                            : LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE;
+  summary.structural_hash = reduction ? 0x1234u : 0x5678u;
+  summary.parameter_count = 2;
+  summary.has_barrier = barrier;
+  summary.has_collective = collective;
+  summary.read_parameters = nullptr;
+  summary.write_parameters = nullptr;
+  return summary;
+}
+
+TEST(KernelFusionPolicyTest, SelectsTargetProviderAndFallback) {
+  const loom_kernel_fusion_provider_t* portable =
+      loom_kernel_fusion_select_provider(
+          nullptr, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+          LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN);
+  ASSERT_NE(portable, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(portable->name,
+                                     IREE_SV("portable-linear-horizontal")));
+
+  FakeTarget target;
+  const loom_kernel_fusion_provider_t* amdgpu =
+      loom_kernel_fusion_select_provider(
+          &target.facts, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+          LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN);
+  ASSERT_NE(amdgpu, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(amdgpu->name,
+                                     IREE_SV("gfx908-wave64-row-horizontal")));
+
+  const loom_kernel_fusion_provider_t* tiled =
+      loom_kernel_fusion_select_provider(&target.facts,
+                                         LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+                                         LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN);
+  ASSERT_NE(tiled, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(
+      tiled->name, IREE_SV("gfx908-wave64-tiled-horizontal")));
+
+  const loom_kernel_fusion_provider_t* vertical =
+      loom_kernel_fusion_select_provider(
+          &target.facts, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL,
+          LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN);
+  ASSERT_NE(vertical, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(vertical->name,
+                                     IREE_SV("gfx908-wave64-vertical")));
+}
+
+TEST(KernelFusionPolicyTest, MatchesCanonicalIdiomsAndStructuralHash) {
+  loom_kernel_body_summary_t row = RowSummary(false);
+  loom_kernel_body_summary_t reduction = RowSummary(true);
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &row, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN);
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(&reduction, &row,
+                                            LOOM_KERNEL_LAUNCH_FUSION_VERTICAL),
+            LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE);
+  loom_kernel_body_summary_t tiled = RowSummary(false);
+  tiled.has_matrix_operations = true;
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &tiled, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN);
+  EXPECT_NE(loom_kernel_fusion_pair_structural_hash(
+                &row, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            loom_kernel_fusion_pair_structural_hash(
+                &row, &row, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL));
+}
+
+TEST(KernelFusionPolicyTest, AcceptsRowHorizontalWithTargetProvider) {
+  FakeTarget target;
+  loom_kernel_body_summary_t first = RowSummary(false);
+  loom_kernel_body_summary_t second = RowSummary(false);
+  const uint32_t first_grid[3] = {2, 1, 1};
+  const uint32_t second_grid[3] = {3, 1, 1};
+  const uint32_t first_size[3] = {64, 1, 1};
+  const uint32_t second_size[3] = {128, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      first_grid, second_grid, first_size, second_size,
+      LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL, /*has_guard=*/true,
+      /*guard_has_sync=*/false, &decision));
+  EXPECT_TRUE(decision.allowed);
+  ASSERT_NE(decision.provider, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(decision.provider->name,
+                                     IREE_SV("gfx908-wave64-row-horizontal")));
+  EXPECT_GT(decision.launches_saved, 0u);
+  EXPECT_NE(decision.structural_hash, 0u);
+  EXPECT_GT(decision.score, -1.0);
+}
+
+TEST(KernelFusionPolicyTest, RejectsOccupancyAndResourceRegressions) {
+  FakeTarget target;
+  target.snapshot.max_flat_workgroup_size = 64;
+  loom_kernel_body_summary_t first = RowSummary(false);
+  loom_kernel_body_summary_t second = RowSummary(false);
+  const uint32_t grid[3] = {1, 1, 1};
+  const uint32_t small[3] = {64, 1, 1};
+  const uint32_t large[3] = {128, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      grid, grid, small, large, LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL, false,
+      false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+
+  FakeTarget storage_target;
+  first.workgroup_storage_bytes = 40000;
+  second.workgroup_storage_bytes = 40000;
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &storage_target.facts, &first, &second,
+      LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, grid, grid, small, small,
+      LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL, false, false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+
+  first.workgroup_storage_bytes = 0;
+  second.workgroup_storage_bytes = 0;
+  first.has_matrix_operations = true;
+  const uint32_t large_tile[3] = {1024, 1, 1};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &storage_target.facts, &first, &second,
+      LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, grid, grid, large_tile, large_tile,
+      LOOM_KERNEL_FUSION_SHAPE_TILED, false, false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+}
+
+TEST(KernelFusionPolicyTest, RejectsLargeImbalancedRowFusion) {
+  FakeTarget target;
+  target.snapshot.max_workgroup_count = {65536, 65536, 65536};
+  loom_kernel_body_summary_t first = RowSummary(true);
+  loom_kernel_body_summary_t second = RowSummary(true);
+  const uint32_t balanced_a[3] = {768, 1, 1};
+  const uint32_t balanced_b[3] = {1024, 1, 1};
+  const uint32_t imbalanced_a[3] = {768, 1, 1};
+  const uint32_t imbalanced_b[3] = {2304, 1, 1};
+  const uint32_t size[3] = {256, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      balanced_a, balanced_b, size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE,
+      false, false, &decision));
+  EXPECT_TRUE(decision.allowed);
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      imbalanced_a, imbalanced_b, size, size,
+      LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false, false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+}
+
+TEST(KernelFusionPolicyTest, RowShapeIsSymmetric) {
+  FakeTarget target;
+  target.snapshot.max_workgroup_count = {65536, 65536, 65536};
+  loom_kernel_launch_site_t a = {}, b = {};
+  a.body = b.body = RowSummary(false);
+  a.workgroup_size = b.workgroup_size = {256, 1, 1};
+  for (bool reverse : {false, true}) {
+    a.workgroup_count = {reverse ? 64u : 1024u, 1, 1};
+    b.workgroup_count = {reverse ? 1024u : 64u, 1, 1};
+    loom_kernel_launch_fusion_candidate_t pair = {};
+    pair.legal = true;
+    pair.kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL;
+    loom_kernel_fusion_decision_t decision = {};
+    IREE_ASSERT_OK(
+        loom_kernel_fusion_evaluate(&target.facts, &a, &b, &pair, &decision));
+    EXPECT_FALSE(decision.allowed);
+    EXPECT_EQ(decision.shape_class, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE);
+    EXPECT_EQ(decision.reason,
+              LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+  }
+}
+
+TEST(KernelFusionPolicyTest, RejectsGuardedSyncAndUnsupportedEffects) {
+  FakeTarget target;
+  loom_kernel_body_summary_t first = RowSummary(false, /*barrier=*/false,
+                                                /*collective=*/true);
+  loom_kernel_body_summary_t second = RowSummary(false);
+  const uint32_t grid[3] = {2, 1, 1};
+  const uint32_t small[3] = {64, 1, 1};
+  const uint32_t large[3] = {128, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      grid, grid, small, large, LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL,
+      /*has_guard=*/true, /*guard_has_sync=*/true, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT);
+}
+
+}  // namespace
+}  // namespace loom

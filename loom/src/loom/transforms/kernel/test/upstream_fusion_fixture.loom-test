@@ -1,0 +1,302 @@
+// Synthetic upstream-style model package fixture. These definitions are
+// authored as an untouched model would be: kernel bodies, template families,
+// predicates, and launch sequences only, with no fusion annotations.
+//
+// RUN: with-checks emit command-program @vertical_row report
+
+template.decl @upstream.row_epilogue(%value: f32, %scale: f32) -> (f32)
+
+template.def<@upstream.row_epilogue> @upstream_row_epilogue(
+    %value: f32, %scale: f32) -> (f32) {
+  %scaled = scalar.mulf %value, %scale : f32
+  template.return %scaled : f32
+}
+
+kernel.def @vertical_produce() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %width: index) where [range(%width, 64, 4096), multiple_of(%width, 64)] {
+  %zero = index.constant 0 : index
+  %limit = index.constant 64 : index
+  %out = buffer.view %mid[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %onef = scalar.constant 1.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %onef) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @vertical_consume() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %output: buffer, %width: index) where [range(%width, 64, 4096), multiple_of(%width, 64)] {
+  %zero = index.constant 0 : index
+  %limit = index.constant 64 : index
+  %in = buffer.view %mid[%zero] : buffer -> view<[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %in[%i] : view<[%width]xf32> -> f32
+    %twof = scalar.constant 2.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %twof) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+command.def public @vertical_row() launch(%mid: buffer, %output: buffer) {
+  %width = index.constant 128 : index
+  kernel.launch @vertical_produce(%mid, %width) : (buffer, index)
+  kernel.launch @vertical_consume(%mid, %output, %width) : (buffer, buffer, index)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * provider=portable-single-workgroup-vertical fused=true launches_saved=1 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
+CHECK-NOT: kind=none
+
+// ====
+
+// RUN: with-checks emit command-program @horizontal_row report
+
+template.decl @upstream.row_epilogue(%value: f32, %scale: f32) -> (f32)
+
+template.def<@upstream.row_epilogue> @upstream_row_epilogue(
+    %value: f32, %scale: f32) -> (f32) {
+  %scaled = scalar.mulf %value, %scale : f32
+  template.return %scaled : f32
+}
+
+kernel.def @horizontal_a() {
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 128 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %onef = scalar.constant 1.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %onef) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @horizontal_b() {
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 128 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %twof = scalar.constant 2.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %twof) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+command.def public @horizontal_row() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  %width = index.constant 128 : index
+  kernel.launch @horizontal_a(%left, %width) : (buffer, index)
+  kernel.launch @horizontal_b(%right, %width) : (buffer, index)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion * horizontal=1 *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * match=row-elementwise-chain shape_class=row-small provider=portable-linear-horizontal fused=true launches_saved=1 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
+CHECK-NOT: command[1]
+
+// ====
+
+// RUN: with-checks emit command-program @guarded_geometry report
+
+template.decl @upstream.row_epilogue(%value: f32, %scale: f32) -> (f32)
+
+template.def<@upstream.row_epilogue> @upstream_row_epilogue(
+    %value: f32, %scale: f32) -> (f32) {
+  %scaled = scalar.mulf %value, %scale : f32
+  template.return %scaled : f32
+}
+
+kernel.def @guarded_a() {
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 128 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %onef = scalar.constant 1.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %onef) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @guarded_b() {
+  %three = index.constant 3 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 128 : index
+  kernel.launch.config workgroups(%three, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 384 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %twof = scalar.constant 2.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %twof) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+command.def public @guarded_geometry() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  %width = index.constant 128 : index
+  kernel.launch @guarded_a(%left, %width) : (buffer, index)
+  kernel.launch @guarded_b(%right, %width) : (buffer, index)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion * horizontal=1 *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * shape_class=row-small provider=portable-linear-horizontal fused=true launches_saved=1 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
+CHECK-NOT: command[1]
+
+// ====
+
+// RUN: with-checks emit command-program @unmatched_fallback report
+
+kernel.def @fallback_produce() {
+  %four = index.constant 4 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%four, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %out = buffer.view %mid[%zero] : buffer -> view<[%width]xf32>
+  %row = kernel.workgroup.id<x> : index
+  %slot = index.mul %row, %width : index
+  %onef = scalar.constant 1.0 : f32
+  view.store %onef, %out[%slot] : f32, view<[%width]xf32>
+  kernel.return
+}
+
+kernel.def @fallback_consume() {
+  %four = index.constant 4 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%four, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %output: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %in = buffer.view %mid[%zero] : buffer -> view<[%width]xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<[%width]xf32>
+  %row = kernel.workgroup.id<x> : index
+  %slot = index.mul %row, %width : index
+  %value = view.load %in[%slot] : view<[%width]xf32> -> f32
+  view.store %value, %out[%slot] : f32, view<[%width]xf32>
+  kernel.return
+}
+
+command.def public @unmatched_fallback() launch(%mid: buffer, %output: buffer) {
+  %width = index.constant 8 : index
+  kernel.launch @fallback_produce(%mid, %width) : (buffer, index)
+  kernel.launch @fallback_consume(%mid, %output, %width) : (buffer, buffer, index)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion * vertical=0 horizontal=0 rejected=1 launches_saved=0
+CHECK: COMPILE-REPORT: fusion_row[*] kind=none reason=barrier-conflict * fused=false launches_saved=0 *
+CHECK: *command[0]: dispatch_direct *
+CHECK: *command[1]: dispatch_direct *
+
+// ====
+
+// RUN: with-checks emit command-program @unproven_alias report
+
+template.decl @upstream.row_epilogue(%value: f32, %scale: f32) -> (f32)
+
+template.def<@upstream.row_epilogue> @upstream_row_epilogue(
+    %value: f32, %scale: f32) -> (f32) {
+  %scaled = scalar.mulf %value, %scale : f32
+  template.return %scaled : f32
+}
+
+kernel.def @horizontal_a() {
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 128 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %onef = scalar.constant 1.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %onef) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+kernel.def @horizontal_b() {
+  %two = index.constant 2 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%target: buffer, %width: index) {
+  %zero = index.constant 0 : index
+  %limit = index.constant 128 : index
+  %out = buffer.view %target[%zero] : buffer -> view<[%width]xf32>
+  %lane = kernel.workitem.dispatch.id<x> : index
+  scf.for %i = [%lane to %width step %limit] {
+    %values = view.load %out[%i] : view<[%width]xf32> -> f32
+    %twof = scalar.constant 2.0 : f32
+    %next = template.apply<@upstream.row_epilogue>(%values, %twof) : (f32, f32) -> (f32)
+    view.store %next, %out[%i] : f32, view<[%width]xf32>
+  }
+  kernel.return
+}
+
+command.def public @unproven_alias() launch(%a: buffer, %b: buffer) {
+  %width = index.constant 128 : index
+  kernel.launch @horizontal_a(%a, %width) : (buffer, index)
+  kernel.launch @horizontal_b(%b, %width) : (buffer, index)
+  command.return
+}
+
+// ----
+CHECK: *horizontal=0 *rejected=1*
+CHECK: *reason=alias-conflict *fused=false*
+CHECK: *command[0]: dispatch_direct *
+CHECK: *command[1]: dispatch_direct *

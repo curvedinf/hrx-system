@@ -35,6 +35,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/cmd:__subpackages__",
     ],
     deps = [
+        "//loom/src/loom/analysis:kernel_fusion_policy",
         "//loom/src/loom/codegen/low:text_asm",
         "//loom/src/loom/format/text:printer",
         "//loom/src/loom/ir",
@@ -42,6 +43,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/cmd/descriptors:low_registry",
         "//loom/src/loom/target/arch/cmd/lower:program_plan",
         "//loom/src/loom/target/arch/cmd/lower:serialize",
+        "//loom/src/loom/target/reporting:report",
         "//runtime/src/iree/base",
     ],
 )

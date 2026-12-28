@@ -1,0 +1,731 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/transforms/kernel/fusion_builder.h"
+
+#include <string.h>
+
+#include "loom/analysis/kernel_fusion_policy.h"
+#include "loom/ir/ir.h"
+#include "loom/ir/module.h"
+#include "loom/ops/index/ops.h"
+#include "loom/ops/kernel/ops.h"
+#include "loom/ops/scf/ops.h"
+#include "loom/rewrite/materialize.h"
+#include "loom/rewrite/remap.h"
+#include "loom/rewrite/rewriter.h"
+
+static iree_status_t loom_kernel_fusion_build_index_constant(
+    loom_builder_t* builder, int64_t value, loom_location_id_t location,
+    loom_value_id_t* out_value) {
+  loom_op_t* constant_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_constant_build(
+      builder, loom_attr_i64(value), loom_type_scalar(LOOM_SCALAR_TYPE_INDEX),
+      location, &constant_op));
+  *out_value = loom_index_constant_result(constant_op);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_build_static_config(
+    loom_builder_t* builder, loom_op_t* kernel_op,
+    const loom_target_workgroup_size_t* size, const uint32_t counts[3],
+    loom_location_id_t location) {
+  loom_builder_ip_t saved = loom_builder_enter_region(
+      builder, kernel_op, loom_kernel_def_config(kernel_op));
+  loom_value_id_t count_x = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t count_y = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t count_z = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t size_x = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t size_y = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t size_z = LOOM_VALUE_ID_INVALID;
+  iree_status_t status = loom_kernel_fusion_build_index_constant(
+      builder, (int64_t)counts[0], location, &count_x);
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_fusion_build_index_constant(
+        builder, (int64_t)counts[1], location, &count_y);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_fusion_build_index_constant(
+        builder, (int64_t)counts[2], location, &count_z);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_fusion_build_index_constant(builder, (int64_t)size->x,
+                                                     location, &size_x);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_fusion_build_index_constant(builder, (int64_t)size->y,
+                                                     location, &size_y);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_kernel_fusion_build_index_constant(builder, (int64_t)size->z,
+                                                     location, &size_z);
+  }
+  if (iree_status_is_ok(status)) {
+    loom_op_t* config_op = NULL;
+    status = loom_kernel_launch_config_build(
+        builder, /*build_flags=*/0, count_x, count_y, count_z, size_x, size_y,
+        size_z, LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
+        LOOM_VALUE_ID_INVALID, location, &config_op);
+  }
+  loom_builder_restore(builder, saved);
+  return status;
+}
+
+static iree_status_t loom_kernel_fusion_clone_body(
+    loom_module_t* source_module, const loom_op_t* source_kernel_op,
+    loom_module_t* target_module, loom_builder_t* builder,
+    const loom_value_id_t* target_arguments, uint16_t target_argument_offset,
+    iree_arena_allocator_t* arena) {
+  const loom_region_t* source_body = loom_kernel_def_body(source_kernel_op);
+  const loom_block_t* source_entry = loom_region_const_entry_block(source_body);
+  if (!source_entry ||
+      (source_entry->arg_count != 0 && target_arguments == NULL)) {
+    return iree_ok_status();
+  }
+  loom_ir_remap_t remap = {0};
+  IREE_RETURN_IF_ERROR(loom_ir_remap_initialize(source_module, target_module,
+                                                arena, NULL, &remap));
+  if (source_entry->arg_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
+        &remap, source_entry->arg_ids,
+        target_arguments + target_argument_offset, source_entry->arg_count));
+  }
+  const loom_ir_clone_block_options_t clone_options = {
+      .omit_terminators = true,
+  };
+  return loom_ir_clone_block_ops(builder, source_entry, &remap, &clone_options);
+}
+
+typedef struct loom_kernel_fusion_coord_map_t {
+  // Linear workgroup index value in the fused 1D grid.
+  loom_value_id_t linear_wg;
+  // Original workgroup grid dimensions in x, y, z order.
+  uint32_t wg_dims[3];
+  // Original workgroup size dimensions in x, y, z order.
+  uint32_t orig_sizes[3];
+  // True when workitem ids/sizes must be decoded from |linear_thread|.
+  bool remap_workitem;
+  // Linear workitem index in the fused workgroup when remapping.
+  loom_value_id_t linear_thread;
+} loom_kernel_fusion_coord_map_t;
+
+static iree_status_t loom_kernel_fusion_emit_index_mul_constant(
+    loom_builder_t* builder, loom_value_id_t value, uint64_t factor,
+    loom_location_id_t location, loom_value_id_t* out_value) {
+  *out_value = value;
+  if (factor == 1) {
+    return iree_ok_status();
+  }
+  loom_value_id_t constant = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+      builder, (int64_t)factor, location, &constant));
+  loom_op_t* mul_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_index_mul_build(builder, value, constant, location, &mul_op));
+  *out_value = loom_index_mul_result(mul_op);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_emit_coordinate_from_linear(
+    loom_builder_t* builder, loom_value_id_t linear, const uint32_t dims[3],
+    uint8_t dimension, loom_location_id_t location,
+    loom_value_id_t* out_value) {
+  const uint64_t dim = dims[dimension];
+  if (dim <= 1) {
+    return loom_kernel_fusion_build_index_constant(builder, 0, location,
+                                                   out_value);
+  }
+  uint64_t lower = 1;
+  for (uint8_t d = 0; d < dimension; ++d) {
+    lower *= dims[d];
+  }
+  loom_value_id_t quotient = linear;
+  if (lower != 1) {
+    loom_value_id_t lower_value = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+        builder, (int64_t)lower, location, &lower_value));
+    loom_op_t* div_op = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_index_div_build(builder, linear, lower_value, location, &div_op));
+    quotient = loom_index_div_result(div_op);
+  }
+  // The clamped linear index is already in [0, extent), so the outermost
+  // non-unit dimension needs no remainder. Avoiding it preserves range facts
+  // that target lowering uses to prove original workgroup-index bounds.
+  const bool has_higher_dimensions =
+      (dimension == 0 && (dims[1] > 1 || dims[2] > 1)) ||
+      (dimension == 1 && dims[2] > 1);
+  if (!has_higher_dimensions) {
+    *out_value = quotient;
+    return iree_ok_status();
+  }
+  loom_value_id_t dim_value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+      builder, (int64_t)dim, location, &dim_value));
+  loom_op_t* rem_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_index_rem_build(builder, quotient, dim_value, location, &rem_op));
+  *out_value = loom_index_rem_result(rem_op);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_assume_linear_range(
+    loom_builder_t* builder, loom_value_id_t linear, uint64_t extent,
+    loom_location_id_t location, loom_value_id_t* out_value) {
+  *out_value = linear;
+  if (extent == 0) {
+    return iree_ok_status();
+  }
+  const loom_predicate_t predicate = {
+      .kind = LOOM_PREDICATE_RANGE,
+      .arg_count = 3,
+      .arg_tags = {LOOM_PRED_ARG_VALUE, LOOM_PRED_ARG_CONST,
+                   LOOM_PRED_ARG_CONST},
+      .args = {(int64_t)linear, 0, (int64_t)(extent - 1)},
+  };
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  loom_op_t* assume_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_assume_build(builder, &linear, 1, &predicate,
+                                               1, &index_type, 1, location,
+                                               &assume_op));
+  *out_value = loom_index_assume_results(assume_op).values[0];
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_collect_dispatch_intrinsics(
+    loom_region_t* region, iree_arena_allocator_t* arena,
+    loom_op_t*** inout_ops, iree_host_size_t* inout_count,
+    iree_host_size_t* inout_capacity) {
+  loom_block_t* block = NULL;
+  loom_region_for_each_block(region, block) {
+    loom_op_t* op = NULL;
+    loom_block_for_each_op(block, op) {
+      if (op->kind == LOOM_OP_KERNEL_WORKGROUP_ID ||
+          op->kind == LOOM_OP_KERNEL_WORKGROUP_COUNT ||
+          op->kind == LOOM_OP_KERNEL_WORKITEM_ID ||
+          op->kind == LOOM_OP_KERNEL_WORKGROUP_SIZE ||
+          op->kind == LOOM_OP_KERNEL_WORKITEM_DISPATCH_ID) {
+        if (*inout_count >= *inout_capacity) {
+          const iree_host_size_t new_capacity =
+              *inout_capacity == 0 ? 16 : *inout_capacity * 2;
+          loom_op_t** grown = NULL;
+          IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+              arena, new_capacity, sizeof(*grown), (void**)&grown));
+          if (*inout_count != 0) {
+            memcpy(grown, *inout_ops, *inout_count * sizeof(*grown));
+          }
+          *inout_ops = grown;
+          *inout_capacity = new_capacity;
+        }
+        (*inout_ops)[(*inout_count)++] = op;
+      }
+      loom_region_t* const* regions = loom_op_regions(op);
+      for (uint8_t i = 0; i < op->region_count; ++i) {
+        if (regions[i] && regions[i]->block_count != 0) {
+          IREE_RETURN_IF_ERROR(loom_kernel_fusion_collect_dispatch_intrinsics(
+              regions[i], arena, inout_ops, inout_count, inout_capacity));
+        }
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_rewrite_branch_intrinsics(
+    loom_module_t* module, loom_region_t* region,
+    const loom_kernel_fusion_coord_map_t* map, iree_arena_allocator_t* arena) {
+  loom_op_t** ops = NULL;
+  iree_host_size_t op_count = 0;
+  iree_host_size_t op_capacity = 0;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_collect_dispatch_intrinsics(
+      region, arena, &ops, &op_count, &op_capacity));
+  if (op_count == 0) {
+    return iree_ok_status();
+  }
+  loom_builder_t builder;
+  loom_builder_initialize(module, &module->arena, loom_module_block(module),
+                          &builder);
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, arena);
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < op_count && iree_status_is_ok(status); ++i) {
+    loom_op_t* op = ops[i];
+    const loom_location_id_t location = op->location;
+    loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
+    bool replace = true;
+    if (op->kind == LOOM_OP_KERNEL_WORKGROUP_ID) {
+      loom_builder_set_before(&builder, op);
+      const loom_kernel_dimension_t dimension =
+          loom_kernel_workgroup_id_dimension(op);
+      status = loom_kernel_fusion_emit_coordinate_from_linear(
+          &builder, map->linear_wg, map->wg_dims, (uint8_t)dimension, location,
+          &replacement);
+    } else if (op->kind == LOOM_OP_KERNEL_WORKGROUP_COUNT) {
+      loom_builder_set_before(&builder, op);
+      const loom_kernel_dimension_t dimension =
+          loom_kernel_workgroup_count_dimension(op);
+      status = loom_kernel_fusion_build_index_constant(
+          &builder, (int64_t)map->wg_dims[dimension], location, &replacement);
+    } else if (op->kind == LOOM_OP_KERNEL_WORKITEM_ID) {
+      if (!map->remap_workitem) {
+        replace = false;
+      } else {
+        loom_builder_set_before(&builder, op);
+        const loom_kernel_dimension_t dimension =
+            loom_kernel_workitem_id_dimension(op);
+        status = loom_kernel_fusion_emit_coordinate_from_linear(
+            &builder, map->linear_thread, map->orig_sizes, (uint8_t)dimension,
+            location, &replacement);
+      }
+    } else if (op->kind == LOOM_OP_KERNEL_WORKGROUP_SIZE) {
+      if (!map->remap_workitem) {
+        replace = false;
+      } else {
+        loom_builder_set_before(&builder, op);
+        const loom_kernel_dimension_t dimension =
+            loom_kernel_workgroup_size_dimension(op);
+        status = loom_kernel_fusion_build_index_constant(
+            &builder, (int64_t)map->orig_sizes[dimension], location,
+            &replacement);
+      }
+    } else {
+      loom_builder_set_before(&builder, op);
+      const loom_kernel_dimension_t dimension =
+          loom_kernel_workitem_dispatch_id_dimension(op);
+      loom_value_id_t wg_coordinate = LOOM_VALUE_ID_INVALID;
+      status = loom_kernel_fusion_emit_coordinate_from_linear(
+          &builder, map->linear_wg, map->wg_dims, (uint8_t)dimension, location,
+          &wg_coordinate);
+      loom_value_id_t wi_coordinate = LOOM_VALUE_ID_INVALID;
+      if (iree_status_is_ok(status)) {
+        if (map->remap_workitem) {
+          status = loom_kernel_fusion_emit_coordinate_from_linear(
+              &builder, map->linear_thread, map->orig_sizes, (uint8_t)dimension,
+              location, &wi_coordinate);
+        } else {
+          loom_op_t* workitem_op = NULL;
+          status = loom_kernel_workitem_id_build(
+              &builder, dimension, index_type, location, &workitem_op);
+          if (iree_status_is_ok(status)) {
+            wi_coordinate = loom_kernel_workitem_id_result(workitem_op);
+          }
+        }
+      }
+      loom_value_id_t base = LOOM_VALUE_ID_INVALID;
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_emit_index_mul_constant(
+            &builder, wg_coordinate, map->orig_sizes[dimension], location,
+            &base);
+      }
+      if (iree_status_is_ok(status)) {
+        loom_op_t* add_op = NULL;
+        status = loom_index_add_build(&builder, base, wi_coordinate, index_type,
+                                      location, &add_op);
+        if (iree_status_is_ok(status)) {
+          replacement = loom_index_add_result(add_op);
+        }
+      }
+    }
+    if (iree_status_is_ok(status) && replace) {
+      status = loom_rewriter_replace_all_uses_and_erase(&rewriter, op,
+                                                        &replacement, 1);
+    }
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  return status;
+}
+
+static iree_status_t loom_kernel_fusion_clone_branch(
+    loom_module_t* source_module, loom_op_t* source_kernel_op,
+    loom_module_t* target_module, loom_builder_t* builder,
+    const loom_block_t* fused_entry, uint16_t target_argument_offset,
+    bool guard, loom_value_id_t guard_value, loom_value_id_t guard_limit,
+    loom_location_id_t location, iree_arena_allocator_t* arena) {
+  iree_status_t status = iree_ok_status();
+  if (guard) {
+    loom_op_t* limit = NULL;
+    status = loom_index_cmp_build(builder, LOOM_INDEX_CMP_PREDICATE_ULT,
+                                  guard_value, guard_limit, location, &limit);
+    loom_op_t* guard_if = NULL;
+    if (iree_status_is_ok(status)) {
+      status = loom_scf_if_build(builder, /*build_flags=*/0,
+                                 loom_index_cmp_result(limit), NULL, 0, NULL, 0,
+                                 location, &guard_if);
+    }
+    if (iree_status_is_ok(status)) {
+      loom_builder_ip_t guard_saved = loom_builder_enter_region(
+          builder, guard_if, loom_scf_if_then_region(guard_if));
+      status = loom_kernel_fusion_clone_body(
+          source_module, source_kernel_op, target_module, builder,
+          fused_entry->arg_ids, target_argument_offset, arena);
+      if (iree_status_is_ok(status)) {
+        loom_op_t* guard_yield = NULL;
+        status = loom_scf_yield_build(builder, NULL, 0, location, &guard_yield);
+      }
+      loom_builder_restore(builder, guard_saved);
+    }
+  } else {
+    status = loom_kernel_fusion_clone_body(
+        source_module, source_kernel_op, target_module, builder,
+        fused_entry->arg_ids, target_argument_offset, arena);
+  }
+  return status;
+}
+
+static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
+    loom_module_t* source_module_a, loom_op_t* kernel_op_a,
+    loom_module_t* source_module_b, loom_op_t* kernel_op_b,
+    loom_op_t* fused_kernel_op, const loom_block_t* fused_entry,
+    loom_kernel_launch_fusion_kind_t kind, const uint32_t first_counts[3],
+    const uint32_t second_counts[3],
+    const loom_target_workgroup_size_t* first_size,
+    const loom_target_workgroup_size_t* second_size,
+    const loom_target_workgroup_size_t* host_size, loom_module_t* target_module,
+    loom_builder_t* builder, iree_arena_allocator_t* arena) {
+  const loom_block_t* entry_a =
+      loom_region_const_entry_block(loom_kernel_def_body(kernel_op_a));
+  const uint16_t offset_b = entry_a ? entry_a->arg_count : (uint16_t)0;
+  const loom_location_id_t location = fused_kernel_op->location;
+  loom_builder_ip_t saved = loom_builder_enter_region(
+      builder, fused_kernel_op, loom_kernel_def_body(fused_kernel_op));
+  iree_status_t status = iree_ok_status();
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+    status = loom_kernel_fusion_clone_body(source_module_a, kernel_op_a,
+                                           target_module, builder,
+                                           fused_entry->arg_ids, 0, arena);
+    loom_op_t* barrier_op = NULL;
+    if (iree_status_is_ok(status)) {
+      status = loom_kernel_barrier_build(
+          builder, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
+          LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
+          &barrier_op);
+    }
+    if (iree_status_is_ok(status)) {
+      status = loom_kernel_fusion_clone_body(
+          source_module_b, kernel_op_b, target_module, builder,
+          fused_entry->arg_ids, offset_b, arena);
+    }
+  } else {
+    const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+    const uint64_t total_a =
+        (uint64_t)first_counts[0] * first_counts[1] * first_counts[2];
+    const uint64_t host_threads =
+        (uint64_t)host_size->x * host_size->y * host_size->z;
+    const uint64_t first_threads =
+        (uint64_t)first_size->x * first_size->y * first_size->z;
+    const uint64_t second_threads =
+        (uint64_t)second_size->x * second_size->y * second_size->z;
+    const bool remap_a =
+        first_threads != host_threads || first_size->x != host_size->x ||
+        first_size->y != host_size->y || first_size->z != host_size->z;
+    const bool remap_b =
+        second_threads != host_threads || second_size->x != host_size->x ||
+        second_size->y != host_size->y || second_size->z != host_size->z;
+    const bool guard_a = first_threads < host_threads;
+    const bool guard_b = second_threads < host_threads;
+
+    loom_op_t* linear_x_op = NULL;
+    status = loom_kernel_workgroup_id_build(builder, LOOM_KERNEL_DIMENSION_X,
+                                            index_type, location, &linear_x_op);
+    const loom_value_id_t linear_x =
+        iree_status_is_ok(status) ? loom_kernel_workgroup_id_result(linear_x_op)
+                                  : LOOM_VALUE_ID_INVALID;
+    loom_value_id_t total_a_value = LOOM_VALUE_ID_INVALID;
+    if (iree_status_is_ok(status)) {
+      status = loom_kernel_fusion_build_index_constant(
+          builder, (int64_t)total_a, location, &total_a_value);
+    }
+    loom_op_t* select_a_op = NULL;
+    if (iree_status_is_ok(status)) {
+      status =
+          loom_index_cmp_build(builder, LOOM_INDEX_CMP_PREDICATE_ULT, linear_x,
+                               total_a_value, location, &select_a_op);
+    }
+    loom_value_id_t linear_b = LOOM_VALUE_ID_INVALID;
+
+    // Linear workitem index in the host workgroup when either branch needs a
+    // different workitem geometry or is guarded by its original thread count.
+    const bool need_thread_linear = remap_a || remap_b || guard_a || guard_b;
+    loom_value_id_t linear_thread = LOOM_VALUE_ID_INVALID;
+    if (iree_status_is_ok(status) && need_thread_linear) {
+      loom_op_t* wi_x_op = NULL;
+      loom_op_t* wi_y_op = NULL;
+      loom_op_t* wi_z_op = NULL;
+      status = loom_kernel_workitem_id_build(builder, LOOM_KERNEL_DIMENSION_X,
+                                             index_type, location, &wi_x_op);
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_workitem_id_build(builder, LOOM_KERNEL_DIMENSION_Y,
+                                               index_type, location, &wi_y_op);
+      }
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_workitem_id_build(builder, LOOM_KERNEL_DIMENSION_Z,
+                                               index_type, location, &wi_z_op);
+      }
+      loom_value_id_t z_scaled = LOOM_VALUE_ID_INVALID;
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_emit_index_mul_constant(
+            builder, loom_kernel_workitem_id_result(wi_z_op), host_size->y,
+            location, &z_scaled);
+      }
+      loom_op_t* yz_op = NULL;
+      if (iree_status_is_ok(status)) {
+        status = loom_index_add_build(builder, z_scaled,
+                                      loom_kernel_workitem_id_result(wi_y_op),
+                                      index_type, location, &yz_op);
+      }
+      loom_value_id_t yz_scaled = LOOM_VALUE_ID_INVALID;
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_emit_index_mul_constant(
+            builder, loom_index_add_result(yz_op), host_size->x, location,
+            &yz_scaled);
+      }
+      loom_op_t* linear_thread_op = NULL;
+      if (iree_status_is_ok(status)) {
+        status = loom_index_add_build(builder, yz_scaled,
+                                      loom_kernel_workitem_id_result(wi_x_op),
+                                      index_type, location, &linear_thread_op);
+      }
+      if (iree_status_is_ok(status)) {
+        linear_thread = loom_index_add_result(linear_thread_op);
+      }
+    }
+
+    loom_value_id_t guard_a_const = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t guard_b_const = LOOM_VALUE_ID_INVALID;
+    if (iree_status_is_ok(status) && guard_a) {
+      status = loom_kernel_fusion_build_index_constant(
+          builder, (int64_t)first_threads, location, &guard_a_const);
+    }
+    if (iree_status_is_ok(status) && guard_b) {
+      status = loom_kernel_fusion_build_index_constant(
+          builder, (int64_t)second_threads, location, &guard_b_const);
+    }
+    loom_op_t* branch_op = NULL;
+    if (iree_status_is_ok(status)) {
+      status =
+          loom_scf_if_build(builder, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION,
+                            loom_index_cmp_result(select_a_op), NULL, 0, NULL,
+                            0, location, &branch_op);
+    }
+    loom_value_id_t linear_a = linear_x;
+    if (iree_status_is_ok(status)) {
+      loom_builder_ip_t then_saved = loom_builder_enter_region(
+          builder, branch_op, loom_scf_if_then_region(branch_op));
+      status = loom_kernel_fusion_assume_linear_range(
+          builder, linear_x, total_a, location, &linear_a);
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_clone_branch(
+            source_module_a, kernel_op_a, target_module, builder, fused_entry,
+            0, guard_a, linear_thread, guard_a_const, location, arena);
+      }
+      if (iree_status_is_ok(status)) {
+        loom_op_t* yield_op = NULL;
+        status = loom_scf_yield_build(builder, NULL, 0, location, &yield_op);
+      }
+      loom_builder_restore(builder, then_saved);
+    }
+    const uint64_t total_b =
+        (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
+    if (iree_status_is_ok(status)) {
+      loom_builder_ip_t else_saved = loom_builder_enter_region(
+          builder, branch_op, loom_scf_if_else_region(branch_op));
+      loom_op_t* linear_b_op = NULL;
+      status = loom_index_sub_build(builder, linear_x, total_a_value,
+                                    index_type, location, &linear_b_op);
+      if (iree_status_is_ok(status)) {
+        linear_b = loom_index_sub_result(linear_b_op);
+      }
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_assume_linear_range(
+            builder, linear_b, total_b, location, &linear_b);
+      }
+      if (iree_status_is_ok(status)) {
+        status = loom_kernel_fusion_clone_branch(
+            source_module_b, kernel_op_b, target_module, builder, fused_entry,
+            offset_b, guard_b, linear_thread, guard_b_const, location, arena);
+      }
+      if (iree_status_is_ok(status)) {
+        loom_op_t* yield_op = NULL;
+        status = loom_scf_yield_build(builder, NULL, 0, location, &yield_op);
+      }
+      loom_builder_restore(builder, else_saved);
+    }
+    if (iree_status_is_ok(status)) {
+      const loom_kernel_fusion_coord_map_t map_a_coords = {
+          .linear_wg = linear_a,
+          .wg_dims = {first_counts[0], first_counts[1], first_counts[2]},
+          .orig_sizes = {first_size->x, first_size->y, first_size->z},
+          .remap_workitem = remap_a,
+          .linear_thread = linear_thread,
+      };
+      status = loom_kernel_fusion_rewrite_branch_intrinsics(
+          target_module, loom_scf_if_then_region(branch_op), &map_a_coords,
+          arena);
+    }
+    if (iree_status_is_ok(status)) {
+      const loom_kernel_fusion_coord_map_t map_b_coords = {
+          .linear_wg = linear_b,
+          .wg_dims = {second_counts[0], second_counts[1], second_counts[2]},
+          .orig_sizes = {second_size->x, second_size->y, second_size->z},
+          .remap_workitem = remap_b,
+          .linear_thread = linear_thread,
+      };
+      status = loom_kernel_fusion_rewrite_branch_intrinsics(
+          target_module, loom_scf_if_else_region(branch_op), &map_b_coords,
+          arena);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    loom_op_t* return_op = NULL;
+    status = loom_kernel_return_build(builder, location, &return_op);
+  }
+  loom_builder_restore(builder, saved);
+  return status;
+}
+
+static iree_status_t loom_kernel_fusion_remap_kernel_predicates(
+    loom_module_t* target_module, const loom_module_t* source_module,
+    const loom_op_t* source_kernel_op, const loom_block_t* source_entry,
+    const loom_value_id_t* target_arguments, uint16_t target_offset,
+    iree_arena_allocator_t* arena, loom_predicate_t** out_predicates,
+    iree_host_size_t* out_count) {
+  *out_predicates = NULL;
+  *out_count = 0;
+  const loom_func_like_t source_kernel =
+      loom_func_like_const_cast(source_module, source_kernel_op);
+  uint16_t predicate_count = 0;
+  const loom_predicate_t* predicates =
+      loom_func_like_predicates(source_kernel, &predicate_count);
+  if (predicate_count == 0) {
+    return iree_ok_status();
+  }
+  loom_ir_remap_t remap = {0};
+  IREE_RETURN_IF_ERROR(loom_ir_remap_initialize(source_module, target_module,
+                                                arena, NULL, &remap));
+  if (source_entry != NULL && source_entry->arg_count != 0) {
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
+        &remap, source_entry->arg_ids, target_arguments + target_offset,
+        source_entry->arg_count));
+  }
+  loom_predicate_t* remapped = NULL;
+  IREE_RETURN_IF_ERROR(loom_ir_remap_predicate_list(
+      &remap, predicates, predicate_count, &remapped));
+  *out_predicates = remapped;
+  *out_count = predicate_count;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_fusion_set_kernel_predicates(
+    loom_module_t* module, loom_op_t* kernel_op, const loom_predicate_t* first,
+    iree_host_size_t first_count, const loom_predicate_t* second,
+    iree_host_size_t second_count, iree_arena_allocator_t* arena) {
+  const iree_host_size_t total = first_count + second_count;
+  if (total == 0) {
+    return iree_ok_status();
+  }
+  loom_predicate_t* merged = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, total, sizeof(*merged),
+                                                 (void**)&merged));
+  if (first_count != 0) {
+    memcpy(merged, first, first_count * sizeof(*merged));
+  }
+  if (second_count != 0) {
+    memcpy(merged + first_count, second, second_count * sizeof(*merged));
+  }
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, arena);
+  const loom_func_like_t kernel = loom_func_like_cast(module, kernel_op);
+  const uint8_t predicates_attr_index = kernel.vtable->predicates_attr_index;
+  IREE_ASSERT_NE(predicates_attr_index, LOOM_ATTR_INDEX_NONE);
+  iree_status_t status =
+      loom_rewriter_set_attr(&rewriter, kernel_op, predicates_attr_index,
+                             loom_attr_predicate_list(merged, (uint16_t)total));
+  loom_rewriter_deinitialize(&rewriter);
+  return status;
+}
+
+iree_status_t loom_kernel_fusion_build(loom_module_t* module,
+                                       const loom_kernel_launch_site_t* first,
+                                       const loom_kernel_launch_site_t* second,
+                                       loom_kernel_launch_fusion_kind_t kind,
+                                       loom_symbol_ref_t fused_ref,
+                                       iree_arena_allocator_t* arena) {
+  loom_op_t* a = first->kernel_def_op;
+  loom_op_t* b = second->kernel_def_op;
+  const loom_block_t* entry_a =
+      loom_region_const_entry_block(loom_kernel_def_body(a));
+  const loom_block_t* entry_b =
+      loom_region_const_entry_block(loom_kernel_def_body(b));
+  const iree_host_size_t count =
+      (iree_host_size_t)entry_a->arg_count + entry_b->arg_count;
+  loom_type_t* types = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate_array(arena, count, sizeof(*types), (void**)&types));
+  for (uint16_t i = 0; i < entry_a->arg_count; ++i) {
+    types[i] = loom_module_value_type(module, entry_a->arg_ids[i]);
+  }
+  for (uint16_t i = 0; i < entry_b->arg_count; ++i) {
+    types[entry_a->arg_count + i] =
+        loom_module_value_type(module, entry_b->arg_ids[i]);
+  }
+
+  loom_builder_t builder;
+  loom_builder_initialize(module, &module->arena, loom_module_block(module),
+                          &builder);
+  const loom_func_like_t function = loom_func_like_cast(module, a);
+  const loom_symbol_ref_t target = loom_kernel_def_target(a);
+  loom_kernel_def_build_flags_t flags = 0;
+  if (loom_symbol_ref_is_valid(target)) {
+    flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_TARGET;
+  }
+  if (loom_func_like_has_requires(function)) {
+    flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES;
+  }
+  loom_op_t* kernel = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_def_build(
+      &builder, flags, /*linkage=*/0, /*retain=*/0, target,
+      LOOM_STRING_ID_INVALID, /*export_linkage=*/0, fused_ref, NULL, 0,
+      loom_func_like_requires(function), types, count, NULL, 0, a->location,
+      &kernel));
+
+  const loom_target_dispatch_workgroup_count_t ga = first->workgroup_count;
+  const loom_target_dispatch_workgroup_count_t gb = second->workgroup_count;
+  const uint32_t grid_a[3] = {ga.x, ga.y, ga.z};
+  const uint32_t grid_b[3] = {gb.x, gb.y, gb.z};
+  const loom_target_workgroup_size_t sa = first->workgroup_size;
+  const loom_target_workgroup_size_t sb = second->workgroup_size;
+  const uint32_t size_a[3] = {sa.x, sa.y, sa.z};
+  const uint32_t size_b[3] = {sb.x, sb.y, sb.z};
+  uint32_t size[3];
+  const bool selected =
+      loom_kernel_fusion_select_host_size(size_a, size_b, size);
+  IREE_ASSERT(selected);
+  (void)selected;
+  const loom_target_workgroup_size_t host = {size[0], size[1], size[2]};
+  uint32_t grid[3] = {ga.x, ga.y, ga.z};
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL) {
+    grid[0] = ga.x * ga.y * ga.z + gb.x * gb.y * gb.z;
+    grid[1] = grid[2] = 1;
+  }
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_static_config(
+      &builder, kernel, &host, grid, a->location));
+
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(kernel));
+  loom_predicate_t *pa = NULL, *pb = NULL;
+  iree_host_size_t na = 0, nb = 0;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_remap_kernel_predicates(
+      module, module, a, entry_a, entry->arg_ids, 0, arena, &pa, &na));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_remap_kernel_predicates(
+      module, module, b, entry_b, entry->arg_ids, entry_a->arg_count, arena,
+      &pb, &nb));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_set_kernel_predicates(
+      module, kernel, pa, na, pb, nb, arena));
+  return loom_kernel_fusion_build_fused_kernel_body(
+      module, a, module, b, kernel, entry, kind, grid_a, grid_b, &sa, &sb,
+      &host, module, &builder, arena);
+}

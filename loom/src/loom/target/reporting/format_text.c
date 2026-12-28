@@ -978,6 +978,59 @@ static iree_status_t loom_target_compile_report_format_call_edge_rows(
   return iree_ok_status();
 }
 
+static iree_status_t loom_target_compile_report_format_fusion_text(
+    const loom_target_compile_report_t* report,
+    loom_target_compile_report_format_mode_t mode,
+    iree_string_builder_t* builder) {
+  if (report->fusion.sites_visited == 0 &&
+      report->fusion.candidates_considered == 0 &&
+      report->fusion_rows.count == 0) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+      builder,
+      "COMPILE-REPORT: fusion sites=%" PRIu64 " candidates=%" PRIu64
+      " vertical=%" PRIu64 " horizontal=%" PRIu64 " rejected=%" PRIu64
+      " launches_saved=%" PRIu64 "\n",
+      report->fusion.sites_visited, report->fusion.candidates_considered,
+      report->fusion.vertical_fused, report->fusion.horizontal_fused,
+      report->fusion.rejected, report->fusion.launches_saved));
+  if (mode != LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS) {
+    return iree_ok_status();
+  }
+  iree_host_size_t ordinal = 0;
+  for (const loom_target_compile_report_vec_t* block =
+           report->fusion_rows.head;
+       block != NULL; block = block->next) {
+    const loom_target_compile_report_fusion_row_t* rows =
+        (const loom_target_compile_report_fusion_row_t*)
+            loom_target_compile_report_vec_const_rows(block);
+    for (iree_host_size_t i = 0; i < block->count; ++i, ++ordinal) {
+      const loom_target_compile_report_fusion_row_t* row = &rows[i];
+      const iree_string_view_t kind =
+          loom_target_compile_report_text_non_empty(row->kind);
+      const iree_string_view_t reason =
+          loom_target_compile_report_text_non_empty(row->reason);
+      const iree_string_view_t provider =
+          loom_target_compile_report_text_non_empty(row->provider);
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          builder,
+          "COMPILE-REPORT: fusion_row[%" PRIhsz
+          "] kind=%.*s reason=%.*s first_idiom=%.*s second_idiom=%.*s"
+          " match=%.*s shape_class=%.*s provider=%.*s fused=%s"
+          " launches_saved=%" PRIu32 " structural_hash=%" PRIu64 "\n",
+          ordinal, (int)kind.size, kind.data, (int)reason.size, reason.data,
+          (int)row->first_idiom.size, row->first_idiom.data,
+          (int)row->second_idiom.size, row->second_idiom.data,
+          (int)row->match.size, row->match.data, (int)row->shape_class.size,
+          row->shape_class.data, (int)provider.size, provider.data,
+          row->fused ? "true" : "false", row->launches_saved,
+          row->structural_hash));
+    }
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_target_compile_report_format_text(
     const loom_target_compile_report_t* report,
     const loom_target_compile_report_format_options_t* options,
@@ -988,6 +1041,8 @@ iree_status_t loom_target_compile_report_format_text(
   IREE_RETURN_IF_ERROR(
       loom_target_compile_report_format_summary(report, options, builder));
   IREE_RETURN_IF_ERROR(loom_target_compile_report_format_commands_text(
+      report, options->mode, builder));
+  IREE_RETURN_IF_ERROR(loom_target_compile_report_format_fusion_text(
       report, options->mode, builder));
   IREE_RETURN_IF_ERROR(loom_target_compile_report_format_loop_pipelines_text(
       report, options->mode, builder));

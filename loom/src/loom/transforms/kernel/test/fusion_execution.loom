@@ -1,0 +1,95 @@
+// Cross-workgroup reads must observe the complete producer grid. The two
+// independent writes also exercise restoration of the original z coordinate.
+target.decl @execution
+
+kernel.def @write_z() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  kernel.launch.config workgroups(%one, %one, %two) workgroup_size(%one, %one, %one) : index
+} launch(%out: buffer) {
+  %zero = index.constant 0 : offset
+  %z = kernel.workgroup.id<z> : index
+  %value = index.cast %z : index to i32
+  %view = buffer.view %out[%zero] : buffer -> view<2xi32>
+  view.store %value, %view[%z] : i32, view<2xi32>
+  kernel.return
+}
+
+kernel.def @read_peer() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  kernel.launch.config workgroups(%one, %one, %two) workgroup_size(%one, %one, %one) : index
+} launch(%in: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 1 : index
+  %z = kernel.workgroup.id<z> : index
+  %peer = index.sub %last, %z : index
+  %src = buffer.view %in[%zero] : buffer -> view<2xi32>
+  %dst = buffer.view %out[%zero] : buffer -> view<2xi32>
+  %value = view.load %src[%peer] : view<2xi32> -> i32
+  view.store %value, %dst[%z] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def target(@execution) @independent() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @write_z(%left) : (buffer)
+  kernel.launch @write_z(%right) : (buffer)
+  command.return
+}
+
+command.def target(@execution) @exchange() launch(%a: buffer, %b: buffer) {
+  kernel.launch @write_z(%a) : (buffer)
+  kernel.launch @read_peer(%a, %b) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_independent(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %left = buffer.view %a[%zero] : buffer -> view<2xi32>
+  %right = buffer.view %b[%zero] : buffer -> view<2xi32>
+  %first = scalar.constant 0 : i32
+  %last = scalar.constant 1 : i32
+  view.store %first, %left[0] : i32, view<2xi32>
+  view.store %last, %left[1] : i32, view<2xi32>
+  view.store %first, %right[0] : i32, view<2xi32>
+  view.store %last, %right[1] : i32, view<2xi32>
+  func.return
+}
+
+func.def @expected_exchange(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %left = buffer.view %a[%zero] : buffer -> view<2xi32>
+  %right = buffer.view %b[%zero] : buffer -> view<2xi32>
+  %first = scalar.constant 0 : i32
+  %last = scalar.constant 1 : i32
+  view.store %first, %left[0] : i32, view<2xi32>
+  view.store %last, %left[1] : i32, view<2xi32>
+  view.store %last, %right[0] : i32, view<2xi32>
+  view.store %first, %right[1] : i32, view<2xi32>
+  func.return
+}
+
+check.scenario @two_z_grids {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<2xi32>
+    %b = check.generate.fill value(-2) : tensor<2xi32>
+    check.compare<@independent, @expected_independent>(%a, %b) : (tensor<2xi32>, tensor<2xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<2xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<2xi32>
+    }
+  }
+  check.return
+}
+
+check.scenario @exchange_across_groups {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<2xi32>
+    %b = check.generate.fill value(-2) : tensor<2xi32>
+    check.compare<@exchange, @expected_exchange>(%a, %b) : (tensor<2xi32>, tensor<2xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<2xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<2xi32>
+    }
+  }
+  check.return
+}
