@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "loom/serve/service/text/chat.h"
+#include "loom/serve/service/text/schedule.h"
 #include "loom/service/outcome.h"
 #include "loom/service/telemetry/lifecycle.h"
 #include "loom/service/telemetry/record.h"
@@ -370,6 +371,12 @@ void loom_serve_text_lifecycle_epoch(
                                       results[i].known_count -
                                       results[i].verification_count;
     accepted_drafts += accepted;
+    if (results[i].verification_count ||
+        session->request.completed.draft_feedback.remaining) {
+      loom_serve_text_draft_feedback_record(
+          &session->request.completed.draft_feedback,
+          results[i].verification_count, accepted, results[i].output_count);
+    }
     loom_serve_text_row_record_speculation(session->row,
                                            results[i].verification_count,
                                            results[i].proposal_count, accepted);

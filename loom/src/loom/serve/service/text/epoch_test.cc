@@ -89,6 +89,32 @@ TEST(TextEpochTest, KnownInputsAndDecodePreserveRowIdentityAndPhase) {
   EXPECT_TRUE(epoch.prefill[2]);
 }
 
+TEST(TextEpochTest, PausedRowCannotReenterTheDeviceVerifierViaContinuation) {
+  const loom_serve_text_epoch_options_t options = {
+      .context_capacity = 64,
+      .chunk_size = 8,
+      .continuation_epochs = 2,
+      .draft_depth = 3,
+      .token_capacity = 8,
+      .span_capacity = 2,
+  };
+  const loom_serve_text_epoch_row_t rows[] = {
+      {.output_count = 10, .token = 11, .pause_drafts = true},
+      {.output_count = 10, .token = 42},
+  };
+  const loom_serve_packed_span_t scheduled[] = {{1, 1}, {0, 4}};
+  const loom_serve_packing_plan_t plan = {.span_count = 2, .token_count = 5};
+  Epoch epoch(2);
+  loom_serve_text_continuation_t next;
+  loom_serve_text_epoch_prepare(&options, rows, 2, &plan, scheduled, &epoch,
+                                &next);
+  EXPECT_EQ(epoch.spans[0].flags, kSelect);
+  EXPECT_EQ(epoch.output_limits[0], 0u);
+  ASSERT_EQ(next.span_count, 1u);
+  EXPECT_EQ(next.spans[0].row_index, 0u);
+  EXPECT_EQ(next.spans[0].flags, kSelect | kPropose);
+}
+
 TEST(TextEpochTest, ContinuationMixesPromptTailsAndBoundedVerifiers) {
   loom_serve_text_epoch_options_t options = {
       .context_capacity = 64,

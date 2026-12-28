@@ -13,6 +13,21 @@
 extern "C" {
 #endif
 
+// Feedback is private to a single request, independent of its resident slot.
+// An owner samples it at admission and updates it once after device completion.
+typedef struct loom_serve_text_draft_feedback_t {
+  // Consecutive target verifications without a single accepted draft token.
+  uint8_t misses;
+  // Ordinary target outputs to commit before another verifier is worthwhile.
+  uint8_t remaining;
+} loom_serve_text_draft_feedback_t;
+
+// A paired publication reports only aggregate acceptance. Treat any accepted
+// prefix as a success, even when the other verifier rejected its entire draft.
+void loom_serve_text_draft_feedback_record(
+    loom_serve_text_draft_feedback_t* feedback, uint32_t verifications,
+    iree_host_size_t accepted, uint32_t outputs);
+
 // Reserves page-rounded capacity for a validated request through completion.
 // input_count includes retained and appended input. The final selected output
 // stays pending and does not enter KV. Legal speculative steps may transiently

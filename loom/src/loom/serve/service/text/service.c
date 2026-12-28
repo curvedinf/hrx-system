@@ -419,6 +419,7 @@ static void loom_serve_text_prepare_ready(loom_serve_text_service_t* service,
     const iree_host_size_t width = service->scheduling.draft_depth + 1;
     const bool verify =
         service->scheduling.draft_depth &&
+        !session->request.completed.draft_feedback.remaining &&
         session->request.chat.max_tokens - session->request.output_count > 1 &&
         !loom_serve_text_row_is_eos(session->row) &&
         service->scheduling.context_capacity -
@@ -515,6 +516,8 @@ static bool loom_serve_text_prepare_epoch_rows(
             session->request.chat.max_tokens - session->request.output_count,
         .position = loom_serve_text_row_position(session->row),
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
+        .pause_drafts =
+            session->request.completed.draft_feedback.remaining != 0,
     };
   }
   return has_prefill;

@@ -14,6 +14,7 @@
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/prefix_cache.h"
+#include "loom/serve/service/text/schedule.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/serve/service/text/sink.h"
 #include "loom/service/inspection.h"
@@ -160,6 +161,8 @@ typedef struct loom_serve_text_session_t {
       iree_time_t first_output_time;
       // Most recent host observation containing selected output.
       iree_time_t last_output_time;
+      // Scheduler feedback expires with the request, including on cache reuse.
+      loom_serve_text_draft_feedback_t draft_feedback;
       // At least one contributing result omitted its proposal count.
       bool draft_counts_unknown;
     } completed;

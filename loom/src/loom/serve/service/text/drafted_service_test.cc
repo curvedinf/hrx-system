@@ -398,6 +398,26 @@ TEST_F(DraftedTextServiceTest,
   CheckTransition(2);
 }
 
+TEST_F(DraftedTextServiceTest, RejectedDraftsPauseAndResumeOnTargetSequence) {
+  ASSERT_NO_FATAL_FAILURE(StartOwner(2));
+  // The device proposes 'a'. Four mismatches in two paired publications
+  // make the next two steps ordinary. The final retry accepts 'a'.
+  const std::string prompt = "xb";
+  ASSERT_EQ(Oracle::Complete(prompt, 9), "bxbxbbxab");
+  const auto client = Queue(prompt, 9);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  CheckReply(client, prompt, 9);
+  std::vector<Cohort> cohorts;
+  ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+  std::vector<uint32_t> attempts;
+  for (const auto& cohort : cohorts) {
+    ASSERT_EQ(cohort.spans.size(), 1u);
+    attempts.push_back(cohort.spans.begin()->second.verification_epochs);
+  }
+  EXPECT_EQ(attempts, (std::vector<uint32_t>{0, 2, 2, 0, 0, 1}));
+  EXPECT_EQ(cohorts.back().epoch.accepted_draft_inputs, 1u);
+}
+
 TEST_F(DraftedTextServiceTest, DeviceContinuationPreservesTargetSequence) {
   ASSERT_NO_FATAL_FAILURE(StartOwner(2));
   const std::string prompt(23, 'x');

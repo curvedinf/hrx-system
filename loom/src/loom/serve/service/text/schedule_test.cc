@@ -10,6 +10,26 @@
 
 namespace {
 
+TEST(TextScheduleTest, BackoffCountsCommittedWorkAndRetries) {
+  loom_serve_text_draft_feedback_t f = {};
+  loom_serve_text_draft_feedback_record(&f, 2, 0, 2);
+  EXPECT_EQ(f.remaining, 0);
+  loom_serve_text_draft_feedback_record(&f, 1, 1, 2);
+  EXPECT_EQ(f.misses, 0);
+  loom_serve_text_draft_feedback_record(&f, 1, 0, 1);
+  loom_serve_text_draft_feedback_record(&f, 2, 0, 2);
+  EXPECT_EQ(f.remaining, 2);
+  loom_serve_text_draft_feedback_record(&f, 0, 0, 0);
+  EXPECT_EQ(f.remaining, 2);
+  loom_serve_text_draft_feedback_record(&f, 0, 0, 1);
+  EXPECT_EQ(f.remaining, 1);
+  loom_serve_text_draft_feedback_record(&f, 0, 0, 1);
+  EXPECT_EQ(f.remaining, 0);
+  loom_serve_text_draft_feedback_record(&f, 2, 0, 2);
+  EXPECT_EQ(f.remaining, 0);
+  EXPECT_EQ(f.misses, 2);
+}
+
 TEST(TextScheduleTest, CompletionReservationCoversLegalWriteHighWater) {
   for (iree_host_size_t context = 1; context <= 260; ++context) {
     for (iree_host_size_t input = 1; input <= context; ++input) {

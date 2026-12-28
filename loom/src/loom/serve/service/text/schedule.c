@@ -6,6 +6,26 @@
 
 #include "loom/serve/service/text/schedule.h"
 
+void loom_serve_text_draft_feedback_record(
+    loom_serve_text_draft_feedback_t* feedback, uint32_t verifications,
+    iree_host_size_t accepted, uint32_t outputs) {
+  if (accepted) {
+    *feedback = (loom_serve_text_draft_feedback_t){0};
+  } else if (verifications) {
+    // Three failed anchors include at least two independent publications.
+    // Bound the pause to two target steps so a new predictable run can
+    // quickly recover. No proposal or uncommitted position counts as output.
+    if (verifications >= 3u - feedback->misses) {
+      feedback->misses = 0;
+      feedback->remaining = 2;
+    } else {
+      feedback->misses += (uint8_t)verifications;
+    }
+  } else if (feedback->remaining) {
+    feedback->remaining -= (uint8_t)iree_min(outputs, feedback->remaining);
+  }
+}
+
 iree_host_size_t loom_serve_text_request_reservation(
     iree_host_size_t context_capacity, iree_host_size_t input_count,
     iree_host_size_t output_count, iree_host_size_t proposal_depth,

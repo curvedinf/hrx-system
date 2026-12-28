@@ -129,10 +129,10 @@ static bool loom_serve_text_epoch_prepare_continuation_ready(
     const loom_serve_packed_span_t* first_spans,
     iree_host_size_t continuation_cursor, loom_serve_ready_span_t* ready) {
   const iree_host_size_t count = first_plan->span_count;
-  memset(ready, 0, count * sizeof(*ready));
   if (options->continuation_epochs != 2) {
     return false;
   }
+  memset(ready, 0, count * sizeof(*ready));
   // A solitary request finishing its prompt can publish the first token
   // immediately. Later decodes still queue a device-fed continuation.
   if (count == 1 && !first_plan->deferred && rows[0].input_count &&
@@ -155,7 +155,7 @@ static bool loom_serve_text_epoch_prepare_continuation_ready(
           proposes ? 1 : span->token_count;
       // The first selected result consumes at least one output. Another
       // verifier needs at least two left, as in ordinary request scheduling.
-      if (options->draft_depth && row->output_count > 2 &&
+      if (options->draft_depth && !row->pause_drafts && row->output_count > 2 &&
           options->context_capacity - row->position >=
               minimum_consumed + width) {
         ready[i] = (loom_serve_ready_span_t){width, width};
@@ -357,8 +357,15 @@ loom_serve_text_publication_admission_t loom_serve_text_epoch_admit(
       .wide_next_row = wide_next_row,
   };
 
+  // With no continuation the reduced endpoint has exactly the same first
+  // membership and priority as the wide packet. Its floor is already known.
+  // Retain first_minima for a later quantum-limited expansion.
+  if (options->continuation_epochs == 1) {
+    admission.continuation_cursor = wide_first.next_span;
+    return admission;
+  }
   loom_serve_text_epoch_prepare_first_ready(
-      rows, count, first_minima, options->continuation_epochs == 2, ready);
+      rows, count, first_minima, /*retain_continuation=*/true, ready);
   memcpy(next, first_minima, count * sizeof(*next));
   const loom_serve_packing_plan_t reduced_endpoint =
       loom_serve_text_epoch_expand_first(
