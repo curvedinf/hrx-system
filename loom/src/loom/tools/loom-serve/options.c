@@ -13,6 +13,9 @@
 #include "iree/tooling/device_flags.h"
 #include "loom/tooling/cli/sanitizer_flags.h"
 
+IREE_FLAG(string, launch_fusion, "both",
+          "Command compiler launch fusion: off, analyze, horizontal, vertical, "
+          "both.");
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
 IREE_FLAG(string, devices, "",
@@ -62,8 +65,27 @@ IREE_FLAG(string, parameter_idle_ms, "",
 iree_status_t loom_serve_host_create_from_flags(
     const loom_runtime_compiler_options_t* compiler_options,
     iree_allocator_t host_allocator, loom_runtime_host_t** out_host) {
+  loom_runtime_compiler_options_t local = {0};
+  if (compiler_options) {
+    local = *compiler_options;
+  }
+  const iree_string_view_t mode = iree_make_cstring_view(FLAG_launch_fusion);
+  if (iree_string_view_equal(mode, IREE_SV("off"))) {
+    local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL |
+                          LOOM_RUNTIME_FUSION_DISABLE_VERTICAL;
+  } else if (iree_string_view_equal(mode, IREE_SV("analyze"))) {
+    local.fusion_flags |= LOOM_RUNTIME_FUSION_ANALYZE_ONLY;
+  } else if (iree_string_view_equal(mode, IREE_SV("horizontal"))) {
+    local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_VERTICAL;
+  } else if (iree_string_view_equal(mode, IREE_SV("vertical"))) {
+    local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL;
+  } else if (!iree_string_view_equal(mode, IREE_SV("both"))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid --launch_fusion=%s", FLAG_launch_fusion);
+  }
   return loom_runtime_host_create((iree_host_size_t)FLAG_workers, NULL,
-                                  compiler_options, host_allocator, out_host);
+                                  compiler_options ? &local : NULL,
+                                  host_allocator, out_host);
 }
 
 static iree_status_t loom_serve_device_configuration_initialize_options_impl(

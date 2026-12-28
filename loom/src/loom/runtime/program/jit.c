@@ -1569,8 +1569,21 @@ static void loom_runtime_jit_job_execute(loomc_task_t* base,
     return;
   }
   if (iree_status_is_ok(status)) {
+    const loom_runtime_fusion_flags_t fusion =
+        loom_runtime_host_fusion_flags(jit->compilation.host);
+    loomc_cmd_program_product_flags_t flags = 0;
+    if (fusion & LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL) {
+      flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL;
+    }
+    if (fusion & LOOM_RUNTIME_FUSION_DISABLE_VERTICAL) {
+      flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL;
+    }
+    if (fusion & LOOM_RUNTIME_FUSION_ANALYZE_ONLY) {
+      flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION;
+    }
     const loomc_cmd_program_product_options_t options = {
         .compiler = jit->command_compiler,
+        .flags = flags,
         .root_symbol_ordinals = &root_ordinal,
         .root_symbol_count = 1,
         .config = *job->config,

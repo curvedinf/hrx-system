@@ -1980,6 +1980,18 @@ typedef struct loom_target_compile_report_fusion_row_t {
   uint32_t launches_saved;
   // Canonical structural pair hash.
   uint64_t structural_hash;
+  // Stable ordinals within the normalized plan and static dispatch grids.
+  uint32_t first_site;
+  uint32_t second_site;
+  uint32_t first_entry;
+  uint32_t second_entry;
+  uint32_t scope;
+  uint32_t first_grid_x;
+  uint32_t first_grid_y;
+  uint32_t first_grid_z;
+  uint32_t second_grid_x;
+  uint32_t second_grid_y;
+  uint32_t second_grid_z;
 } loom_target_compile_report_fusion_row_t;
 
 // Structured feedback from one module-to-artifact compilation.

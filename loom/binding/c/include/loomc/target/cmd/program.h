@@ -92,6 +92,12 @@ typedef enum loomc_cmd_program_product_flag_bits_e {
   /// Select exported command definitions from INPUT providers in addition to
   /// explicitly supplied roots.
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS = 1u << 0,
+  /// Exclude independent pairs from launch fusion.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL = 1u << 1,
+  /// Exclude producer-consumer pairs from launch fusion.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL = 1u << 2,
+  /// Report all adjacent candidates without rewriting any launches.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION = 1u << 3,
 } loomc_cmd_program_product_flag_bits_t;
 
 /// Bitmask of `loomc_cmd_program_product_flag_bits_t` values.

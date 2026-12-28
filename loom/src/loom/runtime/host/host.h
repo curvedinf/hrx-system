@@ -36,6 +36,14 @@ typedef loomc_status_t(
     loomc_allocator_t allocator,
     loomc_target_environment_t** out_target_environment);
 
+// Host-wide launch fusion controls for command compilation.
+enum loom_runtime_fusion_flag_bits_e {
+  LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL = 1u << 0,
+  LOOM_RUNTIME_FUSION_DISABLE_VERTICAL = 1u << 1,
+  LOOM_RUNTIME_FUSION_ANALYZE_ONLY = 1u << 2,
+};
+typedef uint32_t loom_runtime_fusion_flags_t;
+
 // Application-global compiler target composition. The environment factory and
 // provider descriptors are process-lifetime functions/data from linked LoomC
 // target leaves. The host composes the supplied packages with VM preparation
@@ -48,6 +56,8 @@ typedef struct loom_runtime_compiler_options_t {
   const struct loomc_iree_hal_target_provider_t* const* target_providers;
   // Number of entries in target_providers.
   iree_host_size_t target_provider_count;
+  // Command compiler controls fixed across all catalogs sharing this host.
+  loom_runtime_fusion_flags_t fusion_flags;
 } loom_runtime_compiler_options_t;
 
 // Creates up to worker_count physical-core workers with compiler-sized stacks.
@@ -80,6 +90,8 @@ void loom_runtime_host_retain(loom_runtime_host_t* host);
 // Borrowed interfaces valid through final host release. The task-pool adapter
 // uses exactly this executor; it does not create another worker population.
 iree_task_executor_t* loom_runtime_host_executor(
+    const loom_runtime_host_t* host);
+loom_runtime_fusion_flags_t loom_runtime_host_fusion_flags(
     const loom_runtime_host_t* host);
 loomc_task_pool_t* loom_runtime_host_task_pool(const loom_runtime_host_t* host);
 

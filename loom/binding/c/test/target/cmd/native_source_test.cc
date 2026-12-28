@@ -333,7 +333,8 @@ class NativeSourceTest : public ::testing::TestWithParam<bool> {
                        loomc_config_policy_flags_t flags = 0,
                        loomc_request_sink_t sink = {},
                        loomc_workspace_t* workspace = nullptr,
-                       const char* root_name = "dispatch") {
+                       const char* root_name = "dispatch",
+                       loomc_cmd_program_product_flags_t product_flags = 0) {
     *output = {};
     loomc_link_index_symbol_t root = {};
     EXPECT_TRUE(loomc_link_index_lookup_global(
@@ -342,6 +343,7 @@ class NativeSourceTest : public ::testing::TestWithParam<bool> {
         .compiler = compiler_.get(),
         .root_symbol_ordinals = &root.ordinal,
         .root_symbol_count = 1,
+        .flags = product_flags,
         .config =
             {
                 .json_object = loomc_make_cstring_view(json),
@@ -372,6 +374,22 @@ class NativeSourceTest : public ::testing::TestWithParam<bool> {
   // Real public compiler whose reuse and residency are observed.
   CompilerPtr compiler_;
 };
+
+TEST_P(NativeSourceTest, AnalysisDoesNotChangePublishedClasses) {
+  Output disabled;
+  LOOMC_ASSERT_OK(Build("{}", &disabled, 0, {}, nullptr, "class_budget",
+                        LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL |
+                            LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL));
+  ExpectSucceeded(disabled, 128);
+  Output analyzed;
+  LOOMC_ASSERT_OK(Build("{}", &analyzed, 0, {}, nullptr, "class_budget",
+                        LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION));
+  ExpectSucceeded(analyzed, 128);
+  ASSERT_EQ(disabled.requests.size(), analyzed.requests.size());
+  for (size_t i = 0; i < analyzed.requests.size(); ++i) {
+    EXPECT_EQ(RequestBytes(disabled, i), RequestBytes(analyzed, i));
+  }
+}
 
 TEST_P(NativeSourceTest, CompleteClassBudgetSurvivesReuseAndOwnerRetirement) {
   Output cold;

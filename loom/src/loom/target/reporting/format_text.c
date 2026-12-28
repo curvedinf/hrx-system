@@ -999,8 +999,7 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
     return iree_ok_status();
   }
   iree_host_size_t ordinal = 0;
-  for (const loom_target_compile_report_vec_t* block =
-           report->fusion_rows.head;
+  for (const loom_target_compile_report_vec_t* block = report->fusion_rows.head;
        block != NULL; block = block->next) {
     const loom_target_compile_report_fusion_row_t* rows =
         (const loom_target_compile_report_fusion_row_t*)
@@ -1018,14 +1017,18 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           "COMPILE-REPORT: fusion_row[%" PRIhsz
           "] kind=%.*s reason=%.*s first_idiom=%.*s second_idiom=%.*s"
           " match=%.*s shape_class=%.*s provider=%.*s fused=%s"
-          " launches_saved=%" PRIu32 " structural_hash=%" PRIu64 "\n",
+          " launches_saved=%" PRIu32 " structural_hash=%" PRIu64
+          " sites=%u,%u entries=%u,%u scope=%u grids=%ux%ux%u,%ux%ux%u\n",
           ordinal, (int)kind.size, kind.data, (int)reason.size, reason.data,
           (int)row->first_idiom.size, row->first_idiom.data,
           (int)row->second_idiom.size, row->second_idiom.data,
           (int)row->match.size, row->match.data, (int)row->shape_class.size,
           row->shape_class.data, (int)provider.size, provider.data,
           row->fused ? "true" : "false", row->launches_saved,
-          row->structural_hash));
+          row->structural_hash, row->first_site, row->second_site,
+          row->first_entry, row->second_entry, row->scope, row->first_grid_x,
+          row->first_grid_y, row->first_grid_z, row->second_grid_x,
+          row->second_grid_y, row->second_grid_z));
     }
   }
   return iree_ok_status();

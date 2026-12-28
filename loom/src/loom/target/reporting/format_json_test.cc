@@ -857,6 +857,51 @@ TEST(CompileReportFormatTest, PhysicalInventoryOmitsUnavailableChannelFacts) {
   loom_target_compile_report_deinitialize(&report);
 }
 
+TEST(CompileReportFormatTest, RecordsFusionAttributionForAnalysisOnly) {
+  loom_target_compile_report_t report = {};
+  loom_target_compile_report_initialize(iree_allocator_system(), &report);
+  report.requested_detail_flags = LOOM_TARGET_COMPILE_REPORT_DETAIL_FUSION_ROWS;
+  loom_target_compile_report_fusion_summary_t summary = {};
+  summary.sites_visited = 3;
+  summary.candidates_considered = 2;
+  loom_target_compile_report_fusion_row_t row = {};
+  row.reason = IREE_SV("analysis-only");
+  row.first_site = 1;
+  row.second_site = 2;
+  row.second_entry = 17;
+  row.first_grid_z = 4;
+  row.second_grid_x = 64;
+  row.scope = 2;
+  IREE_ASSERT_OK(
+      loom_target_compile_report_record_fusion(&report, &summary, &row, 1));
+  row = {};
+  iree_string_builder_t builder;
+  iree_string_builder_initialize(iree_allocator_system(), &builder);
+  loom_output_stream_t stream;
+  loom_output_stream_for_builder(&builder, &stream);
+  const loom_target_compile_report_format_options_t options = {
+      .mode = LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS,
+  };
+  IREE_ASSERT_OK(
+      loom_target_compile_report_format_json(&report, &options, &stream));
+
+  const iree_string_view_t root =
+      ParseJsonDocument(iree_string_builder_view(&builder));
+  const auto fusion = LookupObject(root, IREE_SV("fusion"));
+  ExpectObjectUint64Equals(fusion, IREE_SV("launches_saved"), 0);
+  const auto rows = LookupObject(fusion, IREE_SV("rows"));
+  ExpectArrayLength(rows, 1);
+  const auto detail = LookupArrayElement(rows, 0);
+  ExpectObjectValueEquals(detail, IREE_SV("reason"), IREE_SV("analysis-only"));
+  ExpectObjectUint64Equals(detail, IREE_SV("first_site"), 1);
+  ExpectObjectUint64Equals(detail, IREE_SV("second_entry"), 17);
+  ExpectObjectUint64Equals(detail, IREE_SV("first_grid_z"), 4);
+  ExpectObjectUint64Equals(detail, IREE_SV("second_grid_x"), 64);
+  ExpectObjectUint64Equals(detail, IREE_SV("scope"), 2);
+  iree_string_builder_deinitialize(&builder);
+  loom_target_compile_report_deinitialize(&report);
+}
+
 TEST(CompileReportFormatTest, FormatsJsonEscapedStrings) {
   loom_target_compile_report_t report = {};
   loom_target_compile_report_initialize(iree_allocator_system(), &report);

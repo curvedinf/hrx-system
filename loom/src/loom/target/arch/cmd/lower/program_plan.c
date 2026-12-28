@@ -882,15 +882,17 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   loom_cmd_launch_fusion_realization_t launch_fusion_realization = {0};
   if (valid && iree_status_is_ok(status) && kernel_source != NULL &&
       kernel_source->provider.publish != NULL &&
+      !(kernel_source->fusion.disable_vertical &&
+        kernel_source->fusion.disable_horizontal) &&
       kernel_source->sink.publish != NULL &&
       kernel_source->environment != NULL) {
     // Resolve live source-definition ordinals after normalization may have
     // compacted module symbols.
     iree_host_size_t* projected_fusion_definitions = NULL;
-    status = iree_arena_allocate_array(&scratch_arena,
-                                       plan_module->symbols.count,
-                                       sizeof(*projected_fusion_definitions),
-                                       (void**)&projected_fusion_definitions);
+    status =
+        iree_arena_allocate_array(&scratch_arena, plan_module->symbols.count,
+                                  sizeof(*projected_fusion_definitions),
+                                  (void**)&projected_fusion_definitions);
     if (iree_status_is_ok(status)) {
       for (iree_host_size_t i = 0; i < plan_module->symbols.count; ++i) {
         projected_fusion_definitions[i] =
@@ -924,12 +926,13 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
         .source_definitions = projected_fusion_definitions,
         .source_definition_count = plan_module->symbols.count,
         .collection_options = kernel_source->collection_options,
+        .fusion = kernel_source->fusion,
     };
     if (iree_status_is_ok(status)) {
       status = loom_cmd_launch_fusion_realize(
-        plan_module, root_ops, program_count, &source_facts, &fusion_source,
-        diagnostic_emitter, block_pool, &scratch_arena, host_allocator, &valid,
-        &launch_fusion_realization);
+          plan_module, root_ops, program_count, &source_facts, &fusion_source,
+          diagnostic_emitter, block_pool, &scratch_arena, host_allocator,
+          &valid, &launch_fusion_realization);
     }
     if (valid && iree_status_is_ok(status)) {
       plan.launch_fusion_summary =
@@ -950,22 +953,20 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
       if (launch_fusion_realization.row_count != 0) {
         status = iree_allocator_malloc_array(
             host_allocator, launch_fusion_realization.row_count,
-            sizeof(*plan.launch_fusion_rows),
-            (void**)&plan.launch_fusion_rows);
+            sizeof(*plan.launch_fusion_rows), (void**)&plan.launch_fusion_rows);
         if (iree_status_is_ok(status)) {
           memcpy(plan.launch_fusion_rows, launch_fusion_realization.rows,
                  launch_fusion_realization.row_count *
                      sizeof(*plan.launch_fusion_rows));
-          plan.launch_fusion_row_count =
-              launch_fusion_realization.row_count;
+          plan.launch_fusion_row_count = launch_fusion_realization.row_count;
         }
       }
     }
     if (valid && iree_status_is_ok(status) &&
         launch_fusion_realization.changed) {
       loom_value_fact_table_clear_scope(&source_facts);
-      status =
-          loom_value_fact_table_reserve(&source_facts, plan_module->values.count);
+      status = loom_value_fact_table_reserve(&source_facts,
+                                             plan_module->values.count);
       for (iree_host_size_t i = 0;
            i < program_count && iree_status_is_ok(status); ++i) {
         status = loom_value_fact_table_compute(&source_facts, plan_module,
@@ -977,9 +978,8 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   loom_cmd_launch_count_realization_t launch_count_realization = {0};
   if (valid && iree_status_is_ok(status)) {
     status = loom_cmd_launch_count_realize(
-        plan_module, root_ops, program_count, &source_facts,
-        diagnostic_emitter, block_pool, &scratch_arena, &valid,
-        &launch_count_realization);
+        plan_module, root_ops, program_count, &source_facts, diagnostic_emitter,
+        block_pool, &scratch_arena, &valid, &launch_count_realization);
   }
 
   iree_host_size_t entry_requirement_capacity = 0;
@@ -1124,9 +1124,9 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
         launch_fusion_realization.kernel_count != 0) {
       if (effective_kernel_source == NULL ||
           effective_kernel_source->sink.publish == NULL) {
-        status = iree_make_status(
-            IREE_STATUS_FAILED_PRECONDITION,
-            "fused kernels require a kernel request sink");
+        status =
+            iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                             "fused kernels require a kernel request sink");
       } else {
         status = loom_cmd_program_plan_publish_fusion_kernel_requests(
             &plan, plan_module, &launch_fusion_realization,

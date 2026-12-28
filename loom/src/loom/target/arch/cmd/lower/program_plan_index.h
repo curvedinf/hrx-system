@@ -53,6 +53,7 @@ typedef struct loom_cmd_program_plan_index_options_t {
 
   // Bounded kernel semantic class collection policy.
   loom_kernel_class_collection_options_t kernel_class_collection;
+  loom_cmd_launch_fusion_options_t fusion;
 } loom_cmd_program_plan_index_options_t;
 
 // Initializes command-plan index options to body-blind planning defaults.
@@ -65,6 +66,7 @@ static inline void loom_cmd_program_plan_index_options_initialize(
       /*.kernel_request_provider=*/{},
       /*.kernel_class_collection=*/
       loom_kernel_class_collection_options_default(),
+      /*.fusion=*/{},
   };
 }
 

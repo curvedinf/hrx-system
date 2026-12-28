@@ -45,6 +45,8 @@ struct loom_runtime_host_t {
   loom_runtime_native_cache_t* native_cache;
   // Owned copy of process-lifetime HAL target provider pointers.
   const struct loomc_iree_hal_target_provider_t** target_providers;
+  // Immutable launch fusion controls.
+  loom_runtime_fusion_flags_t fusion_flags;
   // Number of entries in target_providers.
   iree_host_size_t target_provider_count;
   // Compiler reuse eligibility shared by workflows and accepted jobs.
@@ -187,6 +189,7 @@ iree_status_t loom_runtime_host_create(
   }
 #endif  // IREE_PLATFORM_LINUX || IREE_PLATFORM_ANDROID
   if (iree_status_is_ok(status) && compiler_options) {
+    host->fusion_flags = compiler_options->fusion_flags;
     host->target_provider_count = compiler_options->target_provider_count;
     status = iree_allocator_malloc_array(
         host_allocator, host->target_provider_count,
@@ -291,6 +294,11 @@ void loom_runtime_host_release(loom_runtime_host_t* host) {
 iree_task_executor_t* loom_runtime_host_executor(
     const loom_runtime_host_t* host) {
   return host->executor;
+}
+
+loom_runtime_fusion_flags_t loom_runtime_host_fusion_flags(
+    const loom_runtime_host_t* host) {
+  return host->fusion_flags;
 }
 
 loomc_task_pool_t* loom_runtime_host_task_pool(

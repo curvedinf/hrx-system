@@ -1664,8 +1664,7 @@ iree_status_t loom_target_compile_report_format_json(
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
         &fusion, IREE_SV("vertical_fused"), report->fusion.vertical_fused));
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
-        &fusion, IREE_SV("horizontal_fused"),
-        report->fusion.horizontal_fused));
+        &fusion, IREE_SV("horizontal_fused"), report->fusion.horizontal_fused));
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
         &fusion, IREE_SV("rejected"), report->fusion.rejected));
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
@@ -1703,6 +1702,28 @@ iree_status_t loom_target_compile_report_format_json(
               &row_object, IREE_SV("provider"), row->provider));
           IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
               &row_object, IREE_SV("fused"), row->fused));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("first_site"), row->first_site));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("second_site"), row->second_site));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("first_entry"), row->first_entry));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("second_entry"), row->second_entry));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("scope"), row->scope));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("first_grid_x"), row->first_grid_x));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("first_grid_y"), row->first_grid_y));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("first_grid_z"), row->first_grid_z));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("second_grid_x"), row->second_grid_x));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("second_grid_y"), row->second_grid_y));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("second_grid_z"), row->second_grid_z));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("launches_saved"), row->launches_saved));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(

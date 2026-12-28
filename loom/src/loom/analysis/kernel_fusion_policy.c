@@ -630,6 +630,10 @@ iree_string_view_t loom_kernel_fusion_reason_name(
       return IREE_SV("occupancy-cliff");
     case LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED:
       return IREE_SV("verification-failed");
+    case LOOM_KERNEL_LAUNCH_FUSION_REASON_DISABLED:
+      return IREE_SV("disabled");
+    case LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY:
+      return IREE_SV("analysis-only");
     case LOOM_KERNEL_LAUNCH_FUSION_REASON_FALLBACK:
       return IREE_SV("fallback");
     default:

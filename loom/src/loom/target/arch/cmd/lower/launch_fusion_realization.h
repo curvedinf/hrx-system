@@ -6,8 +6,8 @@
 
 // Command-plan realization of adjacent dispatch fusion.
 //
-// After command normalization, compatible adjacent kernel.dispatch sites with static
-// geometry are fused by materializing their exact kernel class products,
+// After command normalization, compatible adjacent kernel.dispatch sites with
+// static geometry are fused by materializing their exact kernel class products,
 // cloning both bodies into a generated kernel definition, and replacing the
 // two dispatches with one dispatch whose entry is published as an
 // independently closed generated source product.
@@ -30,6 +30,13 @@
 extern "C" {
 #endif
 
+// Per-build controls. Disabling both directions skips source preparation.
+typedef struct loom_cmd_launch_fusion_options_t {
+  bool disable_vertical;
+  bool disable_horizontal;
+  bool analyze_only;
+} loom_cmd_launch_fusion_options_t;
+
 // Shape class is shared with the target-independent fusion policy.
 typedef loom_kernel_fusion_shape_class_t loom_cmd_launch_fusion_shape_class_t;
 
@@ -44,7 +51,7 @@ typedef loom_kernel_fusion_shape_class_t loom_cmd_launch_fusion_shape_class_t;
 
 // One visited adjacent launch-pair decision.
 typedef struct loom_cmd_launch_fusion_row_t {
-  // Selected fusion kind, or NONE for a rejected/skipped pair.
+  // Candidate direction, or NONE when no direction can be proved.
   loom_kernel_launch_fusion_kind_t kind;
   // Rejection or fallback reason, or NONE when fused.
   loom_kernel_launch_fusion_reason_t reason;
@@ -63,6 +70,18 @@ typedef struct loom_cmd_launch_fusion_row_t {
   bool fused;
   // Number of dispatches eliminated by the decision.
   uint32_t launches_saved;
+  // Stable ordinals within the normalized plan and static dispatch grids.
+  uint32_t first_site;
+  uint32_t second_site;
+  uint32_t first_entry;
+  uint32_t second_entry;
+  uint32_t scope;
+  uint32_t first_grid_x;
+  uint32_t first_grid_y;
+  uint32_t first_grid_z;
+  uint32_t second_grid_x;
+  uint32_t second_grid_y;
+  uint32_t second_grid_z;
 } loom_cmd_launch_fusion_row_t;
 
 // One generated fused kernel product bound to a plan-module entry declaration.
@@ -131,6 +150,7 @@ typedef struct loom_cmd_launch_fusion_source_t {
 
   // Bounded semantic class collection policy.
   loom_kernel_class_collection_options_t collection_options;
+  loom_cmd_launch_fusion_options_t fusion;
 } loom_cmd_launch_fusion_source_t;
 
 // Fuses eligible adjacent dispatches in |root_ops|.

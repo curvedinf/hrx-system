@@ -17,8 +17,8 @@
 #include "loom/pass/registry.h"
 #include "loom/runtime/command/program.h"
 #include "loom/target/arch/cmd/abi_layout.h"
-#include "loom/target/arch/cmd/lower/parameters.h"
 #include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
+#include "loom/target/arch/cmd/lower/parameters.h"
 #include "loom/target/reporting/report.h"
 #include "loom/transforms/kernel/kernel_request_producer.h"
 
@@ -133,6 +133,7 @@ typedef struct loom_cmd_program_kernel_source_t {
 
   // Sink visiting every live indexed class and generated source.
   loom_cmd_program_kernel_request_sink_t sink;
+  loom_cmd_launch_fusion_options_t fusion;
 } loom_cmd_program_kernel_source_t;
 
 // One planned command root within a program plan.

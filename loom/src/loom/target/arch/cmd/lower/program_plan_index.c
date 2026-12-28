@@ -191,6 +191,7 @@ iree_status_t loom_cmd_program_plan_build_from_index(
     kernel_source = (loom_cmd_program_kernel_source_t){
         .environment = &environment,
         .collection_options = options->kernel_class_collection,
+        .fusion = options->fusion,
         .sink = options->kernel_request_sink,
     };
     if (loom_cmd_program_plan_has_source_kernels(index,

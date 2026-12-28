@@ -60,6 +60,17 @@ static iree_status_t loom_cmd_program_artifact_set_record_fusion(
           .fused = source->fused,
           .launches_saved = source->launches_saved,
           .structural_hash = source->structural_hash,
+          .first_site = source->first_site,
+          .second_site = source->second_site,
+          .first_entry = source->first_entry,
+          .second_entry = source->second_entry,
+          .scope = source->scope,
+          .first_grid_x = source->first_grid_x,
+          .first_grid_y = source->first_grid_y,
+          .first_grid_z = source->first_grid_z,
+          .second_grid_x = source->second_grid_x,
+          .second_grid_y = source->second_grid_y,
+          .second_grid_z = source->second_grid_z,
       };
     }
   }

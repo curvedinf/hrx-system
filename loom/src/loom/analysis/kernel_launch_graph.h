@@ -134,6 +134,8 @@ typedef enum loom_kernel_launch_fusion_reason_e {
   LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF,
   LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED,
   LOOM_KERNEL_LAUNCH_FUSION_REASON_FALLBACK,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_DISABLED,
+  LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY,
 } loom_kernel_launch_fusion_reason_t;
 
 // Narrowest proven synchronization domain for a potential data dependency.

@@ -672,6 +672,12 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
     ++out->rejected;
     return iree_ok_status();
   }
+  row->first_grid_x = first_counts[0];
+  row->first_grid_y = first_counts[1];
+  row->first_grid_z = first_counts[2];
+  row->second_grid_x = second_counts[0];
+  row->second_grid_y = second_counts[1];
+  row->second_grid_z = second_counts[2];
   if (!first->has_source || !second->has_source) {
     row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_BODY_UNAVAILABLE;
     ++out->rejected;
@@ -701,6 +707,17 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
       target_facts, &a, &b, &candidate, &policy_decision));
   row->shape_class = policy_decision.shape_class;
   const loom_kernel_launch_fusion_kind_t kind = candidate.kind;
+  row->kind = kind;
+  row->scope = candidate.scope;
+  row->structural_hash = policy_decision.structural_hash;
+  if ((kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
+       source->fusion.disable_vertical) ||
+      (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
+       source->fusion.disable_horizontal)) {
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DISABLED;
+    ++out->rejected;
+    return iree_ok_status();
+  }
   if (!policy_decision.allowed) {
     row->reason = policy_decision.reason;
     row->provider = iree_string_view_empty();
@@ -709,11 +726,14 @@ static iree_status_t loom_cmd_launch_fusion_realize_pair(
     return iree_ok_status();
   }
   row->match = policy_decision.match;
-  row->structural_hash = policy_decision.structural_hash;
   row->provider = policy_decision.provider != NULL
                       ? policy_decision.provider->name
                       : iree_string_view_empty();
 
+  if (source->fusion.analyze_only) {
+    row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_ANALYSIS_ONLY;
+    return iree_ok_status();
+  }
   loom_kernel_class_product_t fused_product = {0};
   iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
       first, second, kind, first_counts, second_counts, module, block_pool,
@@ -946,6 +966,10 @@ iree_status_t loom_cmd_launch_fusion_realize(
           out_realization, &row, &fused);
     }
     if (iree_status_is_ok(status)) {
+      row.first_site = pair_first[i];
+      row.second_site = pair_second[i];
+      row.first_entry = first->entry_ref.symbol_id;
+      row.second_entry = second->entry_ref.symbol_id;
       if (out_realization->row_count >= out_realization->row_capacity) {
         const iree_host_size_t new_capacity =
             out_realization->row_capacity == 0

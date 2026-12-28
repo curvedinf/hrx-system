@@ -91,3 +91,41 @@ iree_py_test(
     main = "fusion_gate_test.py",
     deps = [":fusion_gate"],
 )
+
+iree_py_library(
+    name = "served_experiment",
+    srcs = ["served_experiment.py"],
+)
+
+iree_py_binary(
+    name = "served_experiment_tool",
+    srcs = ["served_experiment.py"],
+    main = "served_experiment.py",
+    deps = [":served_experiment"],
+)
+
+iree_py_test(
+    name = "served_experiment_test",
+    srcs = ["served_experiment_test.py"],
+    main = "served_experiment_test.py",
+    deps = [":served_experiment"],
+)
+
+iree_py_library(
+    name = "dispatch_delta",
+    srcs = ["dispatch_delta.py"],
+)
+
+iree_py_binary(
+    name = "dispatch_delta_tool",
+    srcs = ["dispatch_delta.py"],
+    main = "dispatch_delta.py",
+    deps = [":dispatch_delta"],
+)
+
+iree_py_test(
+    name = "dispatch_delta_test",
+    srcs = ["dispatch_delta_test.py"],
+    main = "dispatch_delta_test.py",
+    deps = [":dispatch_delta"],
+)

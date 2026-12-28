@@ -36,7 +36,10 @@
 
 enum {
   LOOMC_CMD_PROGRAM_PRODUCT_KNOWN_FLAGS =
-      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION,
 };
 
 typedef struct loomc_cmd_program_product_impl_t {
@@ -706,6 +709,7 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
         materialization_environment,
     loomc_request_sink_t request_sink,
     loomc_emit_artifact_flags_t artifact_flags,
+    loomc_cmd_program_product_flags_t flags,
     const loomc_compile_report_options_t* report_options,
     iree_arena_allocator_t* scratch_arena, loomc_result_t* result,
     loomc_allocator_t allocator, loomc_product_t** out_product) {
@@ -740,6 +744,12 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
   };
   loom_cmd_program_plan_index_options_t plan_options;
   loom_cmd_program_plan_index_options_initialize(&plan_options);
+  plan_options.fusion.disable_vertical =
+      (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL) != 0;
+  plan_options.fusion.disable_horizontal =
+      (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL) != 0;
+  plan_options.fusion.analyze_only =
+      (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION) != 0;
   plan_options.verification.fn = loomc_cmd_program_product_verify_module;
   plan_options.verification.user_data = &invocation;
   loomc_link_materialization_state_t* materialization_state =
@@ -901,7 +911,7 @@ loomc_status_t loomc_cmd_program_product_build(
               loomc_cmd_compiler_index(options->compiler)),
           loomc_cmd_compiler_sources(options->compiler), root_symbol_ordinals,
           root_symbol_count, &materialization_environment,
-          options->request_sink, options->artifact_flags,
+          options->request_sink, options->artifact_flags, options->flags,
           option_chain.compile_report_options, &scratch_arena, result,
           allocator, &product);
     }
@@ -999,7 +1009,7 @@ loomc_status_t loomc_cmd_program_product_build_module(
       status = loomc_cmd_program_product_build_indexed(
           context, workspace, module_index, /*native_sources=*/NULL,
           root_symbol_ordinals, root_symbol_count, &materialization_environment,
-          options->request_sink, options->artifact_flags,
+          options->request_sink, options->artifact_flags, options->flags,
           option_chain.compile_report_options, &scratch_arena, result,
           allocator, &product);
     }
@@ -1073,8 +1083,8 @@ loomc_status_t loomc_cmd_program_product_build_request(
           /*native_sources=*/NULL, request_overlay.root_symbol_ordinals,
           request_overlay.root_symbol_count, &materialization_environment,
           options->request_sink, options->artifact_flags,
-          option_chain.compile_report_options, &scratch_arena, result,
-          allocator, &product);
+          /*flags=*/0, option_chain.compile_report_options, &scratch_arena,
+          result, allocator, &product);
     }
     loomc_link_materialization_state_deinitialize(&materialization_state);
   }
