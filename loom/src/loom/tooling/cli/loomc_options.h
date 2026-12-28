@@ -15,6 +15,7 @@
 #include "loomc/config.h"
 #include "loomc/pass.h"
 #include "loomc/sanitizer.h"
+#include "loomc/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,14 @@ iree_status_t loom_tooling_cli_make_loomc_config_options(
 const loomc_sanitizer_options_t* loom_tooling_cli_make_loomc_sanitizer_options(
     const loom_sanitizer_options_t* options,
     loomc_sanitizer_options_t* out_options);
+
+// Returns NULL when |count| is zero, or a descriptor in |out_options| that
+// chains to |next| and omits the named passes from the selected pipeline. The
+// caller keeps |keys| alive for the request.
+const loomc_disabled_pass_options_t*
+loom_tooling_cli_make_loomc_disabled_pass_options(
+    iree_host_size_t count, const iree_string_view_t* keys, const void* next,
+    loomc_disabled_pass_options_t* out_options);
 
 // Returns true when |pipeline| selects the target's default pass program.
 // Empty and "default" values both select the default.

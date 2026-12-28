@@ -30,6 +30,7 @@ enum loomc_option_chain_allowed_bit_e {
   LOOMC_OPTION_CHAIN_ALLOW_NATIVE_COMPILE_REPORT = 1u << 4,
   LOOMC_OPTION_CHAIN_ALLOW_PASS_REPORT = 1u << 5,
   LOOMC_OPTION_CHAIN_ALLOW_COMPILE_REPORT = 1u << 6,
+  LOOMC_OPTION_CHAIN_ALLOW_DISABLED_PASSES = 1u << 7,
 };
 typedef uint32_t loomc_option_chain_allowed_t;
 
@@ -50,6 +51,8 @@ typedef struct loomc_option_chain_t {
   const loomc_compile_report_options_t* compile_report_options;
   // Caller-owned target compilation collector, or NULL.
   loom_target_compile_report_t* compile_report;
+  // Disabled pass descriptor found in the option chain, or NULL.
+  const loomc_disabled_pass_options_t* disabled_passes;
 } loomc_option_chain_t;
 
 // Resolves a public option-extension chain into the descriptors allowed by
@@ -63,6 +66,10 @@ LOOMC_API_PRIVATE loomc_status_t loomc_option_chain_resolve(
 LOOMC_API_PRIVATE loomc_status_t
 loomc_sanitizer_options_resolve(const loomc_sanitizer_options_t* options,
                                 loom_sanitizer_options_t* out_options);
+
+// Validates a disabled-pass option descriptor.
+LOOMC_API_PRIVATE loomc_status_t loomc_disabled_pass_options_resolve(
+    const loomc_disabled_pass_options_t* options);
 
 #ifdef __cplusplus
 }  // extern "C"

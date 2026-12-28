@@ -325,6 +325,9 @@ typedef enum loomc_structure_type_e {
 
   /// Command compiler creation and retained-source storage policy.
   LOOMC_STRUCTURE_TYPE_CMD_COMPILER_OPTIONS = 51,
+
+  /// `loomc_disabled_pass_options_t`.
+  LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS = 52,
 } loomc_structure_type_t;
 
 /// One loose string option entry.

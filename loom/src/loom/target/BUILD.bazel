@@ -763,6 +763,7 @@ loom_cc_library(
     deps = [
         ":low_legality",
         "//loom/src/loom/sanitizer:options",
+        "//runtime/src/iree/base",
         "//runtime/src/iree/base:core_headers",
     ],
 )

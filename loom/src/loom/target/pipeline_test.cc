@@ -6,6 +6,10 @@
 
 #include "loom/target/pipeline.h"
 
+#include <algorithm>
+#include <string>
+#include <vector>
+
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -806,6 +810,196 @@ TEST_F(TargetPipelineTest, UnknownReportingModeFailsValidation) {
       IREE_STATUS_INVALID_ARGUMENT,
       loom_target_pipeline_build_to_prepared_low(
           module.get(), IREE_SV("compile"), &options, &environment_,
+          loom_pass_environment_empty(), &pipeline_op));
+  EXPECT_EQ(pipeline_op, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Disabled passes
+
+// Shape of one built pipeline and every pipeline it calls.
+struct PipelineShapeContext {
+  loom_module_t* module = nullptr;
+  // Every pass.run key in document order.
+  std::vector<std::string> run_keys;
+  // Number of pass.if_changed ops in the main pipeline.
+  int if_changed_count = 0;
+  // Callees reached by pass.call, pending a visit.
+  std::vector<loom_op_t*> pending_callees;
+  std::vector<const loom_op_t*> visited;
+};
+
+iree_status_t InspectPipelineShape(void* user_data, loom_op_t* op,
+                                   const loom_walk_context_t* context,
+                                   loom_walk_result_t* out_result) {
+  (void)context;
+  *out_result = LOOM_WALK_CONTINUE;
+  PipelineShapeContext* shape = static_cast<PipelineShapeContext*>(user_data);
+  if (loom_pass_if_changed_isa(op)) {
+    ++shape->if_changed_count;
+  } else if (loom_pass_run_isa(op)) {
+    const iree_string_view_t key = loom_string_table_get(
+        &shape->module->strings, loom_pass_run_key(op));
+    shape->run_keys.emplace_back(key.data, key.size);
+  } else if (loom_pass_call_isa(op)) {
+    const loom_symbol_ref_t callee = loom_pass_call_callee(op);
+    if (loom_symbol_ref_is_valid(callee) && callee.module_id == 0 &&
+        callee.symbol_id < shape->module->symbols.count) {
+      loom_op_t* callee_op =
+          shape->module->symbols.entries[callee.symbol_id].defining_op;
+      if (callee_op != nullptr) {
+        shape->pending_callees.push_back(callee_op);
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+// Collects the shape of |pipeline_op| and every pipeline it calls.
+void CollectPipelineShape(loom_module_t* module, loom_op_t* pipeline_op,
+                          PipelineShapeContext* shape) {
+  shape->module = module;
+  shape->visited.push_back(pipeline_op);
+  loom_walk_result_t walk_result = LOOM_WALK_CONTINUE;
+  IREE_ASSERT_OK(loom_walk_region(
+      module, loom_pass_pipeline_body(pipeline_op), LOOM_WALK_PRE_ORDER,
+      (loom_walk_callback_t){InspectPipelineShape, shape}, &walk_result));
+  EXPECT_EQ(walk_result, LOOM_WALK_CONTINUE);
+  while (!shape->pending_callees.empty()) {
+    loom_op_t* callee = shape->pending_callees.back();
+    shape->pending_callees.pop_back();
+    if (std::find(shape->visited.begin(), shape->visited.end(), callee) !=
+        shape->visited.end()) {
+      continue;
+    }
+    const int if_changed_count = shape->if_changed_count;
+    CollectPipelineShape(module, callee, shape);
+    // Only the main pipeline contributes change-triggered bodies.
+    shape->if_changed_count = if_changed_count;
+  }
+}
+
+size_t CountShapeRuns(const PipelineShapeContext& shape,
+                         iree_string_view_t key) {
+  return static_cast<size_t>(std::count(
+      shape.run_keys.begin(), shape.run_keys.end(),
+      std::string(key.data, key.size)));
+}
+
+TEST_F(TargetPipelineTest, DisabledPassLeavesEveryPipelineItRunsIn) {
+  ModulePtr baseline_module = AllocateModule(IREE_SV("baseline"));
+  const loom_target_pipeline_options_t none = {};
+  loom_op_t* baseline_op = nullptr;
+  IREE_ASSERT_OK(loom_target_pipeline_build_to_prepared_low(
+      baseline_module.get(), IREE_SV("compile"), &none, &environment_,
+      loom_pass_environment_empty(), &baseline_op));
+  PipelineShapeContext baseline;
+  CollectPipelineShape(baseline_module.get(), baseline_op, &baseline);
+  // Both cleanup passes run directly and from called cleanup pipelines.
+  EXPECT_GT(CountShapeRuns(baseline, IREE_SV("cse")), 0u);
+  EXPECT_GT(CountShapeRuns(baseline, IREE_SV("canonicalize")), 0u);
+
+  ModulePtr module = AllocateModule(IREE_SV("filtered"));
+  const iree_string_view_t disabled[] = {IREE_SV("cse"),
+                                         IREE_SV("canonicalize")};
+  const loom_target_pipeline_options_t options = {
+      .disabled_pass_keys = disabled,
+      .disabled_pass_count = IREE_ARRAYSIZE(disabled),
+  };
+  loom_op_t* pipeline_op = nullptr;
+  IREE_ASSERT_OK(loom_target_pipeline_build_to_prepared_low(
+      module.get(), IREE_SV("compile"), &options, &environment_,
+      loom_pass_environment_empty(), &pipeline_op));
+  PipelineShapeContext shape;
+  CollectPipelineShape(module.get(), pipeline_op, &shape);
+  EXPECT_EQ(CountShapeRuns(shape, IREE_SV("cse")), 0u);
+  EXPECT_EQ(CountShapeRuns(shape, IREE_SV("canonicalize")), 0u);
+  // Passes that were not named are untouched.
+  for (const iree_string_view_t key :
+       {IREE_SV("source-to-low"), IREE_SV("target-legalize"),
+        IREE_SV("legalize-math"), IREE_SV("inline-callables"),
+        IREE_SV("symbol-dce"), IREE_SV("verify-low")}) {
+    EXPECT_EQ(CountShapeRuns(shape, key), CountShapeRuns(baseline, key))
+        << std::string(key.data, key.size);
+  }
+  // The loom-opt CLI tests execute the filtered pipeline through the pass
+  // verifier.
+}
+
+TEST_F(TargetPipelineTest, DisabledPassRemovesTheBodyItChanged) {
+  ModulePtr baseline_module = AllocateModule(IREE_SV("baseline"));
+  const loom_target_pipeline_options_t none = {};
+  loom_op_t* baseline_op = nullptr;
+  IREE_ASSERT_OK(loom_target_pipeline_build_to_prepared_low(
+      baseline_module.get(), IREE_SV("compile"), &none, &environment_,
+      loom_pass_environment_empty(), &baseline_op));
+  PipelineShapeContext baseline;
+  CollectPipelineShape(baseline_module.get(), baseline_op, &baseline);
+  ASSERT_EQ(CountShapeRuns(baseline, IREE_SV("legalize-math")), 1u);
+  ASSERT_GT(baseline.if_changed_count, 0);
+
+  // Math legalization is followed by a pass.if_changed that shares widened
+  // expressions only when legalization changed the function. Without its
+  // trigger that body can never run and must not stay behind to condition on
+  // a different, unrelated sibling.
+  ModulePtr module = AllocateModule(IREE_SV("filtered"));
+  const iree_string_view_t disabled[] = {IREE_SV("legalize-math")};
+  const loom_target_pipeline_options_t options = {
+      .disabled_pass_keys = disabled,
+      .disabled_pass_count = IREE_ARRAYSIZE(disabled),
+  };
+  loom_op_t* pipeline_op = nullptr;
+  IREE_ASSERT_OK(loom_target_pipeline_build_to_prepared_low(
+      module.get(), IREE_SV("compile"), &options, &environment_,
+      loom_pass_environment_empty(), &pipeline_op));
+  PipelineShapeContext shape;
+  CollectPipelineShape(module.get(), pipeline_op, &shape);
+  EXPECT_EQ(CountShapeRuns(shape, IREE_SV("legalize-math")), 0u);
+  EXPECT_EQ(shape.if_changed_count, baseline.if_changed_count - 1);
+  // The CSE body of the removed trigger is the only other change.
+  EXPECT_EQ(CountShapeRuns(shape, IREE_SV("cse")),
+            CountShapeRuns(baseline, IREE_SV("cse")) - 1);
+}
+
+TEST_F(TargetPipelineTest, DisabledPassMustRunInTheRequestedPipeline) {
+  const iree_string_view_t unknown[] = {IREE_SV("not-a-pass")};
+  const loom_target_pipeline_options_t unknown_options = {
+      .disabled_pass_keys = unknown,
+      .disabled_pass_count = IREE_ARRAYSIZE(unknown),
+  };
+  ModulePtr module = AllocateModule(IREE_SV("unknown"));
+  loom_op_t* pipeline_op = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_target_pipeline_build_to_prepared_low(
+          module.get(), IREE_SV("compile"), &unknown_options, &environment_,
+          loom_pass_environment_empty(), &pipeline_op));
+  EXPECT_EQ(pipeline_op, nullptr);
+
+  // One unmatched key rejects the whole request, including matched keys.
+  const iree_string_view_t mixed[] = {IREE_SV("cse"), IREE_SV("still-not-a-pass")};
+  const loom_target_pipeline_options_t mixed_options = {
+      .disabled_pass_keys = mixed,
+      .disabled_pass_count = IREE_ARRAYSIZE(mixed),
+  };
+  ModulePtr mixed_module = AllocateModule(IREE_SV("mixed"));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_target_pipeline_build_to_prepared_low(
+          mixed_module.get(), IREE_SV("compile"), &mixed_options, &environment_,
+          loom_pass_environment_empty(), &pipeline_op));
+  EXPECT_EQ(pipeline_op, nullptr);
+
+  const iree_string_view_t empty[] = {iree_string_view_empty()};
+  const loom_target_pipeline_options_t empty_options = {
+      .disabled_pass_keys = empty,
+      .disabled_pass_count = IREE_ARRAYSIZE(empty),
+  };
+  ModulePtr empty_module = AllocateModule(IREE_SV("empty"));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_target_pipeline_build_to_prepared_low(
+          empty_module.get(), IREE_SV("compile"), &empty_options, &environment_,
           loom_pass_environment_empty(), &pipeline_op));
   EXPECT_EQ(pipeline_op, nullptr);
 }

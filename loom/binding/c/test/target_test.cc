@@ -1524,6 +1524,226 @@ TEST(TargetTest, OlderTargetPipelineOptionsIgnoreTailPadding) {
   EXPECT_NE(pass_program.get(), nullptr);
 }
 
+TEST(TargetTest, AcceptsDisabledPassesInTargetPipeline) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  const loomc_string_view_t disabled[] = {
+      loomc_make_cstring_view("cse"),
+      loomc_make_cstring_view("canonicalize"),
+  };
+  loomc_target_pipeline_options_t pipeline_options = {
+      .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+      .structure_size = sizeof(pipeline_options),
+      .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+      .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+      .disabled_pass_keys = disabled,
+      .disabled_pass_count = IREE_ARRAYSIZE(disabled),
+  };
+  PassProgramPtr pass_program =
+      CreateTargetPipelinePassProgram(context.get(), &pipeline_options);
+  EXPECT_NE(pass_program.get(), nullptr);
+}
+
+TEST(TargetTest, RejectsDisabledPassOutsideTheTargetPipeline) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  const loomc_string_view_t disabled[] = {
+      loomc_make_cstring_view("cse"),
+      loomc_make_cstring_view("not-a-pass"),
+  };
+  loomc_target_pipeline_options_t pipeline_options = {
+      .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+      .structure_size = sizeof(pipeline_options),
+      .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+      .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+      .disabled_pass_keys = disabled,
+      .disabled_pass_count = IREE_ARRAYSIZE(disabled),
+  };
+
+  // One unmatched key rejects the whole request, including matched keys. The
+  // binding reports build failures as a result diagnostic, as it does for an
+  // unknown pass key in pipeline text.
+  loomc_pass_program_t* pass_program = nullptr;
+  loomc_result_t* result = nullptr;
+  LOOMC_EXPECT_OK(loomc_pass_program_create_from_target_pipeline(
+      context.get(), &pipeline_options, loomc_allocator_system(), &pass_program,
+      &result));
+  EXPECT_EQ(pass_program, nullptr);
+  ResultPtr result_ptr(result);
+  ASSERT_NE(result, nullptr);
+  EXPECT_FALSE(loomc_result_succeeded(result));
+  ASSERT_EQ(loomc_result_diagnostic_count(result), 1u);
+  const loomc_diagnostic_t* diagnostic = loomc_result_diagnostic_at(result, 0);
+  ASSERT_NE(diagnostic, nullptr);
+  const std::string message = ToString(diagnostic->message);
+  EXPECT_NE(message.find("disabled pass 'not-a-pass' does not run in pipeline"),
+            std::string::npos)
+      << message;
+}
+
+TEST(TargetTest, OlderTargetPipelineOptionsIgnoreDisabledPasses) {
+  // A descriptor that predates the disabled-pass fields, whose trailing
+  // bytes would otherwise decode as a bogus key list.
+  static_assert(
+      offsetof(loomc_target_pipeline_options_t, disabled_pass_keys) >=
+      offsetof(loomc_target_pipeline_options_t,
+               source_to_low_diagnostic_flags) +
+          sizeof(loomc_target_pipeline_options_t::
+                     source_to_low_diagnostic_flags));
+  loomc_target_pipeline_options_t pipeline_options;
+  memset(&pipeline_options, 0xFF, sizeof(pipeline_options));
+  pipeline_options.type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS;
+  pipeline_options.structure_size =
+      offsetof(loomc_target_pipeline_options_t, disabled_pass_keys);
+  pipeline_options.next = nullptr;
+  pipeline_options.identifier = loomc_string_view_empty();
+  pipeline_options.kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW;
+  pipeline_options.control_flow_lowering =
+      LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG;
+  pipeline_options.source_to_low_max_errors = 0;
+  pipeline_options.source_to_low_diagnostic_flags = 0;
+
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  PassProgramPtr pass_program = CreateTargetPipelinePassProgram(
+      context.get(), &pipeline_options);
+  EXPECT_NE(pass_program.get(), nullptr);
+}
+
+TEST(TargetTest, AcceptsDisabledPassOptionChain) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  loomc_sanitizer_options_t sanitizer_options = {
+      .type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
+      .structure_size = sizeof(sanitizer_options),
+      .next = nullptr,
+      .checks = LOOMC_SANITIZER_CHECKS_ASAN_LIKE,
+  };
+  const loomc_string_view_t keys[] = {loomc_make_cstring_view("cse")};
+  loomc_disabled_pass_options_t disabled_passes = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(disabled_passes),
+      .next = &sanitizer_options,
+      .keys = keys,
+      .count = IREE_ARRAYSIZE(keys),
+  };
+  // The descriptor leads a chain that still carries the sanitizer link.
+  loomc_target_pipeline_options_t pipeline_options = {
+      .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+      .structure_size = sizeof(pipeline_options),
+      .next = &disabled_passes,
+      .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+      .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+  };
+  PassProgramPtr pass_program =
+      CreateTargetPipelinePassProgram(context.get(), &pipeline_options);
+  EXPECT_NE(pass_program.get(), nullptr);
+}
+
+TEST(TargetTest, RejectsDisabledPassesNamedInOptionsAndChain) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  const loomc_string_view_t chained[] = {loomc_make_cstring_view("cse")};
+  loomc_disabled_pass_options_t disabled_passes = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(disabled_passes),
+      .keys = chained,
+      .count = IREE_ARRAYSIZE(chained),
+  };
+  const loomc_string_view_t direct[] = {
+      loomc_make_cstring_view("canonicalize")};
+  loomc_target_pipeline_options_t pipeline_options = {
+      .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+      .structure_size = sizeof(pipeline_options),
+      .next = &disabled_passes,
+      .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+      .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+      .disabled_pass_keys = direct,
+      .disabled_pass_count = IREE_ARRAYSIZE(direct),
+  };
+
+  loomc_pass_program_t* pass_program = nullptr;
+  loomc_result_t* result = nullptr;
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_pass_program_create_from_target_pipeline(
+                             context.get(), &pipeline_options,
+                             loomc_allocator_system(), &pass_program, &result));
+  EXPECT_EQ(pass_program, nullptr);
+  EXPECT_EQ(result, nullptr);
+}
+
+TEST(TargetTest, RejectsDuplicateDisabledPassOptionChain) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  const loomc_string_view_t keys[] = {loomc_make_cstring_view("cse")};
+  loomc_disabled_pass_options_t second = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(second),
+      .keys = keys,
+      .count = IREE_ARRAYSIZE(keys),
+  };
+  loomc_disabled_pass_options_t first = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(first),
+      .next = &second,
+      .keys = keys,
+      .count = IREE_ARRAYSIZE(keys),
+  };
+  loomc_target_pipeline_options_t pipeline_options = {
+      .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+      .structure_size = sizeof(pipeline_options),
+      .next = &first,
+      .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+      .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+  };
+
+  loomc_pass_program_t* pass_program = nullptr;
+  loomc_result_t* result = nullptr;
+  LOOMC_EXPECT_STATUS_IS(LOOMC_STATUS_INVALID_ARGUMENT,
+                         loomc_pass_program_create_from_target_pipeline(
+                             context.get(), &pipeline_options,
+                             loomc_allocator_system(), &pass_program, &result));
+  EXPECT_EQ(pass_program, nullptr);
+  EXPECT_EQ(result, nullptr);
+}
+
+TEST(TargetTest, RejectsEmptyDisabledPassOptionChain) {
+  TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
+  ContextPtr context = CreateTargetContext(target_environment.get());
+  loomc_disabled_pass_options_t no_keys = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(no_keys),
+      .keys = nullptr,
+      .count = 0,
+  };
+  const loomc_string_view_t blank[] = {loomc_string_view_empty()};
+  loomc_disabled_pass_options_t blank_key = {
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(blank_key),
+      .keys = blank,
+      .count = IREE_ARRAYSIZE(blank),
+  };
+  for (const loomc_disabled_pass_options_t* descriptor :
+       {&no_keys, &blank_key}) {
+    loomc_target_pipeline_options_t pipeline_options = {
+        .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
+        .structure_size = sizeof(pipeline_options),
+        .next = descriptor,
+        .kind = LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW,
+        .control_flow_lowering = LOOMC_TARGET_CONTROL_FLOW_LOWERING_CFG,
+    };
+    loomc_pass_program_t* pass_program = nullptr;
+    loomc_result_t* result = nullptr;
+    LOOMC_EXPECT_STATUS_IS(
+        LOOMC_STATUS_INVALID_ARGUMENT,
+        loomc_pass_program_create_from_target_pipeline(
+            context.get(), &pipeline_options, loomc_allocator_system(),
+            &pass_program, &result));
+    EXPECT_EQ(pass_program, nullptr);
+    EXPECT_EQ(result, nullptr);
+  }
+}
+
 TEST(TargetTest, RejectsUnknownSourceToLowDiagnosticFlags) {
   TargetEnvironmentPtr target_environment = CreateTestTargetEnvironment();
   ContextPtr context = CreateTargetContext(target_environment.get());

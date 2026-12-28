@@ -120,6 +120,15 @@ static bool loomc_target_pipeline_options_has_diagnostic_flags(
              sizeof(options->source_to_low_diagnostic_flags);
 }
 
+static bool loomc_target_pipeline_options_has_disabled_passes(
+    const loomc_target_pipeline_options_t* options) {
+  return options->structure_size >=
+             offsetof(loomc_target_pipeline_options_t, disabled_pass_count) +
+                 sizeof(options->disabled_pass_count) &&
+         options->disabled_pass_count != 0 &&
+         options->disabled_pass_keys != NULL;
+}
+
 static loom_target_low_legality_diagnostic_flags_t
 loomc_target_pipeline_diagnostic_flags(
     loomc_source_to_low_diagnostic_flags_t public_flags) {
@@ -153,7 +162,10 @@ static loomc_status_t loomc_pass_program_validate_target_pipeline_options(
   }
   loomc_option_chain_t option_chain = {0};
   LOOMC_RETURN_IF_ERROR(loomc_option_chain_resolve(
-      options->next, LOOMC_OPTION_CHAIN_ALLOW_SANITIZER, &option_chain));
+      options->next,
+      LOOMC_OPTION_CHAIN_ALLOW_SANITIZER |
+          LOOMC_OPTION_CHAIN_ALLOW_DISABLED_PASSES,
+      &option_chain));
   LOOMC_RETURN_IF_ERROR(
       loomc_pass_program_validate_string_view(options->identifier));
   switch (options->kind) {
@@ -179,6 +191,13 @@ static loomc_status_t loomc_pass_program_validate_target_pipeline_options(
     return loomc_make_status(
         LOOMC_STATUS_INVALID_ARGUMENT,
         "source-to-low diagnostic flags contain unknown bits");
+  }
+  // A request names its disabled passes in exactly one place.
+  if (option_chain.disabled_passes != NULL &&
+      loomc_target_pipeline_options_has_disabled_passes(options)) {
+    return loomc_make_status(
+        LOOMC_STATUS_INVALID_ARGUMENT,
+        "target pipeline options and option chain both name disabled passes");
   }
   return loomc_ok_status();
 }
@@ -344,6 +363,18 @@ loomc_pass_program_target_pipeline_options(
           options->control_flow_lowering),
       .sanitizer = option_chain ? option_chain->sanitizer
                                 : (loom_sanitizer_options_t){0},
+      .disabled_pass_keys =
+          loomc_target_pipeline_options_has_disabled_passes(options)
+              ? (const iree_string_view_t*)options->disabled_pass_keys
+          : option_chain && option_chain->disabled_passes
+              ? (const iree_string_view_t*)option_chain->disabled_passes->keys
+              : NULL,
+      .disabled_pass_count =
+          loomc_target_pipeline_options_has_disabled_passes(options)
+              ? options->disabled_pass_count
+          : option_chain && option_chain->disabled_passes
+              ? option_chain->disabled_passes->count
+              : 0,
   };
 }
 
@@ -683,7 +714,8 @@ loomc_status_t loomc_pass_program_create_from_target_pipeline(
   loomc_option_chain_t option_chain = {0};
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, loomc_option_chain_resolve(options ? options->next : NULL,
-                                     LOOMC_OPTION_CHAIN_ALLOW_SANITIZER,
+                                     LOOMC_OPTION_CHAIN_ALLOW_SANITIZER |
+                                         LOOMC_OPTION_CHAIN_ALLOW_DISABLED_PASSES,
                                      &option_chain));
 
   loomc_result_t* result = NULL;

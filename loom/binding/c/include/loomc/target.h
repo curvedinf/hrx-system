@@ -308,7 +308,41 @@ typedef struct loomc_target_pipeline_options_t {
   /// target-low operations. Requires `structure_size` to include this field;
   /// absent fields default to no optional diagnostics.
   loomc_source_to_low_diagnostic_flags_t source_to_low_diagnostic_flags;
+
+  /// Keys of passes omitted from the built pipeline, so each transformation
+  /// can be measured on its own. Every key must name a pass the requested
+  /// pipeline runs; an unmatched key fails creation. Strings are borrowed for
+  /// the duration of the create call. Requires `structure_size` to include
+  /// both fields; absent fields disable nothing.
+  const loomc_string_view_t* disabled_pass_keys;
+  loomc_host_size_t disabled_pass_count;
 } loomc_target_pipeline_options_t;
+
+/// Invocation option extension that omits passes from the selected pipeline.
+///
+/// Attach this descriptor to an option chain, such as
+/// `loomc_target_pipeline_options_t::next` or the compile options chain used
+/// with a target's default pipeline, to leave named passes out of every
+/// pipeline built for that request. Every key must name a pass the pipeline
+/// runs; an unmatched key fails the request. It is an error to combine this
+/// descriptor with disabled passes named directly in
+/// `loomc_target_pipeline_options_t`.
+typedef struct loomc_disabled_pass_options_t {
+  /// Structure type. Must be `LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS`.
+  loomc_structure_type_t type;
+
+  /// Size of this structure in bytes.
+  loomc_host_size_t structure_size;
+
+  /// Next invocation option extension.
+  const void* next;
+
+  /// Pass keys to omit. Borrowed for the duration of the request.
+  const loomc_string_view_t* keys;
+
+  /// Number of entries in |keys|. Must be nonzero.
+  loomc_host_size_t count;
+} loomc_disabled_pass_options_t;
 
 /// Creates a prepared target lowering pass program.
 ///

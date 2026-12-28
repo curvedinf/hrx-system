@@ -76,6 +76,37 @@ loomc_status_t loomc_sanitizer_options_resolve(
   return loomc_ok_status();
 }
 
+loomc_status_t loomc_disabled_pass_options_resolve(
+    const loomc_disabled_pass_options_t* options) {
+  if (options == NULL) {
+    return loomc_ok_status();
+  }
+  if (options->type != LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS) {
+    return loomc_make_status(
+        LOOMC_STATUS_INVALID_ARGUMENT,
+        "disabled pass options have an unknown structure type");
+  }
+  if (options->structure_size != 0 &&
+      options->structure_size <
+          offsetof(loomc_disabled_pass_options_t, count) +
+              sizeof(options->count)) {
+    return loomc_make_status(
+        LOOMC_STATUS_INVALID_ARGUMENT,
+        "disabled pass options structure_size is too small");
+  }
+  if (options->count == 0 || options->keys == NULL) {
+    return loomc_make_status(LOOMC_STATUS_INVALID_ARGUMENT,
+                             "disabled pass options must name at least one pass");
+  }
+  for (loomc_host_size_t i = 0; i < options->count; ++i) {
+    if (loomc_string_view_is_empty(options->keys[i])) {
+      return loomc_make_status(LOOMC_STATUS_INVALID_ARGUMENT,
+                               "disabled pass key must not be empty");
+    }
+  }
+  return loomc_ok_status();
+}
+
 loomc_status_t loomc_option_chain_resolve(
     const void* next, loomc_option_chain_allowed_t allowed_options,
     loomc_option_chain_t* out_options) {
@@ -127,6 +158,25 @@ loomc_status_t loomc_option_chain_resolve(
             sanitizer_options, &out_options->sanitizer));
         out_options->has_sanitizer = true;
         next = sanitizer_options->next;
+        break;
+      }
+      case LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS: {
+        if (!iree_all_bits_set(allowed_options,
+                               LOOMC_OPTION_CHAIN_ALLOW_DISABLED_PASSES)) {
+          return loomc_make_status(
+              LOOMC_STATUS_UNIMPLEMENTED,
+              "disabled pass option extension is not supported here");
+        }
+        if (out_options->disabled_passes != NULL) {
+          return loomc_make_status(
+              LOOMC_STATUS_INVALID_ARGUMENT,
+              "option chain contains duplicate disabled pass options");
+        }
+        const loomc_disabled_pass_options_t* disabled_passes =
+            (const loomc_disabled_pass_options_t*)next;
+        LOOMC_RETURN_IF_ERROR(loomc_disabled_pass_options_resolve(disabled_passes));
+        out_options->disabled_passes = disabled_passes;
+        next = disabled_passes->next;
         break;
       }
       case LOOMC_STRUCTURE_TYPE_PASS_TRACE_OPTIONS: {

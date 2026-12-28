@@ -10,8 +10,10 @@
 #ifndef LOOM_TARGET_PIPELINE_OPTIONS_H_
 #define LOOM_TARGET_PIPELINE_OPTIONS_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include "iree/base/api.h"
 #include "loom/sanitizer/options.h"
 #include "loom/target/low_legality.h"
 
@@ -36,6 +38,14 @@ typedef struct loom_target_pipeline_options_t {
   loom_target_control_flow_lowering_t control_flow_lowering;
   // Sanitizer instrumentation selected for this target pipeline.
   loom_sanitizer_options_t sanitizer;
+  // Keys of passes omitted from every pipeline built with these options, so
+  // each transformation can be measured on its own. Every key must name a
+  // pass the requested pipeline runs; an unmatched key fails the build.
+  // Disabling a pass removes its pass.run ops, any pass.if_changed it
+  // triggered, and control wrappers left empty. Strings are borrowed for the
+  // duration of the build.
+  const iree_string_view_t* disabled_pass_keys;
+  size_t disabled_pass_count;
 } loom_target_pipeline_options_t;
 
 #ifdef __cplusplus

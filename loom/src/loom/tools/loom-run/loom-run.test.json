@@ -84,6 +84,25 @@
           "--compile-report-output must name stderr or a file"
         ]
       }
+    },
+    {
+      "name": "rejects disabled passes with an authored pipeline",
+      "run": {
+        "tool": "loom-run",
+        "args": [
+          "--device=unavailable",
+          "--pipeline=none",
+          "--disable_pass=cse"
+        ]
+      },
+      "stdin": {"text": ""},
+      "exit": 1,
+      "stdout": {"empty": true},
+      "stderr": {
+        "contains": [
+          "--disable_pass requires --pipeline=default; omit the pass from the authored pipeline instead"
+        ]
+      }
     }
   ]
 }

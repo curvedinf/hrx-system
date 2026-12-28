@@ -37,6 +37,9 @@ IREE_FLAG(string, pipeline, "default",
           "compiler transformations. Use '@symbol' to run a module-local "
           "pass.pipeline or a comma-separated pass list such as "
           "'canonicalize,cse'.");
+IREE_FLAG_LIST(string, disable_pass,
+               "Pass key omitted from --pipeline=default. Repeat for multiple "
+               "passes. A key the pipeline never runs fails the run.");
 IREE_FLAG(string, target, "",
           "Optional compiler target as `family:selector`. The selected HAL "
           "device must be able to load the target. Empty derives the best "
@@ -664,6 +667,22 @@ int loom_run_main(int argc, char** argv,
         IREE_STATUS_INVALID_ARGUMENT,
         "--sanitizer and --sanitizer-reporting require --pipeline=default");
   }
+  // The descriptor leads the option chain so the sanitizer link stays on it.
+  loomc_disabled_pass_options_t disabled_pass_storage;
+  const loomc_disabled_pass_options_t* disabled_passes = NULL;
+  if (iree_status_is_ok(status)) {
+    const iree_flag_string_list_t disabled = FLAG_disable_pass_list();
+    disabled_passes = loom_tooling_cli_make_loomc_disabled_pass_options(
+        disabled.count, disabled.values, sanitizer, &disabled_pass_storage);
+  }
+  if (iree_status_is_ok(status) && disabled_passes &&
+      !loom_tooling_cli_pipeline_uses_default(pipeline)) {
+    // An authored pipeline omits unwanted passes directly.
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "--disable_pass requires --pipeline=default; omit the pass from the "
+        "authored pipeline instead");
+  }
   if (iree_status_is_ok(status)) {
     status = loom_run_append_config_options(&config_set, allocator);
   }
@@ -822,7 +841,7 @@ int loom_run_main(int argc, char** argv,
   const loomc_compile_artifact_options_t compile_options = {
       .type = LOOMC_STRUCTURE_TYPE_COMPILE_ARTIFACT_OPTIONS,
       .structure_size = sizeof(compile_options),
-      .next = sanitizer,
+      .next = disabled_passes ? (const void*)disabled_passes : sanitizer,
       .roots = &compile_root,
       .root_count = 1,
       .target_profile = selected_target_profile,

@@ -38,6 +38,10 @@ IREE_FLAG(string, pipeline, "",
           "module-local pass.pipeline, or empty to run no pipeline.");
 IREE_FLAG_LIST(string, pass,
                "Pass pipeline entry to append. Repeat for multiple passes.");
+IREE_FLAG_LIST(string, disable_pass,
+               "Pass key omitted from --pipeline=source-low or prepared-low. "
+               "Repeat for multiple passes. A key the pipeline never runs "
+               "fails the build.");
 IREE_FLAG_LIST(
     string, config,
     "Compile/link-time config binding. Repeat as --config=key=value. Bindings "
@@ -459,6 +463,7 @@ static iree_status_t loom_opt_prepare_pass_program(
   }
   if (pipeline_kind == LOOM_OPT_PIPELINE_SOURCE_LOW ||
       pipeline_kind == LOOM_OPT_PIPELINE_PREPARED_LOW) {
+    const iree_flag_string_list_t disabled_passes = FLAG_disable_pass_list();
     const loomc_target_pipeline_options_t options = {
         .type = LOOMC_STRUCTURE_TYPE_TARGET_PIPELINE_OPTIONS,
         .structure_size = sizeof(options),
@@ -469,6 +474,10 @@ static iree_status_t loom_opt_prepare_pass_program(
         .kind = pipeline_kind == LOOM_OPT_PIPELINE_SOURCE_LOW
                     ? LOOMC_TARGET_PIPELINE_KIND_SOURCE_LOW
                     : LOOMC_TARGET_PIPELINE_KIND_PREPARED_LOW,
+        // loomc_string_view_t and iree_string_view_t share one layout.
+        .disabled_pass_keys =
+            (const loomc_string_view_t*)disabled_passes.values,
+        .disabled_pass_count = disabled_passes.count,
     };
     return iree_status_from_loomc(
         loomc_pass_program_create_from_target_pipeline(

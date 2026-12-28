@@ -150,7 +150,8 @@ static loomc_status_t loomc_compile_validate_artifact_options(
   LOOMC_RETURN_IF_ERROR(loomc_option_chain_resolve(
       options->next,
       LOOMC_OPTION_CHAIN_ALLOW_SANITIZER | LOOMC_OPTION_CHAIN_ALLOW_PASS_TRACE |
-          LOOMC_OPTION_CHAIN_ALLOW_PASS_REPORT,
+          LOOMC_OPTION_CHAIN_ALLOW_PASS_REPORT |
+          LOOMC_OPTION_CHAIN_ALLOW_DISABLED_PASSES,
       out_option_chain));
   if (options->root_count != 0 && options->roots == NULL) {
     return loomc_make_status(
@@ -1070,6 +1071,13 @@ loomc_status_t loomc_compile_artifact(
         request.target_emitter->default_pipeline_options;
     if (option_chain.has_sanitizer) {
       default_pipeline_options.sanitizer = option_chain.sanitizer;
+    }
+    if (option_chain.disabled_passes != NULL) {
+      // loomc_string_view_t and iree_string_view_t share one layout.
+      default_pipeline_options.disabled_pass_keys =
+          (const iree_string_view_t*)option_chain.disabled_passes->keys;
+      default_pipeline_options.disabled_pass_count =
+          option_chain.disabled_passes->count;
     }
     status = loomc_pass_program_create_from_internal_target_pipeline(
         compiler->context, &default_pipeline_options, allocator, result,

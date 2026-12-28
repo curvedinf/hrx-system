@@ -1168,6 +1168,102 @@
           }
         }
       ]
+    },
+    {
+      "name": "omits disabled passes from the target pipeline",
+      "run": {
+        "tool": "loom-opt",
+        "args": [
+          "--pipeline=source-low",
+          "--disable_pass=materialize-locations",
+          "--disable_pass=simplify-errors",
+          "--pass-report=json",
+          "--output={tmp}/filtered.loom"
+        ]
+      },
+      "stdin": {
+        "text": "func.def @identity(%value: i32) -> (i32) {\n  %dead = scalar.addi %value, %value : i32\n  func.return %value : i32\n}\n"
+      },
+      "exit": 0,
+      "stdout": {
+        "empty": true
+      },
+      "stderr": {
+        "contains": [
+          "\"pass\":\"materialize-buffer-constants\"",
+          "\"pass\":\"source-to-low\""
+        ],
+        "not_contains": [
+          "\"pass\":\"materialize-locations\"",
+          "\"pass\":\"simplify-errors\"",
+          "PASS_PROGRAM/"
+        ]
+      },
+      "files": [
+        {
+          "path": "{tmp}/filtered.loom",
+          "non_empty": true
+        }
+      ]
+    },
+    {
+      "name": "rejects a disabled pass the target pipeline never runs",
+      "run": {
+        "tool": "loom-opt",
+        "args": [
+          "--pipeline=source-low",
+          "--disable_pass=cse",
+          "--disable_pass=not-a-pass",
+          "--output={tmp}/unused.loom"
+        ]
+      },
+      "stdin": {
+        "text": "func.def @identity(%value: i32) -> (i32) {\n  %dead = scalar.addi %value, %value : i32\n  func.return %value : i32\n}\n"
+      },
+      "exit": 1,
+      "stdout": {
+        "empty": true
+      },
+      "stderr": {
+        "contains": [
+          "disabled pass 'not-a-pass' does not run in pipeline @__loom_opt_source_low"
+        ]
+      },
+      "files": [
+        {
+          "path": "{tmp}/unused.loom",
+          "exists": false
+        }
+      ]
+    },
+    {
+      "name": "rejects an empty disabled pass key",
+      "run": {
+        "tool": "loom-opt",
+        "args": [
+          "--pipeline=source-low",
+          "--disable_pass=",
+          "--output={tmp}/unused.loom"
+        ]
+      },
+      "stdin": {
+        "text": "func.def @identity(%value: i32) -> (i32) {\n  %dead = scalar.addi %value, %value : i32\n  func.return %value : i32\n}\n"
+      },
+      "exit": 1,
+      "stdout": {
+        "empty": true
+      },
+      "stderr": {
+        "contains": [
+          "disabled pass key must not be empty"
+        ]
+      },
+      "files": [
+        {
+          "path": "{tmp}/unused.loom",
+          "exists": false
+        }
+      ]
     }
   ]
 }

@@ -62,6 +62,25 @@ const loomc_sanitizer_options_t* loom_tooling_cli_make_loomc_sanitizer_options(
   return out_options;
 }
 
+const loomc_disabled_pass_options_t*
+loom_tooling_cli_make_loomc_disabled_pass_options(
+    iree_host_size_t count, const iree_string_view_t* keys, const void* next,
+    loomc_disabled_pass_options_t* out_options) {
+  if (count == 0 || keys == NULL) {
+    *out_options = (loomc_disabled_pass_options_t){0};
+    return NULL;
+  }
+  *out_options = (loomc_disabled_pass_options_t){
+      .type = LOOMC_STRUCTURE_TYPE_DISABLED_PASS_OPTIONS,
+      .structure_size = sizeof(*out_options),
+      .next = next,
+      // loomc_string_view_t and iree_string_view_t share one layout.
+      .keys = (const loomc_string_view_t*)keys,
+      .count = count,
+  };
+  return out_options;
+}
+
 bool loom_tooling_cli_pipeline_uses_default(iree_string_view_t pipeline) {
   pipeline = iree_string_view_trim(pipeline);
   return iree_string_view_is_empty(pipeline) ||

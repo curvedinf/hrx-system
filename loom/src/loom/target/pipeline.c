@@ -35,6 +35,12 @@ typedef struct loom_target_pipeline_function_body_t {
   void* user_data;
 } loom_target_pipeline_function_body_t;
 
+// Removes passes named in the options from a built pipeline. See the
+// definition below for the validation contract.
+static iree_status_t loom_target_pipeline_filter_disabled_passes(
+    loom_module_t* module, const loom_op_t* pipeline_op,
+    const loom_target_pipeline_options_t* options, bool validate);
+
 static iree_status_t loom_target_pipeline_resolve_control_flow_lowering(
     const loom_target_pipeline_options_t* options,
     loom_target_control_flow_lowering_t* out_lowering) {
@@ -946,9 +952,15 @@ iree_status_t loom_target_pipeline_build_worker_program(
     return iree_ok_status();
   }
   loom_target_pipeline_build_context_t context = {.options = options};
-  return loom_pass_ir_build_pipeline(
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_pipeline(
       module, IREE_SV("__loomc_worker_pipeline"), LOOM_PASS_ANCHOR_FUNC,
-      loom_target_pipeline_build_worker_body, &context, out_pipeline);
+      loom_target_pipeline_build_worker_body, &context, out_pipeline));
+  const iree_status_t status = loom_target_pipeline_filter_disabled_passes(
+      module, *out_pipeline, options, false);
+  if (!iree_status_is_ok(status)) {
+    *out_pipeline = NULL;
+  }
+  return status;
 }
 
 typedef struct loom_target_worker_preparation_t {
@@ -1279,6 +1291,239 @@ static iree_status_t loom_target_pipeline_build_prepared_low_body(
       user_data, &for_op);
 }
 
+// ---------------------------------------------------------------------------
+// Disabled-pass filtering.
+//
+// Pipeline options name passes to omit so each transformation can be measured
+// on its own. Filtering runs once over the built pass IR, which covers every
+// emit site including target-provider phases and called pipelines.
+
+// One pipeline already visited by the filter.
+typedef struct loom_target_pipeline_visit_t {
+  // The pipeline's defining op.
+  const loom_op_t* pipeline_op;
+  // True when the pipeline body was empty before filtering. A later call to
+  // it must stay in place, because no disabled pass reached it.
+  bool was_empty;
+} loom_target_pipeline_visit_t;
+
+typedef struct loom_target_pipeline_disabled_passes_t {
+  // Interned ids of the requested keys.
+  loom_string_id_t* key_ids;
+  // Whether each key removed at least one pass.run.
+  bool* matched;
+  size_t count;
+  // Pipelines already filtered. Each entry is one module symbol's defining
+  // op, so the module symbol count bounds the list.
+  loom_target_pipeline_visit_t* visited;
+  size_t visited_count;
+} loom_target_pipeline_disabled_passes_t;
+
+// True when only the region terminator remains.
+static bool loom_target_pipeline_region_is_empty(const loom_region_t* region) {
+  return loom_region_entry_block((loom_region_t*)region)->op_count == 1;
+}
+
+// Resolves a pipeline symbol reference to its diagnostic name.
+static iree_string_view_t loom_target_pipeline_symbol_name(
+    const loom_module_t* module, loom_symbol_ref_t ref) {
+  if (!loom_symbol_ref_is_valid(ref) || ref.module_id != 0 ||
+      ref.symbol_id >= module->symbols.count) {
+    return iree_string_view_empty();
+  }
+  const loom_symbol_t* symbol = &module->symbols.entries[ref.symbol_id];
+  if (symbol->name_id >= module->strings.count) {
+    return iree_string_view_empty();
+  }
+  return loom_string_table_get(&module->strings, symbol->name_id);
+}
+
+// Filters one pass pipeline region. Returns true when only the terminator
+// remains, so the owning control op has become a no-op.
+static bool loom_target_pipeline_filter_region(
+    loom_module_t* module, loom_region_t* region,
+    loom_target_pipeline_disabled_passes_t* disabled);
+
+// Filters the body of a called pipeline. Returns true when the callee is left
+// empty, so the call itself is a no-op. Missing or invalid callees stay in
+// place for pass verification to report.
+static bool loom_target_pipeline_filter_callee(
+    loom_module_t* module, loom_symbol_ref_t callee,
+    loom_target_pipeline_disabled_passes_t* disabled) {
+  if (!loom_symbol_ref_is_valid(callee) || callee.module_id != 0 ||
+      callee.symbol_id >= module->symbols.count) {
+    return false;
+  }
+  const loom_op_t* callee_op =
+      module->symbols.entries[callee.symbol_id].defining_op;
+  if (callee_op == NULL || !loom_pass_pipeline_isa(callee_op)) {
+    return false;
+  }
+  loom_region_t* body = loom_pass_pipeline_body(callee_op);
+  for (size_t i = 0; i < disabled->visited_count; ++i) {
+    if (disabled->visited[i].pipeline_op == callee_op) {
+      // Already filtered. A pipeline that was empty from the start keeps its
+      // callers; one emptied here makes every call to it a no-op.
+      return !disabled->visited[i].was_empty &&
+             loom_target_pipeline_region_is_empty(body);
+    }
+  }
+  const bool was_empty = loom_target_pipeline_region_is_empty(body);
+  disabled->visited[disabled->visited_count++] = (loom_target_pipeline_visit_t){
+      .pipeline_op = callee_op, .was_empty = was_empty};
+  if (!was_empty) {
+    loom_target_pipeline_filter_region(module, body, disabled);
+  }
+  return !was_empty && loom_target_pipeline_region_is_empty(body);
+}
+
+// Filters the body of a control wrapper. Returns true when the wrapper must
+// stay. A body that was already empty keeps its wrapper, so disabling a pass
+// never reshapes pipeline structure that the pass did not reach.
+static bool loom_target_pipeline_filter_wrapper(
+    loom_module_t* module, loom_region_t* body,
+    loom_target_pipeline_disabled_passes_t* disabled) {
+  if (loom_target_pipeline_region_is_empty(body)) {
+    return true;
+  }
+  return !loom_target_pipeline_filter_region(module, body, disabled);
+}
+
+static bool loom_target_pipeline_filter_region(
+    loom_module_t* module, loom_region_t* region,
+    loom_target_pipeline_disabled_passes_t* disabled) {
+  loom_block_t* block = loom_region_entry_block(region);
+  loom_op_t* terminator = block->last_op;
+  // A pass.if_changed runs its body when the immediately preceding sibling
+  // changed the anchor. Track whether the previous sibling survived.
+  bool previous_kept = false;
+  for (loom_op_t* op = block->first_op; op != NULL && op != terminator;) {
+    loom_op_t* next = op->next_op;
+    bool keep = true;
+    switch (op->kind) {
+      case LOOM_OP_PASS_FOR:
+        keep = loom_target_pipeline_filter_wrapper(
+            module, loom_pass_for_body(op), disabled);
+        break;
+      case LOOM_OP_PASS_WHERE:
+        keep = loom_target_pipeline_filter_wrapper(
+            module, loom_pass_where_body(op), disabled);
+        break;
+      case LOOM_OP_PASS_REPEAT:
+        keep = loom_target_pipeline_filter_wrapper(
+            module, loom_pass_repeat_body(op), disabled);
+        break;
+      case LOOM_OP_PASS_IF_CHANGED:
+        // The body runs when the immediately preceding sibling changed the
+        // anchor. A removed or emptied trigger can never do that.
+        keep = previous_kept &&
+               loom_target_pipeline_filter_wrapper(
+                   module, loom_pass_if_changed_body(op), disabled);
+        break;
+      case LOOM_OP_PASS_RUN: {
+        const loom_string_id_t key_id = loom_pass_run_key(op);
+        for (size_t i = 0; i < disabled->count; ++i) {
+          if (disabled->key_ids[i] == key_id) {
+            disabled->matched[i] = true;
+            keep = false;
+            break;
+          }
+        }
+        break;
+      }
+      case LOOM_OP_PASS_CALL:
+        keep = !loom_target_pipeline_filter_callee(
+            module, loom_pass_call_callee(op), disabled);
+        break;
+      default:
+        break;
+    }
+    if (!keep) {
+      loom_block_unlink_op(module, op);
+    }
+    previous_kept = keep;
+    op = next;
+  }
+  return loom_target_pipeline_region_is_empty(region);
+}
+
+// Removes the disabled passes from |pipeline_op| and every pipeline it calls.
+// When |validate| is set, each requested key must remove at least one
+// pass.run; a key naming a pass this pipeline never runs fails the build
+// instead of silently doing nothing. Callers that filter a secondary
+// pipeline built from the same options pass false, because the entry point
+// validates the keys once against its main pipeline.
+static iree_status_t loom_target_pipeline_filter_disabled_passes(
+    loom_module_t* module, const loom_op_t* pipeline_op,
+    const loom_target_pipeline_options_t* options, bool validate) {
+  if (options == NULL || options->disabled_pass_count == 0) {
+    return iree_ok_status();
+  }
+  const iree_allocator_t allocator = iree_allocator_system();
+  loom_target_pipeline_disabled_passes_t disabled = {0};
+  disabled.count = options->disabled_pass_count;
+  iree_status_t status = iree_allocator_malloc_array(
+      allocator, disabled.count, sizeof(*disabled.key_ids),
+      (void**)&disabled.key_ids);
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        allocator, disabled.count, sizeof(*disabled.matched),
+        (void**)&disabled.matched);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        allocator, module->symbols.count, sizeof(*disabled.visited),
+        (void**)&disabled.visited);
+  }
+  for (size_t i = 0; iree_status_is_ok(status) && i < disabled.count; ++i) {
+    const iree_string_view_t key = options->disabled_pass_keys[i];
+    disabled.matched[i] = false;
+    if (iree_string_view_is_empty(key)) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "disabled pass key must not be empty");
+      break;
+    }
+    status = loom_module_intern_string(module, key, &disabled.key_ids[i]);
+  }
+  if (iree_status_is_ok(status)) {
+    disabled.visited[disabled.visited_count++] =
+        (loom_target_pipeline_visit_t){.pipeline_op = pipeline_op};
+    loom_target_pipeline_filter_region(
+        module, loom_pass_pipeline_body(pipeline_op), &disabled);
+  }
+  for (size_t i = 0; validate && iree_status_is_ok(status) && i < disabled.count;
+       ++i) {
+    if (disabled.matched[i]) {
+      continue;
+    }
+    const iree_string_view_t name = loom_target_pipeline_symbol_name(
+        module, loom_pass_pipeline_symbol(pipeline_op));
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "disabled pass '%.*s' does not run in pipeline @%.*s",
+        (int)options->disabled_pass_keys[i].size,
+        options->disabled_pass_keys[i].data, (int)name.size, name.data);
+  }
+  iree_allocator_free(allocator, disabled.visited);
+  iree_allocator_free(allocator, disabled.matched);
+  iree_allocator_free(allocator, disabled.key_ids);
+  return status;
+}
+
+// Finishes a successful build by applying disabled-pass filtering. A
+// rejected request clears the output so callers never observe a partially
+// filtered pipeline.
+static iree_status_t loom_target_pipeline_finish_build(
+    loom_module_t* module, loom_op_t** out_pipeline_op,
+    const loom_target_pipeline_options_t* options) {
+  const iree_status_t status = loom_target_pipeline_filter_disabled_passes(
+      module, *out_pipeline_op, options, true);
+  if (!iree_status_is_ok(status)) {
+    *out_pipeline_op = NULL;
+  }
+  return status;
+}
+
 iree_status_t loom_target_pipeline_build_to_source_low(
     loom_module_t* pipeline_module, iree_string_view_t name,
     const loom_target_pipeline_options_t* options,
@@ -1299,10 +1544,12 @@ iree_status_t loom_target_pipeline_build_to_source_low(
       .verify_source_low_output = true,
       .sanitizer_options = sanitizer_options,
   };
-  return loom_pass_ir_build_pipeline(pipeline_module, name,
-                                     LOOM_PASS_ANCHOR_MODULE,
-                                     loom_target_pipeline_build_source_low_body,
-                                     (void*)&context, out_pipeline_op);
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_pipeline(
+      pipeline_module, name, LOOM_PASS_ANCHOR_MODULE,
+      loom_target_pipeline_build_source_low_body, (void*)&context,
+      out_pipeline_op));
+  return loom_target_pipeline_finish_build(pipeline_module, out_pipeline_op,
+                                           options);
 }
 
 iree_status_t loom_target_pipeline_build_to_source_low_artifacts(
@@ -1326,10 +1573,12 @@ iree_status_t loom_target_pipeline_build_to_source_low_artifacts(
       .verify_source_low_output = true,
       .sanitizer_options = sanitizer_options,
   };
-  return loom_pass_ir_build_pipeline(pipeline_module, name,
-                                     LOOM_PASS_ANCHOR_MODULE,
-                                     loom_target_pipeline_build_source_low_body,
-                                     (void*)&context, out_pipeline_op);
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_pipeline(
+      pipeline_module, name, LOOM_PASS_ANCHOR_MODULE,
+      loom_target_pipeline_build_source_low_body, (void*)&context,
+      out_pipeline_op));
+  return loom_target_pipeline_finish_build(pipeline_module, out_pipeline_op,
+                                           options);
 }
 
 iree_status_t loom_target_pipeline_build_to_prepared_low(
@@ -1351,8 +1600,10 @@ iree_status_t loom_target_pipeline_build_to_prepared_low(
       .options = options,
       .sanitizer_options = sanitizer_options,
   };
-  return loom_pass_ir_build_pipeline(
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_pipeline(
       pipeline_module, name, LOOM_PASS_ANCHOR_MODULE,
       loom_target_pipeline_build_prepared_low_body, (void*)&context,
-      out_pipeline_op);
+      out_pipeline_op));
+  return loom_target_pipeline_finish_build(pipeline_module, out_pipeline_op,
+                                           options);
 }
