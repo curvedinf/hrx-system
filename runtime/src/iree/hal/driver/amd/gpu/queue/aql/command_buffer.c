@@ -526,6 +526,11 @@ static iree_status_t iree_hal_amd_gpu_aql_command_end(
                                              local_data_offset + leading
                                        : fixup->target_offset - block.offset;
           }
+          // Blocks are replayed independently. Keep their original offsets
+          // and compact the relocated fixups within each block only.
+          buffer->program->blocks[i].fixups.count =
+              iree_hal_amd_gpu_fixup_compact_host(fixups + block.fixups.first,
+                                                  block.fixups.count);
         }
       }
       // Each independently prepared block publishes new ABI bytes.
@@ -1184,8 +1189,8 @@ iree_hal_amd_gpu_aql_command_invocation_write_host(
   }
   const iree_hal_amd_gpu_fixup_t* fixups =
       (const void*)(contents + host_template->fixup_offset);
-  iree_hal_amd_gpu_fixup_apply(fixups + block.fixups.first, block.fixups.count,
-                               values, host_contents);
+  iree_hal_amd_gpu_fixup_apply_host(fixups + block.fixups.first,
+                                    block.fixups.count, values, host_contents);
   const void* argument_data = (const uint8_t*)host_contents + data_offset;
   const uint32_t argument_length = leading + block.data.length;
   if (stream_arguments) {

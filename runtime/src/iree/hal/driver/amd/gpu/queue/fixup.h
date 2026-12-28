@@ -31,6 +31,19 @@ typedef struct iree_hal_amd_gpu_fixup_t {
 static_assert(sizeof(iree_hal_amd_gpu_fixup_t) == 16,
               "four independent fixups occupy one cache line");
 
+// Compacts one independently replayed host range in place. Consecutive
+// lower and upper words of the same address become one replacement. Returns
+// the active prefix length. Only call after relocation, and never upload the
+// compacted entries to the native kernel or PM4 packet writer.
+uint32_t iree_hal_amd_gpu_fixup_compact_host(iree_hal_amd_gpu_fixup_t* entries,
+                                             uint32_t entry_count);
+
+// Replays the entire prefix returned by compact_host. Keep the original
+// word loop for ranges without address pairs.
+void iree_hal_amd_gpu_fixup_apply_host(const iree_hal_amd_gpu_fixup_t* entries,
+                                       uint32_t entry_count,
+                                       const uint64_t* values, void* target);
+
 // Applies trusted replacement entries to a host-visible invocation template.
 // The recorder established disjoint targets and valid input indices. This has
 // the same add/shift/store semantics as the native fixup kernel and never reads

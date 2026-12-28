@@ -36,7 +36,7 @@ enum {
 typedef struct iree_hal_amd_gpu_pm4_inline_program_t {
   // Start of private data in the recorder's combined relocation coordinates.
   uint32_t data_offset;
-  // Number of DWORD replacements preceding the immutable packet/data image.
+  // Number of host replacements preceding the immutable packet/data image.
   uint32_t fixup_count;
   // Dense replacements, immediately followed by the native image.
   iree_hal_amd_gpu_fixup_t fixups[];
@@ -372,9 +372,14 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_seal(
       sizeof(*program) + fixup_count * sizeof(*program->fixups) + byte_length,
       (void**)&program));
   program->data_offset = (uint32_t)data_offset;
-  program->fixup_count = fixup_count;
   iree_hal_amd_gpu_recording_write(
       storage, (uint8_t*)(program->fixups + fixup_count), 0, program->fixups);
+  program->fixup_count =
+      iree_hal_amd_gpu_fixup_compact_host(program->fixups, fixup_count);
+  if (program->fixup_count != fixup_count) {
+    memmove(program->fixups + program->fixup_count,
+            program->fixups + fixup_count, byte_length);
+  }
   buffer->program->inline_program = program;
   buffer->program->entry.word_count =
       storage->commands.length / sizeof(uint32_t);
@@ -1435,8 +1440,8 @@ iree_status_t iree_hal_amd_gpu_pm4_command_invocation_inline(
       (const uint8_t*)(program->fixups + program->fixup_count);
   memcpy(words, image,
          program->data_offset + invocation->program->argument_length);
-  iree_hal_amd_gpu_fixup_apply(program->fixups, program->fixup_count, values,
-                               words);
+  iree_hal_amd_gpu_fixup_apply_host(program->fixups, program->fixup_count,
+                                    values, words);
   iree_memcpy_write_only(arguments, (uint8_t*)words + program->data_offset,
                          invocation->program->argument_length);
   return iree_ok_status();
