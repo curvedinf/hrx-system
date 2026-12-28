@@ -41,6 +41,11 @@ test. No end-to-end performance claim is made in this revision.
   programs; whether that covers compilation-plan reuse depends on what the
   plan item means, so that item stays open. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 1 specialization, predicate and aliasing coverage:** the host
+  differential suite also covers command scalar specialization, kernel
+  launch-config specialization, `scf.select`/`scf.if` predicates with guarded
+  stores, and overlapping view arguments whose write crosses two launches.
+  Test: `//loom/src/loom/transforms/kernel/test:command_plan_edge_cases_test`.
 - **Phase 1 command-plan differential coverage:** the new
   `//loom/src/loom/transforms/kernel/test:command_plan_equivalence_test`
   executes standalone kernels and command plans through the host x86 task
@@ -151,7 +156,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **27 of 239 task items checked**, 212
+Checklist status after this revision: **28 of 239 task items checked**, 211
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -196,7 +201,7 @@ analysis remains conservative on more complicated programs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
 - [x] Broader differential coverage of standalone and command-plan equivalence.
-- [ ] Expanded specialization, predicate and aliasing edge-case coverage.
+- [x] Expanded specialization, predicate and aliasing edge-case coverage.
 
 ### Phase 2. Performance measurement infrastructure
 
