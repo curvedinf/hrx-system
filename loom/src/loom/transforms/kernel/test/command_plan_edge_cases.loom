@@ -1,0 +1,229 @@
+// Differential host tests for specialization, predicates, and aliasing across
+// command plans and standalone semantic oracles.
+x86.target<avx2> @execution
+
+kernel.def target(@execution) @affine_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %scale: i32, %bias: i32) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %scaled = scalar.muli %value, %scale : i32
+  %result = scalar.addi %scaled, %bias : i32
+  view.store %result, %out[%id] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def target(@execution) @specialized_command(%scale: i32, %bias: i32) launch(%input: buffer, %output: buffer) {
+  kernel.launch @affine_kernel(%input, %output, %scale, %bias) : (buffer, buffer, i32, i32)
+  command.return
+}
+
+func.def @specialized_oracle(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %scale = scalar.constant -3 : i32
+  %bias = scalar.constant 11 : i32
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    %scaled = scalar.muli %value, %scale : i32
+    %result = scalar.addi %scaled, %bias : i32
+    view.store %result, %out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @specialized_arguments {
+  %scale = check.literal value(-3) : i32
+  %bias = check.literal value(11) : i32
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-64) step(3) : tensor<128xi32>
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@specialized_command, @specialized_oracle>[%scale, %bias](%input, %output) : [i32, i32](tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def target(@execution) @configured_kernel(%groups: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %limit = index.constant 128 : index
+  %in_bounds = index.cmp ult, %id, %limit : index
+  %value = index.cast %id : index to i32
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.if %in_bounds {
+    view.store %value, %out[%id] : i32, view<128xi32>
+  }
+  kernel.return
+}
+
+command.def target(@execution) @configured_command(%groups: index) launch(%output: buffer) {
+  kernel.launch @configured_kernel[%groups](%output) : [index](buffer)
+  command.return
+}
+
+func.def @configured_oracle(%output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %out = buffer.view %output[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = index.cast %i : index to i32
+    view.store %value, %out[%i] : i32, view<128xi32>
+  }
+  func.return
+}
+
+check.scenario @launch_config_specialization {
+  %groups = check.literal value(128) : index
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %output = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@configured_command, @configured_oracle>[%groups](%output) : [index](tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def target(@execution) @predicate_kernel() {
+  %one = index.constant 1 : index
+  %groups = index.constant 128 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %selected: buffer, %branch: buffer) {
+  %zero = index.constant 0 : offset
+  %id = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %sel = buffer.view %selected[%zero] : buffer -> view<128xi32>
+  %br = buffer.view %branch[%zero] : buffer -> view<128xi32>
+  %value = view.load %in[%id] : view<128xi32> -> i32
+  %zero_i32 = scalar.constant 0 : i32
+  %positive = scalar.cmpi sgt, %value, %zero_i32 : i32
+  %doubled = scalar.addi %value, %value : i32
+  %negated = scalar.subi %zero_i32, %value : i32
+  %chosen = scf.select %positive, %doubled, %negated : i32
+  view.store %chosen, %sel[%id] : i32, view<128xi32>
+  scf.if %positive {
+    view.store %doubled, %br[%id] : i32, view<128xi32>
+  } else {
+    view.store %value, %br[%id] : i32, view<128xi32>
+  }
+  kernel.return
+}
+
+command.def target(@execution) @predicate_command() launch(%input: buffer, %selected: buffer, %branch: buffer) {
+  kernel.launch @predicate_kernel(%input, %selected, %branch) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @predicate_oracle(%input: buffer, %selected: buffer, %branch: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %in = buffer.view %input[%zero] : buffer -> view<128xi32>
+  %sel = buffer.view %selected[%zero] : buffer -> view<128xi32>
+  %br = buffer.view %branch[%zero] : buffer -> view<128xi32>
+  scf.for %i = [%start to %end step %step] {
+    %value = view.load %in[%i] : view<128xi32> -> i32
+    %positive = scalar.cmpi sgt, %value, %zero_i32 : i32
+    %doubled = scalar.addi %value, %value : i32
+    %negated = scalar.subi %zero_i32, %value : i32
+    %chosen = scf.select %positive, %doubled, %negated : i32
+    view.store %chosen, %sel[%i] : i32, view<128xi32>
+    scf.if %positive {
+      view.store %doubled, %br[%i] : i32, view<128xi32>
+    } else {
+      view.store %value, %br[%i] : i32, view<128xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @predicate_controls {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-64) step(1) : tensor<128xi32>
+    %selected = check.generate.fill value(-1) : tensor<128xi32>
+    %branch = check.generate.fill value(-1) : tensor<128xi32>
+    check.compare<@predicate_command, @predicate_oracle>(%input, %selected, %branch) : (tensor<128xi32>, tensor<128xi32>, tensor<128xi32>) -> () {
+      check.expect.bitwise actual(%selected) expected(%selected) : tensor<128xi32>
+      check.expect.bitwise actual(%branch) expected(%branch) : tensor<128xi32>
+    }
+  }
+  check.return
+}
+
+// The two kernel arguments are overlapping views of one storage buffer. A
+// write through the left view must be visible to the right-view load.
+kernel.def target(@execution) @alias_producer() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%left: buffer) {
+  %zero = index.constant 0 : offset
+  %left_view = buffer.view %left[%zero] : buffer -> view<4xi32>
+  %value = view.load %left_view[0] : view<4xi32> -> i32
+  %five = scalar.constant 5 : i32
+  %updated = scalar.addi %value, %five : i32
+  view.store %updated, %left_view[2] : i32, view<4xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @alias_consumer() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%right: buffer) {
+  %zero = index.constant 0 : offset
+  %right_view = buffer.view %right[%zero] : buffer -> view<4xi32>
+  %value = view.load %right_view[1] : view<4xi32> -> i32
+  %ten = scalar.constant 10 : i32
+  %updated = scalar.addi %value, %ten : i32
+  view.store %updated, %right_view[2] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def target(@execution) @alias_command() launch(%left: buffer, %right: buffer) {
+  kernel.launch @alias_producer(%left) : (buffer)
+  kernel.launch @alias_consumer(%right) : (buffer)
+  command.return
+}
+
+func.def @alias_oracle(%left: buffer, %right: buffer) {
+  %zero = index.constant 0 : offset
+  %left_view = buffer.view %left[%zero] : buffer -> view<4xi32>
+  %right_view = buffer.view %right[%zero] : buffer -> view<4xi32>
+  %left_value = view.load %left_view[0] : view<4xi32> -> i32
+  %five = scalar.constant 5 : i32
+  %updated = scalar.addi %left_value, %five : i32
+  view.store %updated, %left_view[2] : i32, view<4xi32>
+  %right_value = view.load %right_view[1] : view<4xi32> -> i32
+  %ten = scalar.constant 10 : i32
+  %final = scalar.addi %right_value, %ten : i32
+  view.store %final, %right_view[2] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @overlapping_view_arguments {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %storage = check.generate.iota offset(10) step(2) : tensor<8xi32>
+    %left = check.tensor.view %storage offset(0) : tensor<8xi32> -> tensor<4xi32>
+    %right = check.tensor.view %storage offset(4) : tensor<8xi32> -> tensor<4xi32>
+    check.compare<@alias_command, @alias_oracle>(%left, %right) : (tensor<4xi32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<8xi32>
+    }
+  }
+  check.return
+}
