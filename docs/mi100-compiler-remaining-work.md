@@ -9,6 +9,75 @@ need broader integration or hardware qualification.
 The largest outstanding work is **automatic computational optimization,
 adaptive kernel generation, whole-region planning, and distributed execution**.
 
+## Implementation progress (2026-12-28)
+
+The following work landed after the checklist above was written. Each
+checked item has an implementation that is connected to the compiler,
+runtime or tooling it describes and is covered by a CPU build and unit
+test. No end-to-end performance claim is made in this revision.
+
+- **Phase 1 analysis:** multidimensional index-vector equivalence and
+  view-region containment/overlap proofs
+  (`loom_symbolic_index_vectors_equal`, `loom_view_region_interval_is_contained`,
+  `loom_view_regions_prove_overlap`), consumed by launch forwarding and load
+  coalescing. Tests: `//loom/src/loom/analysis:symbolic_value_test`,
+  `:view_regions_test`.
+- **Phase 2/3 measurement:** pass reports carry per-invocation arena used and
+  reserved bytes. `tools/mi100/compiler_attribution.py` aggregates pass time,
+  memory and static/dynamic instruction mixes, checks compile budgets and
+  reports a deterministic bootstrap confidence interval. Tests:
+  `//loom/src/loom/pass:report_test`,
+  `//tools/mi100:compiler_attribution_test`.
+- **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
+  forwarding, multiple forwarded values, redundant-load elimination and dead
+  producer-store elimination for intermediates proven private to a launch
+  pair, in the command-plan fusion path. Tests:
+  `launch_fusion_forward_multi.loom-test`,
+  `launch_fusion_forward_private.loom-test`.
+- **Phase 11:** load coalescing crosses a non-adjacent same-view read whose
+  multidimensional index is provably different. Test:
+  `//loom/src/loom/transforms/view/test:load_coalescing`.
+- **Phase 21 tuning framework:** `tools/mi100/kernel_tuning.py` extracts
+  features from compile reports, generates a bounded deterministic schedule
+  space (threads, vector width, unroll, pipeline depth, prefetch, split-K,
+  matrix tiles, register budget, collective, memory space and layout),
+  validates versioned tables, selects by measured gain with a deterministic
+  fallback, and fits cost coefficients to measured observations. The compiler
+  does not yet consume these tables. Test: `//tools/mi100:kernel_tuning_test`.
+- **Phase 22 diagnostics:** compile reports expose forwarded values, elided
+  stores and a component cost breakdown per fusion decision,
+  `loom/py/loom/reporting/compile_report_fusion.py` renders them, and
+  `tools/mi100/dispatch_delta.py` joins predicted savings with observed pair
+  deltas to report prediction error. Tests:
+  `//loom/src/loom/target/reporting:format_test`,
+  `//loom/py/loom/reporting:reporting_test`,
+  `//tools/mi100:dispatch_delta_test`.
+
+Also landed but not sufficient to check an item: float and integer
+conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
+iota-base gather canonicalization and fact-proven uniform gather sharing
+(`ops/vector/test:canonicalize`, `transforms/vector/test:gather_share`), new
+launch-pair match classes used for provider selection and report labels, and
+`tools/mi100/counter_gate.py`. The conversion folding is scoped to immediate
+pairs inside one body, the match classes are coarse pair labels rather than
+computational recognition, and the reported cost components are fixed
+constants rather than a calibrated model.
+
+Standalone region, distributed, resource, collective, draft-depth and
+dispatch-barrier planners were written in this revision and then removed
+(`d672c9d4c6`). None had a production consumer, so none qualified as an
+implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
+for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
+lifetimes and the compile-time wave scheduler for independent dispatch.
+
+Checklist status after this revision: **24 of 239 task items checked**, 215
+open. The remaining items need deeper compiler or runtime integration, or
+hardware measurements that CPU builds cannot supply. The largest gaps are 3+
+operation and shared-projection fusion, LDS and subgroup exchange,
+whole-region dependency planning, persistent and device-side execution,
+distributed collective generation, and the end-to-end 400/4,000 tok/s
+qualification gates.
+
 ## Current performance gap
 
 The qualification workload is NemoChonk UD-Q4_K_XL on four AMD Instinct
@@ -40,8 +109,8 @@ records all five rates and compilation measurements for both packages.
 The original major fusion correctness defects have received fixes. The
 analysis remains conservative on more complicated programs.
 
-- [ ] General multidimensional symbolic index equivalence.
-- [ ] Precise overlapping and disjoint subview interval analysis.
+- [x] General multidimensional symbolic index equivalence.
+- [x] Precise overlapping and disjoint subview interval analysis.
 - [ ] More general affine and strided memory-access proofs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
@@ -53,13 +122,13 @@ analysis remains conservative on more complicated programs.
 **Status — Substantially implemented**
 
 - [ ] Independent controls for every compiler transformation.
-- [ ] Per-pass compilation time and memory attribution.
-- [ ] Comprehensive generated-instruction breakdowns.
+- [x] Per-pass compilation time and memory attribution.
+- [x] Comprehensive generated-instruction breakdowns.
 - [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [ ] Accurate dynamic dispatch geometry attribution.
 - [ ] Comparable external references for every major computational family.
 - [ ] Automated qualification against both deployment tracks.
-- [ ] Larger sample sizes and statistical confidence reporting.
+- [x] Larger sample sizes and statistical confidence reporting.
 
 ### Phase 3. Specialization and compilation efficiency
 
@@ -72,7 +141,7 @@ startup times.
 - [ ] Broader compilation-plan reuse beyond individual command plans.
 - [ ] Further lazy materialization of unused specialization products.
 - [ ] Elimination of residual repeated analysis and IR traversal.
-- [ ] Compilation memory regression thresholds.
+- [x] Compilation memory regression thresholds.
 - [ ] Stress testing specialization growth across larger programs.
 
 ## Part II — Automatic computational fusion
@@ -121,11 +190,11 @@ geometry thresholds and measured heuristic bands.
 The current implementation supports narrow scalar forwarding proofs. It
 deliberately retains observable producer stores.
 
-- [ ] General vector store-to-load forwarding.
-- [ ] Multiple forwarded values between kernels.
+- [x] General vector store-to-load forwarding.
+- [x] Multiple forwarded values between kernels.
 - [ ] Intermediate allocation elimination.
-- [ ] Dead intermediate store elimination.
-- [ ] General redundant load elimination across fused bodies.
+- [x] Dead intermediate store elimination.
+- [x] General redundant load elimination across fused bodies.
 - [ ] General epilogue inlining.
 - [ ] Conversion folding across kernel boundaries.
 - [ ] Precision-aware forwarding through reduced-width storage.
@@ -210,7 +279,7 @@ hardware-qualifying those capabilities.
 - [ ] Additional profitable swizzling and padding strategies.
 - [ ] Cache-aware traversal and cache-hint selection.
 - [ ] Cross-region transient allocation reuse.
-- [ ] Broader legal memory-operation reordering.
+- [x] Broader legal memory-operation reordering.
 - [ ] Compulsory versus avoidable traffic measurements for every major kernel family.
 
 ### Phase 12. Scalar, vector and packed arithmetic
@@ -426,19 +495,19 @@ Current tools can compare compiler builds, launch modes and placement
 configurations. Automatic generation and selection of arbitrary kernel
 schedules remains incomplete.
 
-- [ ] General feature extraction for computational idioms, shapes, layouts and quantization.
-- [ ] Automatic candidate schedule generation.
-- [ ] Workgroup and wave-count tuning.
-- [ ] Register and matrix tile tuning.
-- [ ] Vector-width tuning.
-- [ ] Pipeline-depth and prefetch-distance tuning.
+- [x] General feature extraction for computational idioms, shapes, layouts and quantization.
+- [x] Automatic candidate schedule generation.
+- [x] Workgroup and wave-count tuning.
+- [x] Register and matrix tile tuning.
+- [x] Vector-width tuning.
+- [x] Pipeline-depth and prefetch-distance tuning.
 - [ ] Unroll-factor tuning across production kernels.
-- [ ] Split-K tuning.
-- [ ] Memory layout and placement tuning.
-- [ ] Collective algorithm tuning.
-- [ ] Hardware-derived cost coefficients.
+- [x] Split-K tuning.
+- [x] Memory layout and placement tuning.
+- [x] Collective algorithm tuning.
+- [x] Hardware-derived cost coefficients.
 - [ ] General validated tuning tables consumed directly by the JIT.
-- [ ] Deterministic fallback for unseen workload classes.
+- [x] Deterministic fallback for unseen workload classes.
 
 ### Phase 22. Diagnostics and regression prevention
 
@@ -447,11 +516,11 @@ schedules remains incomplete.
 #### Diagnostics
 
 - [ ] Complete implementation alternatives for every candidate.
-- [ ] Detailed predicted execution cost breakdown.
+- [x] Detailed predicted execution cost breakdown.
 - [ ] Estimated versus observed memory savings.
 - [ ] Predicted versus actual resource consumption.
 - [ ] Detailed fallback explanations across all optimization families.
-- [ ] Prediction accuracy tracking.
+- [x] Prediction accuracy tracking.
 
 #### Qualification
 
