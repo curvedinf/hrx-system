@@ -87,11 +87,15 @@ class CompilerAttributionTest(unittest.TestCase):
                             "vector_alu_count": 3,
                             "unknown_count": 1,
                             "global_load_count": 4,
+                            "atomic_count": 1,
+                            "memory_read_byte_count": 32,
                         },
                         "dynamic_instruction_mix": {
                             "scalar_alu_count": 10,
                             "vector_alu_count": 20,
                             "unknown_count": 2,
+                            "control_count": 6,
+                            "memory_read_byte_count": 64,
                         },
                     },
                     {
@@ -111,7 +115,16 @@ class CompilerAttributionTest(unittest.TestCase):
         self.assertEqual(summary["static"]["vector_alu_count"], 10)
         self.assertEqual(summary["static_unknown_count"], 1)
         self.assertEqual(summary["dynamic"]["scalar_alu_count"], 10)
+        self.assertEqual(summary["static"]["atomic_count"], 1)
+        self.assertEqual(summary["static"]["memory_read_byte_count"], 32)
+        self.assertEqual(summary["dynamic"]["control_count"], 6)
+        self.assertEqual(summary["dynamic"]["memory_read_byte_count"], 64)
+        self.assertEqual(summary["static_known_count"], 22)
         self.assertIn(("vector_alu_count", 10), summary["top_static_classes"])
+        self.assertNotIn(
+            "memory_read_byte_count",
+            [name for name, _ in summary["top_static_classes"]],
+        )
 
     def test_rejects_malformed_documents(self):
         with self.assertRaises(AttributionError):

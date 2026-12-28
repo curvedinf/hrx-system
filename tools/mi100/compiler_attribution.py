@@ -17,23 +17,60 @@ import math
 from collections import defaultdict
 from typing import Mapping, Sequence
 
-_MIX_FIELDS = (
+_MIX_COUNT_FIELDS = (
     "descriptor_count",
     "unknown_count",
     "scalar_alu_count",
     "vector_alu_count",
     "matrix_count",
     "mfma_count",
+    "smfmac_count",
+    "wmma_count",
+    "swmmac_count",
     "dot_count",
+    "global_memory_count",
     "global_load_count",
     "global_store_count",
     "buffer_load_count",
     "buffer_store_count",
+    "flat_memory_count",
     "local_memory_count",
-    "conversion_count",
-    "register_move_count",
-    "execution_barrier_count",
+    "scalar_memory_count",
+    "private_memory_count",
+    "generic_memory_count",
+    "memory_read_unknown_width_count",
+    "memory_write_unknown_width_count",
+    "atomic_count",
     "branch_count",
+    "execution_barrier_count",
+    "control_count",
+    "conversion_count",
+    "cache_count",
+    "register_move_count",
+)
+_MIX_BYTE_FIELDS = (
+    "memory_read_byte_count",
+    "memory_write_byte_count",
+    "global_load_byte_count",
+    "global_store_byte_count",
+    "buffer_load_byte_count",
+    "buffer_store_byte_count",
+    "flat_read_byte_count",
+    "flat_write_byte_count",
+    "local_read_byte_count",
+    "local_write_byte_count",
+    "scalar_read_byte_count",
+    "scalar_write_byte_count",
+    "private_read_byte_count",
+    "private_write_byte_count",
+    "unclassified_read_byte_count",
+    "unclassified_write_byte_count",
+)
+_MIX_FIELDS = _MIX_COUNT_FIELDS + _MIX_BYTE_FIELDS
+_MIX_CLASS_FIELDS = tuple(
+    field
+    for field in _MIX_COUNT_FIELDS
+    if field not in ("descriptor_count", "unknown_count")
 )
 
 
@@ -173,24 +210,19 @@ def summarize_instruction_mix(document: object) -> dict[str, object]:
                 raise AttributionError(f"{path}.{field}: expected object")
             for name in _MIX_FIELDS:
                 target[name] += _unsigned(mix.get(name, 0), f"{path}.{field}.{name}")
-    known_static = sum(static.values()) - static["unknown_count"]
+    static_counts = sum(static[field] for field in _MIX_COUNT_FIELDS)
+    static_known = sum(static[field] for field in _MIX_CLASS_FIELDS)
     return {
         "entry_count": len(rows),
         "static": static,
         "dynamic": dynamic,
-        "static_known_count": known_static,
+        "static_known_count": static_known,
         "static_unknown_count": static["unknown_count"],
         "static_unknown_percent": (
-            static["unknown_count"] * 100.0 / sum(static.values())
-            if sum(static.values())
-            else 0.0
+            static["unknown_count"] * 100.0 / static_counts if static_counts else 0.0
         ),
         "top_static_classes": sorted(
-            (
-                (name, count)
-                for name, count in static.items()
-                if name != "unknown_count" and count
-            ),
+            ((name, static[name]) for name in _MIX_CLASS_FIELDS if static[name]),
             key=lambda item: (-item[1], item[0]),
         )[:8],
     }

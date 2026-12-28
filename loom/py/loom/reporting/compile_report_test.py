@@ -76,10 +76,13 @@ def _compile_report() -> dict[str, object]:
             "buffer_load_count": 6,
             "buffer_store_count": 0,
             "local_memory_count": 12,
+            "memory_read_byte_count": 32,
             "conversion_count": 3,
             "register_move_count": 5,
             "execution_barrier_count": 1,
             "branch_count": 4,
+            "atomic_count": 2,
+            "control_count": 3,
         },
         "dynamic_instruction_mix": {
             "descriptor_count": 100,
@@ -652,6 +655,11 @@ def test_show_separates_facts_analysis_and_unavailable_evidence() -> None:
     assert artifact_facts["coissued_component_count"] == 8
     assert artifact_facts["wmma_count"] == 8
     assert artifact_facts["unclassified_instruction_count"] == 0
+    assert artifact_facts["atomic_count"] == 2
+    assert artifact_facts["control_count"] == 3
+    assert artifact_facts["memory_read_byte_count"] == 32
+    assert artifact_facts["dynamic_memory_read_byte_count"] == 32
+    assert artifact_facts["dynamic_control_count"] == 4
     assert compiler_analysis["occupancy_percent"] == 31
     assert compiler_analysis["residency_next_better_tier"] == 6
     assert execution_economics["fixed_trip_multiplicity_coverage"] == "exact"

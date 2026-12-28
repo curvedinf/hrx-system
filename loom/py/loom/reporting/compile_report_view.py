@@ -436,6 +436,80 @@ _METRIC_SPECS = (
     ),
 )
 
+# Every field of the compiler instruction mix is surfaced, so a report view
+# does not hide generated instruction classes or memory byte counts behind a
+# hand-picked subset.
+_INSTRUCTION_MIX_FIELD_LABELS = (
+    ("descriptor_count", "descriptors"),
+    ("unknown_count", "unclassified instructions"),
+    ("scalar_alu_count", "scalar ALU instructions"),
+    ("vector_alu_count", "vector ALU instructions"),
+    ("matrix_count", "matrix instructions"),
+    ("mfma_count", "MFMA instructions"),
+    ("smfmac_count", "SMFMAC instructions"),
+    ("wmma_count", "WMMA instructions"),
+    ("swmmac_count", "SWMMAC instructions"),
+    ("dot_count", "dot instructions"),
+    ("global_memory_count", "global memory instructions"),
+    ("global_load_count", "global loads"),
+    ("global_store_count", "global stores"),
+    ("buffer_load_count", "buffer loads"),
+    ("buffer_store_count", "buffer stores"),
+    ("flat_memory_count", "flat memory instructions"),
+    ("local_memory_count", "local-memory instructions"),
+    ("scalar_memory_count", "scalar memory instructions"),
+    ("private_memory_count", "private memory instructions"),
+    ("generic_memory_count", "generic memory instructions"),
+    ("memory_read_unknown_width_count", "unknown-width memory reads"),
+    ("memory_write_unknown_width_count", "unknown-width memory writes"),
+    ("memory_read_byte_count", "memory read bytes"),
+    ("memory_write_byte_count", "memory write bytes"),
+    ("global_load_byte_count", "global load bytes"),
+    ("global_store_byte_count", "global store bytes"),
+    ("buffer_load_byte_count", "buffer load bytes"),
+    ("buffer_store_byte_count", "buffer store bytes"),
+    ("flat_read_byte_count", "flat read bytes"),
+    ("flat_write_byte_count", "flat write bytes"),
+    ("local_read_byte_count", "local read bytes"),
+    ("local_write_byte_count", "local write bytes"),
+    ("scalar_read_byte_count", "scalar read bytes"),
+    ("scalar_write_byte_count", "scalar write bytes"),
+    ("private_read_byte_count", "private read bytes"),
+    ("private_write_byte_count", "private write bytes"),
+    ("unclassified_read_byte_count", "unclassified read bytes"),
+    ("unclassified_write_byte_count", "unclassified write bytes"),
+    ("atomic_count", "atomic instructions"),
+    ("branch_count", "branches"),
+    ("execution_barrier_count", "execution barrier packets"),
+    ("control_count", "control packets"),
+    ("conversion_count", "conversion instructions"),
+    ("cache_count", "cache instructions"),
+    ("register_move_count", "register moves"),
+)
+_EXISTING_MIX_PATHS = frozenset(
+    spec.path
+    for spec in _METRIC_SPECS
+    if spec.path.startswith(("static_instruction_mix.", "dynamic_instruction_mix."))
+)
+_METRIC_SPECS += tuple(
+    _artifact(
+        field,
+        label,
+        f"static_instruction_mix.{field}",
+        "bytes" if field.endswith("_byte_count") else None,
+    )
+    for field, label in _INSTRUCTION_MIX_FIELD_LABELS
+    if f"static_instruction_mix.{field}" not in _EXISTING_MIX_PATHS
+) + tuple(
+    _artifact(
+        f"dynamic_{field}",
+        f"dynamic {label}",
+        f"dynamic_instruction_mix.{field}",
+        "bytes" if field.endswith("_byte_count") else None,
+    )
+    for field, label in _INSTRUCTION_MIX_FIELD_LABELS
+)
+
 
 def build_compile_report_show(
     document: CompileReportDocument,
