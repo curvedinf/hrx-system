@@ -1039,16 +1039,69 @@ static iree_status_t loom_vector_canonicalize_shuffle(loom_op_t* op,
   *out_changed = false;
 
   loom_attribute_t source_lanes = loom_vector_shuffle_source_lanes(op);
+  bool identity = true;
   for (uint16_t i = 0; i < source_lanes.count; ++i) {
-    if (source_lanes.i64_array[i] != (int64_t)i) {
-      return iree_ok_status();
-    }
+    identity &= source_lanes.i64_array[i] == (int64_t)i;
   }
 
   loom_value_id_t source = loom_vector_shuffle_source(op);
-  IREE_RETURN_IF_ERROR(
-      loom_vector_replace_single_result_with_value(op, rewriter, source));
-  *out_changed = true;
+  if (identity) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_replace_single_result_with_value(op, rewriter, source));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  const loom_op_t* source_def =
+      loom_rewriter_value_defining_op(rewriter, source);
+  if (source_def != NULL && loom_vector_shuffle_isa(source_def)) {
+    const loom_attribute_t outer_lanes = loom_vector_shuffle_source_lanes(op);
+    const loom_attribute_t inner_lanes =
+        loom_vector_shuffle_source_lanes(source_def);
+    if (outer_lanes.count != inner_lanes.count ||
+        outer_lanes.count == 0) {
+      return iree_ok_status();
+    }
+    int64_t* composed = NULL;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, outer_lanes.count, sizeof(*composed),
+        (void**)&composed));
+    bool composed_identity = true;
+    for (uint16_t i = 0; i < outer_lanes.count; ++i) {
+      const int64_t middle = outer_lanes.i64_array[i];
+      if (middle < 0 || middle >= inner_lanes.count) {
+        return iree_ok_status();
+      }
+      const int64_t lane = inner_lanes.i64_array[middle];
+      if (lane < 0 || lane >= outer_lanes.count) {
+        return iree_ok_status();
+      }
+      composed[i] = lane;
+      composed_identity &= lane == (int64_t)i;
+    }
+    if (composed_identity) {
+      IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+          op, rewriter, loom_vector_shuffle_source(source_def)));
+      *out_changed = true;
+      return iree_ok_status();
+    }
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t value_checkpoint =
+        loom_rewriter_value_checkpoint(rewriter);
+    loom_op_t* replacement_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_shuffle_build(
+        &rewriter->builder, composed, outer_lanes.count,
+        loom_vector_shuffle_source(source_def),
+        loom_module_value_type(rewriter->module, loom_vector_shuffle_result(op)),
+        op->location, &replacement_op));
+    loom_value_id_t replacement =
+        loom_vector_shuffle_result(replacement_op);
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &replacement, 1, value_checkpoint));
+    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+        op, rewriter, replacement));
+    *out_changed = true;
+    return iree_ok_status();
+  }
   return iree_ok_status();
 }
 

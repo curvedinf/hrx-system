@@ -46,6 +46,7 @@ loom_check_test_suite(
         "roundtrip.loom-test",
         "scaling.loom-test",
         "selection_facts.loom-test",
+        "shuffle_canonicalize.loom-test",
         "signed_unary_facts.loom-test",
         "table_canonicalize.loom-test",
         "table_combine.loom-test",

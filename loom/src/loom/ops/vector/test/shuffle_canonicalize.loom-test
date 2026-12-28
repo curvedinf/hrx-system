@@ -1,0 +1,42 @@
+// RUN: pass canonicalize
+
+// Consecutive shuffles compose into one lane map.
+func.def @composed_shuffle(%values: vector<4xf32>) -> (vector<4xf32>) {
+  %reversed = vector.shuffle<[3, 2, 1, 0]> %values : vector<4xf32>
+  %swapped_pairs = vector.shuffle<[1, 0, 3, 2]> %reversed : vector<4xf32>
+  func.return %swapped_pairs : vector<4xf32>
+}
+
+// ----
+func.def @composed_shuffle(%values: vector<4xf32>) -> (vector<4xf32>) {
+  %swapped_pairs = vector.shuffle<[2, 3, 0, 1]> %values : vector<4xf32>
+  func.return %swapped_pairs : vector<4xf32>
+}
+
+// ====
+
+// Inverse shuffles cancel to the source value.
+func.def @inverse_shuffles(%values: vector<4xf32>) -> (vector<4xf32>) {
+  %reversed = vector.shuffle<[3, 2, 1, 0]> %values : vector<4xf32>
+  %restored = vector.shuffle<[3, 2, 1, 0]> %reversed : vector<4xf32>
+  func.return %restored : vector<4xf32>
+}
+
+// ----
+func.def @inverse_shuffles(%values: vector<4xf32>) -> (vector<4xf32>) {
+  func.return %values : vector<4xf32>
+}
+
+// ====
+
+// A shuffle of a non-shuffle value is already canonical.
+func.def @single_shuffle(%values: vector<4xf32>) -> (vector<4xf32>) {
+  %duplicated = vector.shuffle<[0, 0, 2, 2]> %values : vector<4xf32>
+  func.return %duplicated : vector<4xf32>
+}
+
+// ----
+func.def @single_shuffle(%values: vector<4xf32>) -> (vector<4xf32>) {
+  %duplicated = vector.shuffle<[0, 0, 2, 2]> %values : vector<4xf32>
+  func.return %duplicated : vector<4xf32>
+}
