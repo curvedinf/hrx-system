@@ -1717,6 +1717,20 @@ iree_status_t loom_target_compile_report_format_json(
               &row_object, IREE_SV("expected_savings_ns"),
               row->expected_savings_ns));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("product_id"), row->product_id));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
+              &row_object, IREE_SV("product_reused"), row->product_reused));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
+              &row_object, IREE_SV("same_wave"), row->same_wave));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+              &row_object, IREE_SV("potential_load_bytes_saved"),
+              row->potential_load_bytes_saved));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+              &row_object, IREE_SV("workgroup_storage_bytes"),
+              row->workgroup_storage_bytes));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
+              &row_object, IREE_SV("storage_known"), row->storage_known));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("first_site"), row->first_site));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("second_site"), row->second_site));

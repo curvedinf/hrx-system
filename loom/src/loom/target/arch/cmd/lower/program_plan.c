@@ -882,8 +882,9 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   loom_cmd_launch_fusion_realization_t launch_fusion_realization = {0};
   if (valid && iree_status_is_ok(status) && kernel_source != NULL &&
       kernel_source->provider.publish != NULL &&
-      !(kernel_source->fusion.disable_vertical &&
-        kernel_source->fusion.disable_horizontal) &&
+      (kernel_source->fusion.overlap_independent ||
+       !kernel_source->fusion.disable_vertical ||
+       !kernel_source->fusion.disable_horizontal) &&
       kernel_source->sink.publish != NULL &&
       kernel_source->environment != NULL) {
     // Resolve live source-definition ordinals after normalization may have

@@ -29,6 +29,8 @@ command.def public @repeated() launch(%a: view<1xi32>, %b: view<1xi32>, %c: view
 
 // ----
 CHECK: COMPILE-REPORT: fusion sources=2 classes=2 products=1 reused=1
+CHECK: *fusion_row[*] *fused=true *product_id=1 product_reused=false *
+CHECK: *fusion_row[*] *fused=true *product_id=1 product_reused=true *
 CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
 CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @__launch_fusion_entry_0 arguments=*
 

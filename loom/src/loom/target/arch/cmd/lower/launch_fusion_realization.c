@@ -15,6 +15,7 @@
 #include "loom/link/linker.h"
 #include "loom/link/symbol_policy.h"
 #include "loom/ops/buffer/ops.h"
+#include "loom/ops/command/ops.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/launch_config.h"
@@ -60,6 +61,11 @@ typedef struct loom_cmd_fusion_cache_t {
 } loom_cmd_fusion_cache_t;
 
 typedef struct loom_cmd_fusion_site_t {
+  // Bit d-1 proves independence from the dispatch d sites earlier.
+  uint32_t independent_before;
+  uint32_t overlap_group;
+  // Excludes endpoints replaced by a fusion product.
+  bool rewritten;
   // Dispatch operation in the plan module.
   loom_op_t* dispatch_op;
   // Block containing the dispatch.
@@ -843,6 +849,30 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   row->scope = candidate.scope;
   row->exchange = candidate.exchange;
   row->structural_hash = policy_decision.structural_hash;
+  row->match = policy_decision.match;
+  // Only these exchanges eliminate a single consumer load. The producer
+  // write may still be observed elsewhere and is retained by the builder.
+  const uint64_t lanes =
+      (uint64_t)b.workgroup_size.x * b.workgroup_size.y * b.workgroup_size.z;
+  if (row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index) {
+    const uint64_t groups =
+        (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
+    const uint32_t width = loom_scalar_type_bitwidth(b.body.input.element) / 8;
+    if (width && lanes && groups <= UINT64_MAX / lanes / width) {
+      row->potential_load_bytes_saved = groups * lanes * width;
+    }
+  }
+  const uint64_t scratch =
+      row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST ? lanes * 4 : 0;
+  if (a.body.valid && b.body.valid && !a.body.has_dynamic_workgroup_storage &&
+      !b.body.has_dynamic_workgroup_storage &&
+      a.body.workgroup_storage_bytes <= UINT64_MAX - scratch &&
+      b.body.workgroup_storage_bytes <=
+          UINT64_MAX - scratch - a.body.workgroup_storage_bytes) {
+    row->storage_known = true;
+    row->workgroup_storage_bytes = a.body.workgroup_storage_bytes +
+                                   b.body.workgroup_storage_bytes + scratch;
+  }
   if ((kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
        source->fusion.disable_vertical) ||
       (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
@@ -854,11 +884,9 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   if (!policy_decision.allowed) {
     row->reason = policy_decision.reason;
     row->provider = iree_string_view_empty();
-    row->match = policy_decision.match;
     ++out->rejected;
     return iree_ok_status();
   }
-  row->match = policy_decision.match;
   row->provider = policy_decision.provider != NULL
                       ? policy_decision.provider->name
                       : iree_string_view_empty();
@@ -921,8 +949,59 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   row->kind = kind;
   row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
   row->fused = true;
+  row->product_id = (uint32_t)slot->kernel_plus_one;
+  row->product_reused = reuse != NULL;
   row->launches_saved = 1;
   out->changed = true;
+  return iree_ok_status();
+}
+
+// Form a single schedule wave only if every pair in it is independent.
+// Keep the command order, original dispatch geometry, and both surrounding
+// joins. Building the region before transient planning makes simultaneous
+// lifetimes visible to the allocator. Do not cross explicit schedule scopes,
+// indirect dispatches, other commands, or previously rewritten launches.
+static iree_status_t loom_cmd_overlap_independent_dispatches(
+    loom_cmd_fusion_site_t* sites, iree_host_size_t count,
+    loom_rewriter_t* rewriter, bool* changed) {
+  for (iree_host_size_t begin = 0; begin < count;) {
+    loom_cmd_fusion_site_t* first = &sites[begin];
+    if (first->rewritten || !first->dispatch_op->parent_op ||
+        !loom_command_def_isa(first->dispatch_op->parent_op)) {
+      ++begin;
+      continue;
+    }
+    iree_host_size_t end = begin + 1;
+    while (end < count && end - begin <= LOOM_KERNEL_LAUNCH_MAX_DISTANCE) {
+      const uint32_t required = (1u << (end - begin)) - 1u;
+      if (sites[end].rewritten ||
+          (sites[end].independent_before & required) != required ||
+          sites[end - 1].dispatch_op->next_op != sites[end].dispatch_op) {
+        break;
+      }
+      ++end;
+    }
+    if (end > begin + 1) {
+      loom_builder_t* builder = &rewriter->builder;
+      const loom_location_id_t location = first->dispatch_op->location;
+      loom_builder_set_before(builder, first->dispatch_op);
+      loom_op_t* group = NULL;
+      IREE_RETURN_IF_ERROR(
+          loom_command_concurrent_build(builder, location, &group));
+      loom_builder_ip_t outer = loom_builder_enter_region(
+          builder, group, loom_command_concurrent_body(group));
+      loom_op_t* yield = NULL;
+      IREE_RETURN_IF_ERROR(loom_command_yield_build(builder, location, &yield));
+      loom_builder_restore(builder, outer);
+      for (iree_host_size_t i = begin; i < end; ++i) {
+        IREE_RETURN_IF_ERROR(
+            loom_rewriter_move_before(rewriter, sites[i].dispatch_op, yield));
+        sites[i].overlap_group = (uint32_t)begin + 1;
+      }
+      *changed = true;
+    }
+    begin = end;
+  }
   return iree_ok_status();
 }
 
@@ -1137,6 +1216,7 @@ iree_status_t loom_cmd_launch_fusion_realize(
       }
       if (row.scope == LOOM_KERNEL_DEPENDENCY_INDEPENDENT) {
         independent |= bit;
+        second->independent_before |= bit;
       }
       row.first_site = end - d;
       row.second_site = end;
@@ -1170,6 +1250,20 @@ iree_status_t loom_cmd_launch_fusion_realize(
           &rewriter, &cache, block_pool, scratch_arena, host_allocator,
           &next_fusion_name, &next_entry_name, &next_rename_ordinal,
           out_realization, row);
+      if (row->fused) {
+        sites[row->first_site].rewritten = true;
+        sites[row->second_site].rewritten = true;
+      }
+    }
+  }
+  if (iree_status_is_ok(status) && source->fusion.overlap_independent &&
+      !source->fusion.analyze_only) {
+    status = loom_cmd_overlap_independent_dispatches(
+        sites, site_count, &rewriter, &out_realization->changed);
+    for (iree_host_size_t i = 0; i < pair_count; ++i) {
+      loom_cmd_launch_fusion_row_t* row = &out_realization->rows[i];
+      const uint32_t group = sites[row->first_site].overlap_group;
+      row->same_wave = group && group == sites[row->second_site].overlap_group;
     }
   }
   loom_rewriter_deinitialize(&rewriter);

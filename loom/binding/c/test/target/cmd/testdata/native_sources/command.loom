@@ -20,3 +20,14 @@ command.def public @dispatch() launch(%output: buffer) {
   kernel.launch @compute(%output) : (buffer)
   command.return
 }
+
+// A, B and C are independent. The fourth write conflicts with A even
+// though it can run independently of its immediate predecessor C.
+command.def public @independent_writes() launch(%x: buffer, %y: buffer, %z: buffer) {
+  %a, %b, %c = buffer.assume.noalias %x, %y, %z : buffer, buffer, buffer
+  kernel.launch @compute(%a) : (buffer)
+  kernel.launch @compute(%b) : (buffer)
+  kernel.launch @compute(%c) : (buffer)
+  kernel.launch @compute(%a) : (buffer)
+  command.return
+}

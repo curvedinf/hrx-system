@@ -100,6 +100,8 @@ loom_cc_test(
         "//loom/binding/c:loomc",
         "//loom/binding/c/target/cmd",
         "//loom/binding/c/test:test_util",
+        "//loom/src/loom/runtime/command:program",
+        "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

@@ -1026,7 +1026,9 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           " launches_saved=%" PRIu32 " structural_hash=%" PRIu64
           " exchange=%u expected_savings_ns=%u sites=%u,%u entries=%u,%u "
           "scope=%u "
-          "grids=%ux%ux%u,%ux%ux%u\n",
+          "grids=%ux%ux%u,%ux%ux%u product_id=%u product_reused=%s "
+          "same_wave=%s potential_load_bytes_saved=%" PRIu64
+          " workgroup_storage_bytes=%" PRIu64 " storage_known=%s\n",
           ordinal, (int)kind.size, kind.data, (int)reason.size, reason.data,
           (int)row->first_idiom.size, row->first_idiom.data,
           (int)row->second_idiom.size, row->second_idiom.data,
@@ -1037,7 +1039,10 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           row->first_site, row->second_site, row->first_entry,
           row->second_entry, row->scope, row->first_grid_x, row->first_grid_y,
           row->first_grid_z, row->second_grid_x, row->second_grid_y,
-          row->second_grid_z));
+          row->second_grid_z, row->product_id,
+          row->product_reused ? "true" : "false",
+          row->same_wave ? "true" : "false", row->potential_load_bytes_saved,
+          row->workgroup_storage_bytes, row->storage_known ? "true" : "false"));
     }
   }
   return iree_ok_status();

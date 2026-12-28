@@ -40,7 +40,7 @@ command.def public @shared_input() launch(%input: buffer, %left: buffer, %right:
 }
 
 // ----
-CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true *exchange=4 *
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true *exchange=4 *potential_load_bytes_saved=512 *
 CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]
 
 // ====

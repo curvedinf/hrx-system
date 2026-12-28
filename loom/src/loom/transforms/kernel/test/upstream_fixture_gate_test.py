@@ -131,6 +131,11 @@ class UpstreamFixtureGateTest(unittest.TestCase):
                 self.assertEqual(decision["fused"], "true" if floor else "false")
                 self.assertEqual(int(decision["launches_saved"]), int(bool(floor)))
                 self.assertEqual(report.count(": dispatch_direct "), 1 if floor else 2)
+                self.assertEqual(int(decision["product_id"]), int(bool(floor)))
+                self.assertEqual(decision["product_reused"], "false")
+                self.assertEqual(decision["same_wave"], "false")
+                if floor:
+                    self.assertEqual(decision["storage_known"], "true")
                 rows[name] = {"decision": decision}
                 if floor:
                     self.assertGreater(int(decision["expected_savings_ns"]), 0)

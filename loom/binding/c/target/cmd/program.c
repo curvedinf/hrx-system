@@ -39,7 +39,8 @@ enum {
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS |
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL |
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL |
-      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION,
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT,
 };
 
 typedef struct loomc_cmd_program_product_impl_t {
@@ -748,6 +749,8 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL) != 0;
   plan_options.fusion.disable_horizontal =
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL) != 0;
+  plan_options.fusion.overlap_independent =
+      (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT) != 0;
   plan_options.fusion.analyze_only =
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION) != 0;
   plan_options.verification.fn = loomc_cmd_program_product_verify_module;

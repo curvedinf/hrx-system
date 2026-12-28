@@ -98,6 +98,8 @@ typedef enum loomc_cmd_program_product_flag_bits_e {
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL = 1u << 2,
   /// Report all adjacent candidates without rewriting any launches.
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION = 1u << 3,
+  // Schedule proven independent direct dispatches in the same wave.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT = 1u << 4,
 } loomc_cmd_program_product_flag_bits_t;
 
 /// Bitmask of `loomc_cmd_program_product_flag_bits_t` values.

@@ -30,11 +30,12 @@
 extern "C" {
 #endif
 
-// Per-build controls. Disabling both directions skips source preparation.
+// Per-build controls. Overlap can consume independence proofs without fusing.
 typedef struct loom_cmd_launch_fusion_options_t {
   bool disable_vertical;
   bool disable_horizontal;
   bool analyze_only;
+  bool overlap_independent;
 } loom_cmd_launch_fusion_options_t;
 
 // Shape class is shared with the target-independent fusion policy.
@@ -73,6 +74,17 @@ typedef struct loom_cmd_launch_fusion_row_t {
   // Stable ordinals within the normalized plan and static dispatch grids.
   loom_kernel_exchange_t exchange;
   uint32_t expected_savings_ns;
+  // One-based product ordinal within the plan. Zero leaves both entries.
+  uint32_t product_id;
+  bool product_reused;
+  // True for two original dispatches placed together without fusion.
+  bool same_wave;
+  // Logical scalar read bytes avoided by this exchange if selected.
+  // Does not predict cache hits or physical transactions.
+  uint64_t potential_load_bytes_saved;
+  // Static workgroup storage of both bodies plus any exchange scratch.
+  uint64_t workgroup_storage_bytes;
+  bool storage_known;
   uint32_t first_site;
   uint32_t second_site;
   uint32_t first_entry;

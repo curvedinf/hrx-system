@@ -14,8 +14,11 @@
 #include <unordered_map>
 #include <vector>
 
+#include "iree/base/api.h"
 #include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
 #include "loom/binding/c/test/target/cmd/native_source_testdata.h"
+#include "loom/runtime/command/program.h"
 #include "loomc/target/cmd.h"
 #include "test/util.h"
 
@@ -374,6 +377,38 @@ class NativeSourceTest : public ::testing::TestWithParam<bool> {
   // Real public compiler whose reuse and residency are observed.
   CompilerPtr compiler_;
 };
+
+TEST_P(NativeSourceTest, IndependentWaveRetainsNonAdjacentWriteHazard) {
+  constexpr uint32_t disabled =
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL;
+  constexpr uint32_t overlap =
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT;
+  constexpr uint32_t analyze = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION;
+  for (uint32_t flags :
+       {disabled, disabled | overlap, disabled | overlap | analyze}) {
+    Output output;
+    LOOMC_ASSERT_OK(
+        Build("{}", &output, 0, {}, nullptr, "independent_writes", flags));
+    ExpectSucceeded(output);
+    loomc_cmd_program_t root = {};
+    ASSERT_TRUE(
+        loomc_cmd_program_product_program_at(output.product.get(), 0, &root));
+    loomc_byte_span_t bytes = {};
+    ASSERT_TRUE(loomc_byte_sequence_try_get_contiguous_span(
+        root.artifact.contents, &bytes));
+    loom_cmd_program_t program;
+    IREE_ASSERT_OK(loom_cmd_program_parse(
+        iree_make_const_byte_span(bytes.data, bytes.data_length), &program));
+    ASSERT_EQ(loom_cmd_program_command_range_all(&program).command_count, 4u);
+    for (uint32_t i = 0; i < 4; ++i) {
+      const auto command = loom_cmd_program_command_at(&program, i);
+      const bool scheduled = flags == (disabled | overlap);
+      EXPECT_EQ(command.dependency.source != 0, i == 3 || (i && !scheduled))
+          << "flags=" << flags << " site=" << i;
+    }
+  }
+}
 
 TEST_P(NativeSourceTest, AnalysisDoesNotChangePublishedClasses) {
   Output disabled;
