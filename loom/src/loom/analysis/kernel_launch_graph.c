@@ -527,6 +527,72 @@ static bool loom_kernel_launch_graph_memory_view_operand(
   }
 }
 
+static bool loom_kernel_launch_graph_view_is_parameter(
+    const loom_module_t* module, const loom_block_t* body_block,
+    loom_value_id_t view_value, uint16_t* out_parameter) {
+  uint16_t parameter = UINT16_MAX;
+  bool internal = false;
+  if (!loom_kernel_launch_graph_trace_view_root(module, body_block, view_value,
+                                                &parameter, &internal, 0) ||
+      internal || parameter == UINT16_MAX) {
+    return false;
+  }
+  *out_parameter = parameter;
+  return true;
+}
+
+// A loop whose carried value starts from a load of a parameter and whose
+// result is stored back to the same parameter is a state update even after
+// the producer load and consumer store moved outside the loop body.
+static bool loom_kernel_launch_graph_loop_carries_parameter_update(
+    const loom_module_t* module, const loom_block_t* body_block,
+    const loom_op_t* loop_op) {
+  const loom_value_slice_t iterations =
+      loom_scf_for_isa(loop_op) ? loom_scf_for_iter_args(loop_op)
+                                : loom_scf_while_iter_args(loop_op);
+  const loom_value_slice_t results =
+      loom_scf_for_isa(loop_op) ? loom_scf_for_results(loop_op)
+                                : loom_scf_while_results(loop_op);
+  if (iterations.count != results.count) {
+    return false;
+  }
+  for (uint16_t i = 0; i < iterations.count; ++i) {
+    const loom_value_t* initial = loom_module_value(module, iterations.values[i]);
+    if (!initial || loom_value_is_block_arg(initial)) {
+      continue;
+    }
+    const loom_op_t* load_op = loom_value_def_op(initial);
+    if (!load_op || !loom_view_load_isa(load_op)) {
+      continue;
+    }
+    uint16_t loaded_parameter = UINT16_MAX;
+    if (!loom_kernel_launch_graph_view_is_parameter(
+            module, body_block, loom_view_load_view(load_op),
+            &loaded_parameter)) {
+      continue;
+    }
+    const loom_value_t* result = loom_module_value(module, results.values[i]);
+    if (!result || loom_value_has_attribute_uses(result)) {
+      continue;
+    }
+    for (uint32_t use_index = 0; use_index < result->use_count; ++use_index) {
+      const loom_op_t* user = loom_use_user_op(loom_value_uses(result)[use_index]);
+      if (!user || !loom_view_store_isa(user) ||
+          loom_view_store_value(user) != results.values[i]) {
+        continue;
+      }
+      uint16_t stored_parameter = UINT16_MAX;
+      if (loom_kernel_launch_graph_view_is_parameter(
+              module, body_block, loom_view_store_view(user),
+              &stored_parameter) &&
+          stored_parameter == loaded_parameter) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 static bool loom_kernel_launch_graph_op_is_atomic(const loom_op_t* op) {
   return op->kind == LOOM_OP_VIEW_ATOMIC_REDUCE ||
          op->kind == LOOM_OP_VIEW_ATOMIC_RMW ||
@@ -759,6 +825,11 @@ typedef struct loom_launch_summary_context_t {
   loom_kernel_body_summary_t* summary;
   loom_launch_canonical_hash_t canonical;
   uint16_t next_memory_ordinal;
+  // Parameters accessed by reads and writes inside loop regions. The summary
+  // marks a recurrent update when the same parameter appears in both sets.
+  uint8_t* loop_read_parameters;
+  uint8_t* loop_write_parameters;
+  uint16_t loop_depth;
 } loom_launch_summary_context_t;
 
 static bool loom_launch_endpoint_kind(const loom_module_t* module,
@@ -1192,10 +1263,12 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
 
       loom_value_id_t view_value = LOOM_VALUE_ID_INVALID;
       loom_view_access_flags_t access_flags = 0;
-      if (loom_kernel_launch_graph_memory_view_operand(op, &view_value,
-                                                       &access_flags)) {
-        uint16_t argument_index = UINT16_MAX;
-        bool internal = false;
+      uint16_t argument_index = UINT16_MAX;
+      bool internal = false;
+      const bool has_memory_operand =
+          loom_kernel_launch_graph_memory_view_operand(op, &view_value,
+                                                       &access_flags);
+      if (has_memory_operand) {
         if (!loom_kernel_launch_graph_trace_view_root(
                 module, body_block, view_value, &argument_index, &internal,
                 0) ||
@@ -1239,13 +1312,35 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         }
       }
       summary->structural_hash = hash;
+      if (context->loop_depth > 0 && argument_index != UINT16_MAX &&
+          !internal) {
+        if (iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ)) {
+          context->loop_read_parameters[argument_index] = 1;
+        }
+        if (iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE)) {
+          context->loop_write_parameters[argument_index] = 1;
+        }
+      }
+      if (loom_scf_for_isa(op) || loom_scf_while_isa(op)) {
+        if (loom_kernel_launch_graph_loop_carries_parameter_update(
+                module, body_block, op)) {
+          summary->has_recurrent_update = true;
+        }
+      }
 
+      const bool is_loop = loom_scf_for_isa(op) || loom_scf_while_isa(op);
+      if (is_loop) {
+        ++context->loop_depth;
+      }
       loom_region_t* const* regions = loom_op_regions(op);
       for (uint8_t r = 0; r < op->region_count; ++r) {
         if (regions[r] && regions[r]->block_count != 0) {
           IREE_RETURN_IF_ERROR(
               loom_kernel_launch_graph_summarize_region(context, regions[r]));
         }
+      }
+      if (is_loop) {
+        --context->loop_depth;
       }
     }
   }
@@ -1299,6 +1394,18 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
 
   iree_arena_allocator_t hash_arena;
   iree_arena_initialize(arena->block_pool, &hash_arena);
+  uint8_t* loop_read_parameters = NULL;
+  uint8_t* loop_write_parameters = NULL;
+  if (entry->arg_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(uint8_t),
+        (void**)&loop_read_parameters));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(uint8_t),
+        (void**)&loop_write_parameters));
+    memset(loop_read_parameters, 0, entry->arg_count);
+    memset(loop_write_parameters, 0, entry->arg_count);
+  }
   loom_launch_summary_context_t context = {
       .module = module,
       .body_block = entry,
@@ -1309,6 +1416,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
               .module = module,
               .arena = &hash_arena,
           },
+      .loop_read_parameters = loop_read_parameters,
+      .loop_write_parameters = loop_write_parameters,
   };
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < entry->arg_count && iree_status_is_ok(status); ++i) {
@@ -1325,7 +1434,11 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
   if (!iree_status_is_ok(status)) {
     return status;
   }
-  out_summary->has_recurrent_update = false;
+  for (uint16_t i = 0; i < entry->arg_count; ++i) {
+    if (loop_read_parameters[i] && loop_write_parameters[i]) {
+      out_summary->has_recurrent_update = true;
+    }
+  }
   if (out_summary->has_matrix_operations) {
     if (out_summary->quantization_ops != 0 ||
         out_summary->dequantization_ops != 0) {

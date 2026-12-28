@@ -312,10 +312,11 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION ||
       second->reductions != 0;
   const bool first_row =
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE || first_reduction;
+      first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
+      first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || first_reduction;
   const bool second_row =
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-      second_reduction;
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || second_reduction;
   if (first_reduction || second_reduction) {
     if (first_row && second_row) {
       return LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE;
@@ -835,6 +836,18 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("exp-reduction");
     case LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX:
       return IREE_SV("tiled-matrix");
+    case LOOM_KERNEL_BODY_IDIOM_SCATTER:
+      return IREE_SV("scatter");
+    case LOOM_KERNEL_BODY_IDIOM_ACTIVATION:
+      return IREE_SV("activation");
+    case LOOM_KERNEL_BODY_IDIOM_NORMALIZATION:
+      return IREE_SV("normalization");
+    case LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION:
+      return IREE_SV("quantized-contraction");
+    case LOOM_KERNEL_BODY_IDIOM_RECURRENT:
+      return IREE_SV("recurrent");
+    case LOOM_KERNEL_BODY_IDIOM_COLLECTIVE:
+      return IREE_SV("collective");
     default:
       return IREE_SV("unknown");
   }
