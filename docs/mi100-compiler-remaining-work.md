@@ -62,11 +62,17 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/ops/vector/test:divrem`,
   `//loom/src/loom/ops/scalar/test/fold:rounding_division_test`,
   `//loom/src/loom/transforms/kernel/test:rounding_division_execution_test`.
-- **Phase 12 bitfield idioms:** static 32-bit `(x << L) >> R` fields also
-  reduce to `bitfield.extracts`/`bitfield.extractu`, and masked clear-and-OR
-  insertion patterns reduce to `vector.bitfield.insert`. Tests:
+- **Phase 12 bitfield, permutation and fused-arithmetic idioms:** static
+  32-bit shifted-mask and left-shift/right-shift fields reduce to
+  `bitfield.extractu`/`bitfield.extracts`; masked clear-and-OR insertion
+  patterns reduce to `vector.bitfield.insert`; consecutive vector shuffles
+  compose and inverse shuffles cancel; vector `fmai` applies the scalar
+  zero-multiplier, zero-addend and unit-multiplier identities while keeping
+  overflow flags. Tests:
   `//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
   `//loom/src/loom/ops/vector/test:bitfield_canonicalize`,
+  `//loom/src/loom/ops/vector/test:shuffle_canonicalize`,
+  `//loom/src/loom/ops/vector/test:canonicalize`,
   `//loom/src/loom/transforms/vector/test:bitwise_legalization`.
 - **Phase 4 recurrent recognition:** kernel body summaries recognize a
   read-modify-write of one parameter inside a loop and the carried form with
@@ -156,7 +162,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **28 of 239 task items checked**, 211
+Checklist status after this revision: **29 of 239 task items checked**, 210
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -378,7 +384,7 @@ hardware-qualifying those capabilities.
 - [x] Remaining integer division and remainder reductions.
 - [ ] Expanded packed integer and FP16 arithmetic selection.
 - [ ] More complete native dot-product recognition.
-- [ ] Additional bitfield, permutation and fused arithmetic idioms.
+- [x] Additional bitfield, permutation and fused arithmetic idioms.
 - [ ] Redundant conversion elimination across computational regions.
 - [ ] Precision-sensitive differential qualification.
 
