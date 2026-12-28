@@ -15,4 +15,15 @@ TEST(ExecutionTest, NullLifetimeOperations) {
   loom_runtime_execution_release(nullptr);
 }
 
+TEST(ExecutionTest, IndependentDispatchesMayOmitInterDispatchBarriers) {
+  loom_runtime_execution_dispatch_request_t requests[4] = {};
+  requests[2].no_barrier_before = true;
+  EXPECT_FALSE(loom_runtime_execution_dispatch_needs_barrier(requests, 4, 0));
+  EXPECT_TRUE(loom_runtime_execution_dispatch_needs_barrier(requests, 4, 1));
+  EXPECT_FALSE(loom_runtime_execution_dispatch_needs_barrier(requests, 4, 2));
+  EXPECT_TRUE(loom_runtime_execution_dispatch_needs_barrier(requests, 4, 3));
+  EXPECT_FALSE(loom_runtime_execution_dispatch_needs_barrier(requests, 4, 4));
+  EXPECT_FALSE(loom_runtime_execution_dispatch_needs_barrier(nullptr, 4, 1));
+}
+
 }  // namespace

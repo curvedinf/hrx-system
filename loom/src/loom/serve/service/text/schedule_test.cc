@@ -91,4 +91,25 @@ TEST(TextScheduleTest, CompletionReservationHandlesWideSourcePages) {
   }
 }
 
+TEST(TextScheduleTest, DraftDepthBacksOffAndClampsToLegalCredit) {
+  loom_serve_text_draft_feedback_t feedback = {};
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 8), 4);
+  feedback.misses = 2;
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 8), 2);
+  feedback = {};
+  feedback.penalty = 1;
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 8), 2);
+  feedback.penalty = 2;
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 8), 1);
+  feedback.penalty = 0;
+  feedback.remaining = 3;
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 8), 0);
+  feedback = {};
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 2, 8), 1);
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 2), 1);
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 4, 32, 0), 0);
+  EXPECT_EQ(loom_serve_text_draft_depth(&feedback, 0, 32, 8), 0);
+  EXPECT_EQ(loom_serve_text_draft_depth(nullptr, 4, 32, 8), 0);
+}
+
 }  // namespace

@@ -396,6 +396,13 @@ iree_status_t loom_runtime_execution_dispatch(
   return status;
 }
 
+bool loom_runtime_execution_dispatch_needs_barrier(
+    const loom_runtime_execution_dispatch_request_t* dispatches,
+    iree_host_size_t dispatch_count, iree_host_size_t index) {
+  return dispatches != NULL && index != 0 && index < dispatch_count &&
+         !dispatches[index].no_barrier_before;
+}
+
 static iree_status_t loom_runtime_execution_dispatch_barrier(
     iree_hal_command_buffer_t* command_buffer) {
   const iree_hal_memory_barrier_t memory = {
@@ -435,7 +442,8 @@ static iree_status_t loom_runtime_execution_record_dispatch_batch(
   }
   for (iree_host_size_t i = 0;
        i < dispatch_count && iree_status_is_ok(status); ++i) {
-    if (i) {
+    if (loom_runtime_execution_dispatch_needs_barrier(dispatches,
+                                                      dispatch_count, i)) {
       status = loom_runtime_execution_dispatch_barrier(command_buffer);
       if (!iree_status_is_ok(status)) {
         break;

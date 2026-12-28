@@ -185,7 +185,19 @@ typedef struct loom_runtime_execution_dispatch_request_t {
   iree_const_byte_span_t constants;
   // Buffer bindings in HAL binding-slot order.
   iree_hal_buffer_ref_list_t bindings;
+  // True when the caller has proved this entry is independent of every
+  // earlier entry in the batch. Such an entry may omit the inter-dispatch
+  // visibility barrier, allowing the queue to overlap it with prior work.
+  // False preserves the ordered default.
+  bool no_barrier_before;
 } loom_runtime_execution_dispatch_request_t;
+
+// Returns true when |index| needs a dispatch visibility barrier before it.
+// The first entry never needs an inter-dispatch barrier; later entries need
+// one unless the caller proved independence and set |no_barrier_before|.
+bool loom_runtime_execution_dispatch_needs_barrier(
+    const loom_runtime_execution_dispatch_request_t* dispatches,
+    iree_host_size_t dispatch_count, iree_host_size_t index);
 
 // Enqueues an ordered sequence of direct dispatches as one command-batch
 // submission on the work timeline. The runtime records one one-shot command

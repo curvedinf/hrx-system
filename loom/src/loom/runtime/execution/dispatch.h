@@ -43,6 +43,9 @@ typedef struct loom_runtime_dispatch_batch_entry_t {
   const loom_runtime_dispatch_t* dispatch;
   // Logical argument bindings in authored signature order.
   iree_hal_buffer_binding_table_t bindings;
+  // True when this entry is provably independent of all earlier entries.
+  // The runtime may then omit the inter-dispatch barrier and overlap it.
+  bool no_barrier_before;
 } loom_runtime_dispatch_batch_entry_t;
 
 // Submits on the model's ordinary work timeline. bindings has exactly the
