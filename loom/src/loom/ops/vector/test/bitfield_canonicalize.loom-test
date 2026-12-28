@@ -1,0 +1,76 @@
+// RUN: pass canonicalize
+
+// A constant right shift followed by a low-bit mask is one unsigned 32-bit
+// bitfield extraction in every lane. Arithmetic shift preserves the same low
+// bits.
+func.def @shifted_mask(%words: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %byte_mask = vector.splati 255 : vector<4xi32>
+  %high_byte = vector.splati 24 : vector<4xi32>
+  %shifted = vector.shrui %words, %high_byte : vector<4xi32>
+  %byte = vector.andi %shifted, %byte_mask : vector<4xi32>
+  %sign_shifted = vector.shrsi %words, %high_byte : vector<4xi32>
+  %sign_field = vector.andi %byte_mask, %sign_shifted : vector<4xi32>
+  func.return %byte, %sign_field : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @shifted_mask(%words: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %byte = vector.bitfield.extractu %words {offset = 24, width = 8} : vector<4xi32> -> vector<4xi32>
+  %sign_field = vector.bitfield.extractu %words {offset = 24, width = 8} : vector<4xi32> -> vector<4xi32>
+  func.return %byte, %sign_field : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// A non-contiguous mask, a field that leaves the source width, or a wider
+// carrier keeps the shift and mask.
+func.def @unmatched_masks(%words: vector<4xi32>, %wide: vector<2xi64>) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>) {
+  %sparse_mask = vector.splati 5 : vector<4xi32>
+  %shift = vector.splati 2 : vector<4xi32>
+  %shifted = vector.shrui %words, %shift : vector<4xi32>
+  %sparse = vector.andi %shifted, %sparse_mask : vector<4xi32>
+  %late_mask = vector.splati 255 : vector<4xi32>
+  %late_shift = vector.splati 28 : vector<4xi32>
+  %late_shifted = vector.shrsi %words, %late_shift : vector<4xi32>
+  %late = vector.andi %late_shifted, %late_mask : vector<4xi32>
+  %wide_mask = vector.splati 16777215 : vector<2xi64>
+  %wide_shift = vector.splati 40 : vector<2xi64>
+  %wide_shifted = vector.shrui %wide, %wide_shift : vector<2xi64>
+  %wide_field = vector.andi %wide_shifted, %wide_mask : vector<2xi64>
+  func.return %sparse, %late, %wide_field : vector<4xi32>, vector<4xi32>, vector<2xi64>
+}
+
+// ----
+func.def @unmatched_masks(%words: vector<4xi32>, %wide: vector<2xi64>) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>) {
+  %sparse_mask = vector.splati 5 : vector<4xi32>
+  %shift = vector.splati 2 : vector<4xi32>
+  %shifted = vector.shrui %words, %shift : vector<4xi32>
+  %sparse = vector.andi %shifted, %sparse_mask : vector<4xi32>
+  %late_mask = vector.splati 255 : vector<4xi32>
+  %late_shift = vector.splati 28 : vector<4xi32>
+  %late_shifted = vector.shrsi %words, %late_shift : vector<4xi32>
+  %late = vector.andi %late_shifted, %late_mask : vector<4xi32>
+  %wide_mask = vector.splati 16777215 : vector<2xi64>
+  %wide_shift = vector.splati 40 : vector<2xi64>
+  %wide_shifted = vector.shrui %wide, %wide_shift : vector<2xi64>
+  %wide_field = vector.andi %wide_shifted, %wide_mask : vector<2xi64>
+  func.return %sparse, %late, %wide_field : vector<4xi32>, vector<4xi32>, vector<2xi64>
+}
+
+// ====
+
+// A mask that covers the remaining high bits is still a bitfield extraction
+// reaching the end of the source word.
+func.def @high_field(%words: vector<4xi32>) -> (vector<4xi32>) {
+  %mask = vector.splati 2147483647 : vector<4xi32>
+  %shift = vector.splati 1 : vector<4xi32>
+  %shifted = vector.shrui %words, %shift : vector<4xi32>
+  %field = vector.andi %shifted, %mask : vector<4xi32>
+  func.return %field : vector<4xi32>
+}
+
+// ----
+func.def @high_field(%words: vector<4xi32>) -> (vector<4xi32>) {
+  %field = vector.bitfield.extractu %words {offset = 1, width = 31} : vector<4xi32> -> vector<4xi32>
+  func.return %field : vector<4xi32>
+}

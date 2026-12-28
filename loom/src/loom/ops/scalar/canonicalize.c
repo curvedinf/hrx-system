@@ -1531,6 +1531,47 @@ iree_status_t loom_scalar_andi_canonicalize(loom_op_t* op,
       LOOM_VALUE_ID_INVALID) {
     return loom_scalar_replace_single_result_with_i64_constant(op, rewriter, 0);
   }
+
+  // (x >> offset) & mask recovers one unsigned bitfield. An arithmetic shift
+  // keeps the same low bits; mask width and offset keep the field in range.
+  loom_value_id_t shift_value = LOOM_VALUE_ID_INVALID;
+  uint64_t extract_mask = 0;
+  if (loom_scalar_query_exact_raw_bits(rewriter, rhs, bit_count, &extract_mask)) {
+    shift_value = lhs;
+  } else if (loom_scalar_query_exact_raw_bits(rewriter, lhs, bit_count,
+                                               &extract_mask)) {
+    shift_value = rhs;
+  }
+  if (bit_count == 32 && shift_value != LOOM_VALUE_ID_INVALID &&
+      extract_mask != 0 && (extract_mask & (extract_mask + 1)) == 0) {
+    const int64_t width = (int64_t)iree_math_floor_log2_u64(extract_mask) + 1;
+    const loom_op_t* shift_op =
+        loom_rewriter_value_defining_op(rewriter, shift_value);
+    int64_t offset = 0;
+    if (width < bit_count && shift_op != NULL &&
+        (loom_scalar_shrui_isa(shift_op) || loom_scalar_shrsi_isa(shift_op)) &&
+        loom_scalar_query_exact_i64(
+            rewriter, loom_op_const_operands(shift_op)[1], &offset) &&
+        offset > 0 && offset < bit_count && offset <= bit_count - width) {
+      const loom_value_id_t source = loom_op_const_operands(shift_op)[0];
+      if (loom_type_equal(loom_module_value_type(rewriter->module, source),
+                          type)) {
+        loom_builder_set_before(&rewriter->builder, op);
+        const loom_value_id_t value_checkpoint =
+            loom_rewriter_value_checkpoint(rewriter);
+        loom_op_t* extract_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_scalar_bitfield_extractu_build(
+            &rewriter->builder, source, offset, width, type, op->location,
+            &extract_op));
+        loom_value_id_t replacement = loom_scalar_bitfield_extractu_result(
+            extract_op);
+        IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+            rewriter, op, &replacement, 1, value_checkpoint));
+        return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                            replacement);
+      }
+    }
+  }
   return iree_ok_status();
 }
 
