@@ -66,20 +66,26 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/tools/loom-benchmark:loom_benchmark_test`,
   `//loom/src/loom/tooling/target/cpu/serve:jit_test`.
 
-Also landed but not sufficient to check an item: float and integer
-conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
-iota-base gather canonicalization and fact-proven uniform gather sharing
-(`ops/vector/test:canonicalize`, `transforms/vector/test:gather_share`), and
-`tools/mi100/counter_gate.py`. The conversion folding is scoped to immediate
-pairs inside one body. None of these rewrites has a hardware measurement.
+Also landed but not sufficient to check an item: vector division and
+remainder by a uniform divisor reduce to a shift, a mask or an identity under
+the scalar rules' guards (`//loom/src/loom/ops/vector/test:integer_division`;
+signed divisors of unknown sign and non-power-of-two divisors still belong to
+the target lowering rules); affine iota-base gather canonicalization and
+fact-proven uniform gather sharing (`ops/vector/test:canonicalize`,
+`transforms/vector/test:gather_share`); and `tools/mi100/counter_gate.py`. None
+of these rewrites has a hardware measurement.
 
-Reverted in this revision after review, because each changed compiler behavior
-without measurement or had no consumer: the launch-fusion policy edit that
-added nine gfx908 providers and let fixed cost constants decide marginal pairs
-(`2a24e12e19`; the measured gain bands are restored, and forwarding only changes
-the body of pairs the baseline already selects), a load-coalescing extension
-that reordered authored loads on XDNA (`6da509d6c1`), and unconsumed
-index-vector, view-region and expression-hash analyses (`ff03095344`).
+Reverted in this revision after review, because each was unsound, changed
+compiler behavior without measurement, or had no consumer: float and integer
+conversion-chain folding, whose round-trip rule built a float-to-integer
+conversion of an integer operand that the SPIR-V target rejects and whose
+extend rules cost two x86 instructions (`1db4ecf42e`); a launch-fusion policy
+edit that added nine gfx908 providers and let fixed cost constants decide
+marginal pairs (`2a24e12e19`; the measured gain bands are restored, and
+forwarding only changes the body of pairs the baseline already selects); a
+load-coalescing extension that reordered authored loads on XDNA (`6da509d6c1`);
+and unconsumed index-vector, view-region and expression-hash analyses
+(`ff03095344`).
 
 Standalone region, distributed, resource, collective, draft-depth and
 dispatch-barrier planners were written in this revision and then removed
