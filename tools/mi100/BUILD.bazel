@@ -279,6 +279,26 @@ iree_py_test(
     deps = [":compiler_attribution"],
 )
 
+iree_py_library(
+    name = "memory_delta",
+    srcs = ["memory_delta.py"],
+    deps = [":counter_gate"],
+)
+
+iree_py_binary(
+    name = "memory_delta_tool",
+    srcs = ["memory_delta.py"],
+    main = "memory_delta.py",
+    deps = [":memory_delta"],
+)
+
+iree_py_test(
+    name = "memory_delta_test",
+    srcs = ["memory_delta_test.py"],
+    main = "memory_delta_test.py",
+    deps = [":memory_delta"],
+)
+
 iree_py_binary(
     name = "kernel_tuning_tool",
     srcs = ["kernel_tuning.py"],
@@ -363,6 +383,7 @@ test_suite(
         ":fusion_gate_test",
         ":kernel_resource_test",
         ":kernel_tuning_test",
+        ":memory_delta_test",
         ":q8_products_test",
         ":served_experiment_test",
         ":tune_fusion_test",
