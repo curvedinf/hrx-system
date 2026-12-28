@@ -184,7 +184,7 @@ def infer_pairs(before, after, distance):
     return pairs
 
 
-def align(before, after, selected=None, distance=3):
+def align(before, after, selected=None, distance=3, include_decisions=False):
     pairs = (
         infer_pairs(before, after, distance)
         if selected is None
@@ -244,7 +244,10 @@ def align(before, after, selected=None, distance=3):
             end - first,
             row["exchange"] if row else None,
         )
-        yield key, a.ns + b.ns, event.ns
+        if include_decisions:
+            yield key, a.ns + b.ns, event.ns, row
+        else:
+            yield key, a.ns + b.ns, event.ns
     if j != len(after):
         raise ValueError("unmatched trailing launches")
 
@@ -295,11 +298,67 @@ def timing(events, *, exclusive_ns=None):
     }
 
 
+def prediction_accuracy(observations):
+    """Joins predicted fusion savings with observed pair deltas.
+
+    Each observation is ``(decision_row, base_ns, candidate_ns)``. Positive
+    predicted savings mean the compiler expected the fused product to be
+    faster. The signed error is ``predicted_savings - observed_savings``.
+    """
+    grouped = collections.defaultdict(list)
+    for row, base, candidate in observations:
+        if row is None:
+            continue
+        expected = float(row.get("expected_savings_ns", 0))
+        observed = float(base) - float(candidate)
+        key = (
+            row.get("kind", "none"),
+            row.get("provider", ""),
+            row.get("match", ""),
+            row.get("shape_class", ""),
+            row.get("exchange", 0),
+        )
+        grouped[key].append((expected, observed))
+    rows = []
+    total_error = 0.0
+    total_absolute = 0.0
+    count = 0
+    for key, values in sorted(grouped.items(), key=lambda item: repr(item[0])):
+        expected = statistics.mean(value[0] for value in values)
+        observed = statistics.mean(value[1] for value in values)
+        error = expected - observed
+        absolute = abs(error)
+        total_error += error * len(values)
+        total_absolute += absolute * len(values)
+        count += len(values)
+        rows.append(
+            {
+                "kind": key[0],
+                "provider": key[1],
+                "match": key[2],
+                "shape_class": key[3],
+                "exchange": key[4],
+                "occurrences": len(values),
+                "predicted_savings_ns": expected,
+                "observed_savings_ns": observed,
+                "error_ns": error,
+                "absolute_error_ns": absolute,
+            }
+        )
+    return {
+        "occurrence_count": count,
+        "mean_error_ns": total_error / count if count else 0.0,
+        "mean_absolute_error_ns": total_absolute / count if count else 0.0,
+        "rows": sorted(rows, key=lambda row: (-row["absolute_error_ns"], row["kind"], row["provider"])),
+    }
+
+
 def compare(a, b, selected=None, distance=3, *, same_graph=False):
     if not a or a.keys() != b.keys():
         raise ValueError("session mismatch")
     groups = collections.defaultdict(list)
     identical = collections.defaultdict(list)
+    predictions = []
     totals = [[], []]
     for rank in a:
         for before, after in zip(a[rank], b[rank], strict=True):
@@ -309,9 +368,15 @@ def compare(a, b, selected=None, distance=3, *, same_graph=False):
                     if key != (right.name, right.grid, right.size):
                         raise ValueError("dispatch sequence or geometry changed")
                     identical[key].append((left.ns, right.ns))
-            else:
+            elif selected is None:
                 for key, x, y in align(before, after, selected, distance):
                     groups[key].append((x, y))
+            else:
+                for key, x, y, row in align(
+                    before, after, selected, distance, include_decisions=True
+                ):
+                    groups[key].append((x, y))
+                    predictions.append((row, x, y))
             for total, events in zip(totals, (before, after)):
                 total.append(timing(events))
     rows = []
@@ -369,6 +434,7 @@ def compare(a, b, selected=None, distance=3, *, same_graph=False):
         "baseline": summary[0],
         "candidate": summary[1],
         "pairs": sorted(rows, key=lambda row: -abs(row["delta_ns_per_rank_step"])),
+        "prediction": prediction_accuracy(predictions),
     }
 
 

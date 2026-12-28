@@ -13,6 +13,7 @@ from tools.mi100.dispatch_delta import (
     align,
     compare,
     decisions,
+    prediction_accuracy,
     summarize,
     timing,
 )
@@ -172,6 +173,47 @@ class DeltaTest(unittest.TestCase):
             for axis, value in zip("xyz", self.a.grid):
                 row[f"{prefix}_grid_{axis}"] = value
         return {"fusion": {"launches_saved": 1, "rows": [row]}}
+
+    def test_prediction_accuracy_groups_decisions(self):
+        row = {
+            "kind": "vertical",
+            "provider": "portable",
+            "match": "row-elementwise-chain",
+            "shape_class": "row-small",
+            "exchange": 1,
+            "expected_savings_ns": 150,
+        }
+        result = prediction_accuracy(
+            [
+                (row, 100, 50),
+                (row, 120, 60),
+                (dict(row, match="other-chain", expected_savings_ns=20), 100, 90),
+            ]
+        )
+        self.assertEqual(result["occurrence_count"], 3)
+        self.assertAlmostEqual(result["mean_error_ns"], 200.0 / 3.0)
+        vertical = next(
+            item
+            for item in result["rows"]
+            if item["predicted_savings_ns"] == 150
+        )
+        self.assertEqual(vertical["occurrences"], 2)
+        self.assertEqual(vertical["observed_savings_ns"], 55.0)
+        self.assertEqual(vertical["error_ns"], 95.0)
+        self.assertEqual(prediction_accuracy([])["occurrence_count"], 0)
+
+    def test_compare_with_decisions_reports_prediction_error(self):
+        fused = self.f._replace(grid=self.a.grid)
+        before = [self.a, self.b._replace(grid=self.a.grid)]
+        report = self.report(0, 1, "vertical", 1)
+        report["fusion"]["rows"][0].update(
+            provider="portable", match="row-elementwise-chain", shape_class="row-small"
+        )
+        result = compare({1: [before]}, {1: [[fused]]}, decisions(report))
+        self.assertIn("prediction", result)
+        self.assertEqual(result["prediction"]["occurrence_count"], 1)
+        self.assertEqual(result["prediction"]["rows"][0]["kind"], "vertical")
+        self.assertEqual(result["prediction"]["rows"][0]["error_ns"], -10.0)
 
     def test_equal_grids_require_a_report_for_attribution(self):
         fused = self.f._replace(grid=self.a.grid)

@@ -250,6 +250,49 @@ iree_py_library(
     deps = [":fusion_evidence"],
 )
 
+iree_py_library(
+    name = "kernel_tuning",
+    srcs = ["kernel_tuning.py"],
+)
+
+iree_py_library(
+    name = "compiler_attribution",
+    srcs = ["compiler_attribution.py"],
+)
+
+iree_py_library(
+    name = "counter_gate",
+    srcs = ["counter_gate.py"],
+)
+
+iree_py_test(
+    name = "counter_gate_test",
+    srcs = ["counter_gate_test.py"],
+    main = "counter_gate_test.py",
+    deps = [":counter_gate"],
+)
+
+iree_py_test(
+    name = "compiler_attribution_test",
+    srcs = ["compiler_attribution_test.py"],
+    main = "compiler_attribution_test.py",
+    deps = [":compiler_attribution"],
+)
+
+iree_py_binary(
+    name = "kernel_tuning_tool",
+    srcs = ["kernel_tuning.py"],
+    main = "kernel_tuning.py",
+    deps = [":kernel_tuning"],
+)
+
+iree_py_test(
+    name = "kernel_tuning_test",
+    srcs = ["kernel_tuning_test.py"],
+    main = "kernel_tuning_test.py",
+    deps = [":kernel_tuning"],
+)
+
 iree_py_binary(
     name = "tune_kernel_tool",
     srcs = ["tune_kernel.py"],
@@ -291,10 +334,13 @@ test_suite(
     name = "compiler_gate_tests",
     tests = [
         ":c1_timings_test",
+        ":compiler_attribution_test",
+        ":counter_gate_test",
         ":dispatch_delta_test",
         ":final_acceptance_test",
         ":fusion_gate_test",
         ":kernel_resource_test",
+        ":kernel_tuning_test",
         ":q8_products_test",
         ":served_experiment_test",
         ":tune_fusion_test",
@@ -308,6 +354,8 @@ test_suite(
         "//loom/src/loom/transforms/kernel/test:launch_fusion_broadcast",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_cache",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_forward",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_forward_multi",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_forward_private",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_match",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_shared",
         "//loom/src/loom/transforms/kernel/test:state_recurrence",

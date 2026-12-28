@@ -766,6 +766,44 @@ ROCR_VISIBLE_DEVICES=0 "$out/source" > "$out/source.csv" || test "$?" = 2
 ROCR_VISIBLE_DEVICES=0 "$out/max" > "$out/max.csv"
 ```
 
+## Offline attribution, counters and tuning tables
+
+The compiler pass-report artifact now records `duration_ns`,
+`arena_used_bytes`, and `arena_reserved_bytes` for every invocation. Use
+`tools.mi100.compiler_attribution.summarize_pass_report` to aggregate time and
+arena use per pass, `check_budget` to enforce compilation-time and memory
+thresholds, and `summarize_instruction_mix` to combine static and dynamic
+instruction counts from a compile report. `bootstrap_confidence_interval`
+provides a deterministic mean interval for repeated measurements; it is a
+stability diagnostic, not a replacement for matched hardware experiments.
+
+`tools.mi100.counter_gate.summarize_counters` classifies numeric
+`profile_counter` payload fields by counter-name families: DRAM/HBM traffic,
+cache hits and cache misses. `check_counter_budget` applies a traffic ceiling
+and a minimum cache-hit rate. The target counter provider owns the payload
+schema; unmatched numeric fields remain visible in `uncategorized`.
+
+`tools.mi100.kernel_tuning` defines version 1 of a target-aware schedule
+table. `extract_features` derives computational idiom, shape class, element
+and quantization features from a compile report. `generate_candidates`
+enumerates a bounded deterministic space over workgroup threads, vector width,
+unroll factor, pipeline depth, split-K, matrix tiles, collective algorithm and
+memory space. `validate_table`, `select_schedule` and `calibrate` validate
+measured rows, choose the most specific entry, and retain a deterministic
+wildcard fallback for unseen feature classes. `matrix_tiles` enumerates and
+ranks matrix tile and split-K candidates for later target legality checks.
+
+The compile-report `show` view now includes a launch-fusion section with
+decision counts grouped by rejection reason, provider and match class, forwarded
+bytes, eliminated stores and the predicted cost breakdown. When
+`dispatch_delta.py` receives `--compile-report`, its comparison also reports
+`prediction` rows joining predicted savings with observed pair deltas and
+prediction error.
+
+CPU tests for these paths are part of `//tools/mi100:compiler_gate_tests`:
+`compiler_attribution_test`, `counter_gate_test`, `kernel_tuning_test`,
+`dispatch_delta_test` and `//loom/py/loom/reporting:reporting_test`.
+
 ## Sparse expert reference on gfx908
 
 The [expert measurements](results/2026-12-28-moe.csv) compare AITER
