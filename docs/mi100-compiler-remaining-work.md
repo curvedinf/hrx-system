@@ -25,6 +25,16 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/pass:report_test`,
   `//tools/mi100:compiler_attribution_test`,
   `//loom/py/loom/reporting:reporting_test`.
+- **Phase 2 hardware counters:** `tools/mi100/hardware_counters.py` joins
+  multi-pass `rocprofv3` captures, aggregates HBM traffic, DRAM request counts,
+  L2 hit/miss counts, waves and per-dispatch duration by kernel and geometry,
+  emits `profile_counter` rows for `counter_gate`, and enforces traffic or
+  hit-rate budgets. A real multi-pass MI100 capture of the Loom Q8 projection
+  code objects is recorded in
+  `tools/mi100/results/2026-12-28-q8-hardware-counters.csv`;
+  the capture command and the 32/64-byte request caveat are in
+  `tools/mi100/README.md#hardware-counter-capture`. Test:
+  `//tools/mi100:hardware_counters_test`.
 - **Phase 22 compile budgets:** `loom-compile --pass-report=json` now emits
   the timed, per-pass-arena pass report artifact, matching `loom-opt`. The new
   `//tools/mi100:compile_budget_test` compiles four gfx908 fixtures and
@@ -162,7 +172,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **29 of 239 task items checked**, 210
+Checklist status after this revision: **30 of 239 task items checked**, 209
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -216,7 +226,7 @@ analysis remains conservative on more complicated programs.
 - [x] Independent controls for every compiler transformation.
 - [x] Per-pass compilation time and memory attribution.
 - [x] Comprehensive generated-instruction breakdowns.
-- [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.
+- [x] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [ ] Accurate dynamic dispatch geometry attribution.
 - [ ] Comparable external references for every major computational family.
 - [ ] Automated qualification against both deployment tracks.

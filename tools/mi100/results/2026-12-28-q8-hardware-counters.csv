@@ -1,0 +1,8 @@
+kernel,grid_x,grid_threads,workgroup_size,kernel_ids,shapes,dispatches,duration_ns_mean,fetch_bytes_mean,write_bytes_mean,l2_cache_hit_rate,dram_read_requests_mean,dram_write_requests_mean,waves_mean
+llm.portable.gemv_q8_0_longstaged,2,512,256,20;21,"K=5120,N=5",6664,12333.6,49794.7,0.0,0.314253,777.0,0.0,8.0
+llm.portable.gemv_q8_0_longstaged,768,196608,256,39;40,"K=12288,N=3072",6664,116209.0,40198120.0,9632.1,0.485692,628076.8,150.0,3072.0
+llm.portable.gemv_q8_0_rows1,24,6144,256,27;28,"K=3072,N=24",6664,7900.6,91787.1,0.0,0.765052,1433.1,0.0,96.0
+llm.portable.gemv_q8_0_staged,192,49152,256,29;30,"K=3072,N=768",6664,12153.2,2521580.1,0.0,0.419132,39398.6,0.0,768.0
+llm.portable.gemv_q8_0_staged,1024,262144,256,33;34,"K=3072,N=4096",6664,24445.7,13384169.1,6409.4,0.459356,209126.4,96.6,4096.0
+llm.portable.gemv_q8_0_staged,3072,786432,256,37;38,"K=3072,N=12288",6664,69198.0,40122816.3,37800.5,0.455982,626918.0,595.2,12288.0
+llm.portable.gemv_q8_0_tiled,768,196608,256,31;32;35;36,"K=768,N=3072;K=4096,N=3072",13328,17452.5,7950274.2,0.0,0.155980,124221.9,0.0,3072.0

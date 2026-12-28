@@ -199,7 +199,38 @@ hipcc -std=c++17 -O3 --offload-arch=gfx908 -ffp-contract=off \
 /tmp/q8-reference > q8-reference.csv
 ```
 
-## Device traces and speculative decoding
+## Hardware counter capture
+
+`rocprofv3` collects gfx908 performance counters for code objects launched
+through HIP. Loom's native `amdgpu` queue does not pass through the HIP
+runtime, so the capture uses the same Q8 code objects and argument layout as
+the matched HIP sweep. Build the products, then replay the sweep once per
+counter pass and filter the counter rows to the Loom kernels:
+
+```bash
+export PATH=/opt/rocm/bin:$PATH
+python3 -m tools.mi100.q8_products --source "$MERGED" --prefix "$PREFIX" \
+  --output "$CONTROL_DIR"
+hipcc -std=c++17 -O3 --offload-arch=gfx908 -ffp-contract=off \
+  tools/mi100/q8_reference.hip -o /tmp/q8-reference
+rocprofv3 -d "$CAPTURE" --output-format csv --kernel-trace \
+  --kernel-include-regex 'llm.portable.gemv_q8' \
+  --pmc FetchSize --pmc WriteSize --pmc TCC_HIT_sum --pmc TCC_MISS_sum \
+  --pmc TCC_EA0_RDREQ_DRAM_sum --pmc TCC_EA0_WRREQ_DRAM_sum --pmc SQ_WAVES \
+  -- /tmp/q8-reference "$CONTROL_DIR" "$CONTROL_DIR" > q8.csv
+python3 -m tools.mi100.hardware_counters "$CAPTURE" \
+  --kernel-regex 'llm.portable.gemv_q8' --json > counters.json
+```
+
+The [capture](results/2026-12-28-q8-hardware-counters.csv) records per-dispatch
+means for the eight Q8 projection shapes. `FetchSize` and `WriteSize` are
+reported in KiB and include cache effects. The DRAM counters count 32- or
+64-byte requests, so the tool reports request counts and byte bounds rather
+than treating every request as one width. `kernel_ids` identifies the two code
+objects loaded for each shape. The tiled row combines K=768 and K=4096 because
+both use the same symbol and launch geometry. `hardware_counters.py` also emits
+`profile_counter` rows for `counter_gate` and can enforce a traffic or cache-hit
+budget with `--max-hbm-bytes` and `--min-cache-hit-rate`.
 
 For longer profiling builds, pass
 `--per_file_copt=runtime/src/iree/hal/driver/amd/gpu/profile.c@-DIREE_HAL_AMD_GPU_PROFILE_CAPACITY=65536`

@@ -272,6 +272,26 @@ iree_py_test(
     deps = [":counter_gate"],
 )
 
+iree_py_library(
+    name = "hardware_counters",
+    srcs = ["hardware_counters.py"],
+    deps = [":counter_gate"],
+)
+
+iree_py_binary(
+    name = "hardware_counters_tool",
+    srcs = ["hardware_counters.py"],
+    main = "hardware_counters.py",
+    deps = [":hardware_counters"],
+)
+
+iree_py_test(
+    name = "hardware_counters_test",
+    srcs = ["hardware_counters_test.py"],
+    main = "hardware_counters_test.py",
+    deps = [":hardware_counters"],
+)
+
 iree_py_test(
     name = "compiler_attribution_test",
     srcs = ["compiler_attribution_test.py"],
@@ -402,6 +422,7 @@ test_suite(
         ":dispatch_delta_test",
         ":final_acceptance_test",
         ":fusion_gate_test",
+        ":hardware_counters_test",
         ":kernel_resource_test",
         ":kernel_tuning_test",
         ":memory_delta_test",
