@@ -146,46 +146,6 @@ TEST(ConversionChainTest, IntermediateRoundingRemainsObservable) {
       LOOM_CONVERSION_NONE);
 }
 
-TEST(ConversionChainTest, FloatIntegerBoundariesPreserveSemantics) {
-  EXPECT_EQ(
-      loom_conversion_chain_match(LOOM_CONVERSION_SITOFP, LOOM_CONVERSION_EXTSI)
-          .candidate,
-      LOOM_CONVERSION_SITOFP);
-  EXPECT_EQ(
-      loom_conversion_chain_match(LOOM_CONVERSION_UITOFP, LOOM_CONVERSION_EXTUI)
-          .candidate,
-      LOOM_CONVERSION_UITOFP);
-  const auto signed_unsigned = loom_conversion_chain_match(
-      LOOM_CONVERSION_SITOFP, LOOM_CONVERSION_EXTUI);
-  EXPECT_EQ(signed_unsigned.candidate, LOOM_CONVERSION_SITOFP);
-  EXPECT_TRUE(iree_any_bit_set(signed_unsigned.flags,
-                               LOOM_CONVERSION_CHAIN_FLAG_NON_NEGATIVE));
-  const auto unsigned_signed = loom_conversion_chain_match(
-      LOOM_CONVERSION_UITOFP, LOOM_CONVERSION_EXTSI);
-  EXPECT_EQ(unsigned_signed.candidate, LOOM_CONVERSION_UITOFP);
-  EXPECT_TRUE(iree_any_bit_set(unsigned_signed.flags,
-                               LOOM_CONVERSION_CHAIN_FLAG_NON_NEGATIVE));
-  EXPECT_EQ(
-      loom_conversion_chain_match(LOOM_CONVERSION_FPTOSI, LOOM_CONVERSION_EXTF)
-          .candidate,
-      LOOM_CONVERSION_FPTOSI);
-  EXPECT_EQ(
-      loom_conversion_chain_match(LOOM_CONVERSION_FPTOUI, LOOM_CONVERSION_EXTF)
-          .candidate,
-      LOOM_CONVERSION_FPTOUI);
-  const auto integer_round_trip = loom_conversion_chain_match(
-      LOOM_CONVERSION_FPTOSI, LOOM_CONVERSION_SITOFP);
-  EXPECT_EQ(integer_round_trip.candidate, LOOM_CONVERSION_FPTOSI);
-  EXPECT_TRUE(iree_any_bit_set(integer_round_trip.flags,
-                               LOOM_CONVERSION_CHAIN_FLAG_EXACT_INTEGER));
-  const loom_type_t f32 = loom_type_scalar(LOOM_SCALAR_TYPE_F32);
-  const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
-  EXPECT_EQ(loom_conversion_chain_resolve(LOOM_CONVERSION_FPTOSI, f32, i32),
-            LOOM_CONVERSION_FPTOSI);
-  EXPECT_EQ(loom_conversion_chain_resolve(LOOM_CONVERSION_FPTOUI, f32, i32),
-            LOOM_CONVERSION_FPTOUI);
-}
-
 TEST(ConversionChainTest, TruncatedFieldSurvivesEqualEndpointTypes) {
   const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
   for (auto outer : {LOOM_CONVERSION_EXTSI, LOOM_CONVERSION_EXTUI}) {

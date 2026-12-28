@@ -98,10 +98,6 @@ static loom_conversion_kind_t loom_vector_combine_conversion_kind(
       return LOOM_CONVERSION_SITOFP;
     case LOOM_OP_VECTOR_UITOFP:
       return LOOM_CONVERSION_UITOFP;
-    case LOOM_OP_VECTOR_FPTOSI:
-      return LOOM_CONVERSION_FPTOSI;
-    case LOOM_OP_VECTOR_FPTOUI:
-      return LOOM_CONVERSION_FPTOUI;
     default:
       return LOOM_CONVERSION_NONE;
   }
@@ -176,15 +172,6 @@ static iree_status_t loom_vector_combine_replace_with_conversion(
           &replacement_op));
       break;
     }
-    case LOOM_CONVERSION_FPTOSI:
-    case LOOM_CONVERSION_FPTOUI: {
-      IREE_RETURN_IF_ERROR((replacement_kind == LOOM_CONVERSION_FPTOSI
-                                ? loom_vector_fptosi_build
-                                : loom_vector_fptoui_build)(
-          &rewriter->builder, input, input_type, result_type, op->location,
-          &replacement_op));
-      break;
-    }
     case LOOM_CONVERSION_EXTRACT_SIGNED:
     case LOOM_CONVERSION_EXTRACT_UNSIGNED: {
       const loom_type_t intermediate_type = loom_module_value_type(
@@ -253,30 +240,6 @@ static iree_status_t loom_vector_combine_sink_conversion_through_splat(
     }
     case LOOM_OP_VECTOR_TRUNCI: {
       IREE_RETURN_IF_ERROR(loom_scalar_trunci_build(
-          &rewriter->builder, scalar, scalar_type, scalar_result_type,
-          op->location, &scalar_op));
-      break;
-    }
-    case LOOM_OP_VECTOR_SITOFP: {
-      IREE_RETURN_IF_ERROR(loom_scalar_sitofp_build(
-          &rewriter->builder, scalar, scalar_type, scalar_result_type,
-          op->location, &scalar_op));
-      break;
-    }
-    case LOOM_OP_VECTOR_UITOFP: {
-      IREE_RETURN_IF_ERROR(loom_scalar_uitofp_build(
-          &rewriter->builder, scalar, scalar_type, scalar_result_type,
-          op->location, &scalar_op));
-      break;
-    }
-    case LOOM_OP_VECTOR_FPTOSI: {
-      IREE_RETURN_IF_ERROR(loom_scalar_fptosi_build(
-          &rewriter->builder, scalar, scalar_type, scalar_result_type,
-          op->location, &scalar_op));
-      break;
-    }
-    case LOOM_OP_VECTOR_FPTOUI: {
-      IREE_RETURN_IF_ERROR(loom_scalar_fptoui_build(
           &rewriter->builder, scalar, scalar_type, scalar_result_type,
           op->location, &scalar_op));
       break;
@@ -874,22 +837,6 @@ static const loom_rewrite_pattern_t kVectorSourceCombinePatterns[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_TRUNCI,
-        .match_and_rewrite = loom_vector_conversion_chain_pattern,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_SITOFP,
-        .match_and_rewrite = loom_vector_conversion_chain_pattern,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_UITOFP,
-        .match_and_rewrite = loom_vector_conversion_chain_pattern,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_FPTOSI,
-        .match_and_rewrite = loom_vector_conversion_chain_pattern,
-    },
-    {
-        .root_kind = LOOM_OP_VECTOR_FPTOUI,
         .match_and_rewrite = loom_vector_conversion_chain_pattern,
     },
     {

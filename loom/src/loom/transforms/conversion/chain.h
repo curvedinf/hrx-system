@@ -27,8 +27,6 @@ enum loom_conversion_kind_e {
   LOOM_CONVERSION_TRUNCI,
   LOOM_CONVERSION_SITOFP,
   LOOM_CONVERSION_UITOFP,
-  LOOM_CONVERSION_FPTOSI,
-  LOOM_CONVERSION_FPTOUI,
   // Preserve the intermediate truncation's low-bit field while extending it
   // to the final width. The caller supplies that intermediate field width.
   LOOM_CONVERSION_EXTRACT_SIGNED,
