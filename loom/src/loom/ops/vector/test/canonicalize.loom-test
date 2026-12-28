@@ -2231,3 +2231,26 @@ func.def @literal_insert_requires_source_combine() -> (vector<4xi32>) {
   %result = vector.insert %replacement into %base[2] : i32, vector<4xi32>
   func.return %result : vector<4xi32>
 }
+
+// ====
+
+// Integer fused multiply-add identities preserve overflow flags on the
+// replacement operation.
+func.def @fmai_identities(%a: vector<4xi32>, %b: vector<4xi32>, %c: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>) {
+  %zero = vector.splati 0 : vector<4xi32>
+  %one = vector.splati 1 : vector<4xi32>
+  %zero_a = vector.fmai %zero, %a, %b : vector<4xi32>
+  %zero_b = vector.fmai %a, %zero, %b : vector<4xi32>
+  %zero_c = vector.fmai<nuw> %a, %b, %zero : vector<4xi32>
+  %one_a = vector.fmai<nsw> %one, %b, %c : vector<4xi32>
+  %one_b = vector.fmai<nsw|nuw> %a, %one, %c : vector<4xi32>
+  func.return %zero_a, %zero_b, %zero_c, %one_a, %one_b : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @fmai_identities(%a: vector<4xi32>, %b: vector<4xi32>, %c: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>) {
+  %zero_c = vector.muli<nuw> %a, %b : vector<4xi32>
+  %one_a = vector.addi<nsw> %b, %c : vector<4xi32>
+  %one_b = vector.addi<nsw|nuw> %a, %c : vector<4xi32>
+  func.return %b, %b, %zero_c, %one_a, %one_b : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>
+}

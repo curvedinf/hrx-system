@@ -1779,6 +1779,52 @@ static iree_status_t loom_vector_canonicalize_bitfield_insert(
   return iree_ok_status();
 }
 
+// Integer multiply-add identities mirror the scalar fmai rules and preserve
+// the authored overflow flags on the replacement operation.
+static iree_status_t loom_vector_canonicalize_fmai(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  const loom_value_id_t a = loom_vector_fmai_a(op);
+  const loom_value_id_t b = loom_vector_fmai_b(op);
+  const loom_value_id_t c = loom_vector_fmai_c(op);
+  if (loom_vector_value_is_all_exact_i64(rewriter, a, 0) ||
+      loom_vector_value_is_all_exact_i64(rewriter, b, 0)) {
+    IREE_RETURN_IF_ERROR(
+        loom_vector_replace_single_result_with_value(op, rewriter, c));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  const uint8_t overflow = loom_vector_fmai_overflow(op);
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_vector_fmai_result(op));
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* replacement_op = NULL;
+  if (loom_vector_value_is_all_exact_i64(rewriter, c, 0)) {
+    IREE_RETURN_IF_ERROR(loom_vector_muli_build(
+        &rewriter->builder, overflow, a, b, result_type, op->location,
+        &replacement_op));
+  } else if (loom_vector_value_is_all_exact_i64(rewriter, a, 1)) {
+    IREE_RETURN_IF_ERROR(loom_vector_addi_build(
+        &rewriter->builder, overflow, b, c, result_type, op->location,
+        &replacement_op));
+  } else if (loom_vector_value_is_all_exact_i64(rewriter, b, 1)) {
+    IREE_RETURN_IF_ERROR(loom_vector_addi_build(
+        &rewriter->builder, overflow, a, c, result_type, op->location,
+        &replacement_op));
+  } else {
+    return iree_ok_status();
+  }
+  loom_value_id_t replacement = loom_op_const_results(replacement_op)[0];
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+      op, rewriter, replacement));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_canonicalize_binary_identity(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
   *out_changed = false;
@@ -3367,6 +3413,12 @@ iree_status_t loom_vector_integer_division_canonicalize(
     loom_op_t* op, loom_rewriter_t* rewriter) {
   return loom_vector_canonicalize_uniform_then(
       op, rewriter, loom_vector_canonicalize_integer_division);
+}
+
+iree_status_t loom_vector_fmai_canonicalize(loom_op_t* op,
+                                            loom_rewriter_t* rewriter) {
+  return loom_vector_canonicalize_uniform_then(
+      op, rewriter, loom_vector_canonicalize_fmai);
 }
 
 iree_status_t loom_vector_rounding_division_canonicalize(

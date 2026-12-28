@@ -3317,7 +3317,7 @@ vector_fmai = Op(
     facts="loom_vector_fmai_facts",
     facts_from_operands=True,
     effective_traits="loom_scalar_integer_arithmetic_effective_traits",
-    canonicalize="loom_vector_uniform_result_canonicalize",
+    canonicalize="loom_vector_fmai_canonicalize",
     format=[
         Flags("overflow"),
         Ref("a"),
