@@ -187,6 +187,47 @@ iree_py_binary(
     deps = [":served_gate"],
 )
 
+iree_py_library(
+    name = "tune_kernel",
+    srcs = ["tune_kernel.py"],
+    deps = [":fusion_evidence"],
+)
+
+iree_py_binary(
+    name = "tune_kernel_tool",
+    srcs = ["tune_kernel.py"],
+    main = "tune_kernel.py",
+    deps = [":tune_kernel"],
+)
+
+iree_py_test(
+    name = "tune_kernel_test",
+    srcs = ["tune_kernel_test.py"],
+    main = "tune_kernel_test.py",
+    deps = [":tune_kernel"],
+)
+
+iree_py_test(
+    name = "kernel_resource_test",
+    srcs = ["kernel_resource_test.py"],
+    args = [
+        "$(rootpath //loom/src/loom/tools/loom-compile:loom-compile)",
+        "$(rootpath //loom/src/loom/transforms/kernel/test:state_execution.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:shared_projection.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:masked_rows.loom)",
+        "$(rootpath //loom/src/loom/transforms/scf/test:masked_prefix.loom)",
+    ],
+    data = [
+        "//loom/src/loom/tools/loom-compile",
+        "//loom/src/loom/transforms/kernel/test:state_execution.loom",
+        "//loom/src/loom/transforms/scf/test:masked_prefix.loom",
+        "//loom/src/loom/transforms/scf/test:masked_rows.loom",
+        "//loom/src/loom/transforms/scf/test:shared_projection.loom",
+    ],
+    main = "kernel_resource_test.py",
+    deps = [":tune_kernel"],
+)
+
 # Hardware-independent presubmit. Device measurements use served_gate_tool with
 # a local profile and the matching historical captures.
 test_suite(
@@ -196,6 +237,7 @@ test_suite(
         ":fusion_gate_test",
         ":served_experiment_test",
         ":tune_fusion_test",
+        ":tune_kernel_test",
         "//loom/binding/c/test/target/cmd:native_source_test",
         "//loom/src/loom/analysis:kernel_fusion_policy_test",
         "//loom/src/loom/target/reporting:format_test",
