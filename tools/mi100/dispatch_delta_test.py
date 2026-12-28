@@ -9,11 +9,16 @@ import json
 import unittest
 
 from tools.mi100.dispatch_delta import (
+    COMMAND_BUFFER_FLAG,
+    INDIRECT_PARAMETERS_FLAG,
     Event,
     align,
+    attribute_geometry,
     compare,
     decisions,
+    parse_buffers,
     prediction_accuracy,
+    static_geometry_index,
     summarize,
     timing,
 )
@@ -193,9 +198,7 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual(result["occurrence_count"], 3)
         self.assertAlmostEqual(result["mean_error_ns"], 200.0 / 3.0)
         vertical = next(
-            item
-            for item in result["rows"]
-            if item["predicted_savings_ns"] == 150
+            item for item in result["rows"] if item["predicted_savings_ns"] == 150
         )
         self.assertEqual(vertical["occurrences"], 2)
         self.assertEqual(vertical["observed_savings_ns"], 55.0)
@@ -308,3 +311,217 @@ class DeltaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeometryAttributionTest(unittest.TestCase):
+    def _report(self):
+        workload = {
+            "workgroup_size": {"x": 64, "y": 1, "z": 1},
+            "workgroup_count": {"x": 2, "y": 1, "z": 1},
+        }
+        return {
+            "workload": workload,
+            "entries": {
+                "rows": [
+                    {
+                        "function": "kernel",
+                        "source_function": "source",
+                        "target_export": "export",
+                        "target_export_symbol": "sym",
+                        "workload": workload,
+                    },
+                    {
+                        "function": "other",
+                        "source_function": "shared_alias",
+                        "workload": workload,
+                    },
+                    {
+                        "function": "shadow",
+                        "source_function": "shared_alias",
+                        "workload": {
+                            "workgroup_size": {"x": 32, "y": 1, "z": 1},
+                            "workgroup_count": {"x": 2, "y": 1, "z": 1},
+                        },
+                    },
+                ]
+            },
+            "command_programs": [
+                {
+                    "root": "dispatch",
+                    "commands": [
+                        {
+                            "kind": "dispatch_direct",
+                            "entry": "command_entry",
+                            "workgroups": [4, 1, 1],
+                        },
+                        {
+                            "kind": "dispatch_indirect",
+                            "entry": "dynamic_entry",
+                            "count_buffer": {
+                                "role": "fixed",
+                                "root_index": 0,
+                                "byte_offset": 0,
+                                "byte_length": 12,
+                            },
+                        },
+                        {
+                            "kind": "dispatch_direct",
+                            "entry": "command_entry",
+                            "workgroups": [4, 1, 1],
+                        },
+                    ],
+                }
+            ],
+        }
+
+    def test_indexes_aliases_deduplicates_and_attributes_events(self):
+        index = static_geometry_index(self._report())
+        self.assertEqual(len(index["entries"]["kernel"]), 1)
+        self.assertEqual(len(index["command_entries"]["command_entry"]), 1)
+        self.assertTrue(index["command_entries"]["dynamic_entry"][0]["indirect"])
+
+        def event(name, grid, size, flags=0, index=0):
+            return Event(name, grid, size, 0, 10, 100, index, flags, 7, 2)
+
+        events = [
+            event("kernel", (2, 1, 1), (64, 1, 1)),
+            event("source", (4, 1, 1), (64, 1, 1)),
+            event("export", (2, 1, 1), (64, 1, 1)),
+            event("sym", (2, 1, 1), (32, 1, 1)),
+            event(
+                "kernel",
+                (9, 1, 1),
+                (32, 1, 1),
+                flags=INDIRECT_PARAMETERS_FLAG,
+            ),
+            event("__launch_fusion_12", (6, 1, 1), (64, 1, 1)),
+            event("missing", (1, 1, 1), (64, 1, 1)),
+            event("command_entry", (4, 1, 1), (128, 1, 1)),
+            event("command_entry", (8, 1, 1), (128, 1, 1)),
+            event("dynamic_entry", (3, 1, 1), (128, 1, 1)),
+            event("shared_alias", (2, 1, 1), (64, 1, 1)),
+        ]
+        attribution = attribute_geometry(events, index)
+        self.assertEqual(attribution["event_count"], len(events))
+        self.assertEqual(
+            attribution["by_status"],
+            {
+                "ambiguous-entry": 1,
+                "command-direct-exact": 1,
+                "command-indirect-entry": 1,
+                "exact": 2,
+                "geometry-mismatch": 3,
+                "indirect-dynamic": 1,
+                "synthetic-fusion-entry": 1,
+                "unknown-entry": 1,
+            },
+        )
+        self.assertEqual(len(attribution["mismatches"]), 3)
+        grid_mismatch = attribution["mismatches"][0]
+        self.assertEqual(grid_mismatch["name"], "source")
+        self.assertEqual(
+            grid_mismatch["mismatches"],
+            {"grid": {"static": [2, 1, 1], "observed": [4, 1, 1]}},
+        )
+        self.assertEqual(grid_mismatch["static"]["entry"], "kernel")
+        size_mismatch = attribution["mismatches"][2]
+        self.assertEqual(size_mismatch["name"], "sym")
+        self.assertEqual(size_mismatch["mismatches"]["size"]["static"], [64, 1, 1])
+        self.assertEqual(attribution["mismatches"][1]["static"]["entry"], "kernel")
+        rows = {(row["name"], row["status"]): row for row in attribution["rows"]}
+        kernel_row = rows[("kernel", "exact")]
+        self.assertEqual(kernel_row["calls"], 1)
+        self.assertEqual(kernel_row["static_entries"], ["kernel"])
+        self.assertEqual(
+            kernel_row["observed_grids"], [{"grid": [2, 1, 1], "calls": 1}]
+        )
+        self.assertNotIn(
+            ("kernel", "geometry-mismatch"),
+            rows,
+        )
+        ambiguous = next(
+            row for row in attribution["rows"] if row["status"] == "ambiguous-entry"
+        )
+        self.assertEqual(ambiguous["name"], "shared_alias")
+        self.assertEqual(
+            ambiguous["observed_sizes"], [{"size": [64, 1, 1], "calls": 1}]
+        )
+
+    def test_parse_buffers_preserves_dispatch_identity_flags(self):
+        rows = [
+            json.dumps(
+                {
+                    "type": "dispatch_event",
+                    "session_id": 1,
+                    "command_buffer_id": 2,
+                    "submission_id": 3,
+                    "valid": True,
+                    "duration_scale_available": True,
+                    "key": "kernel",
+                    "workgroup_count": [2, 1, 1],
+                    "workgroup_size": [64, 1, 1],
+                    "start_tick": 10,
+                    "end_tick": 20,
+                    "duration_ns": 100,
+                    "command_index": 4,
+                    "flags": INDIRECT_PARAMETERS_FLAG | COMMAND_BUFFER_FLAG,
+                    "executable_id": 9,
+                    "function_ordinal": 6,
+                }
+            )
+        ]
+        buffers = parse_buffers(rows)
+        event = buffers[(1, 2)][3][0]
+        self.assertEqual(event.flags, 3)
+        self.assertEqual(event.executable_id, 9)
+        self.assertEqual(event.function_ordinal, 6)
+        self.assertEqual(event.index, 4)
+
+    def test_summarize_with_compile_report_attributes_geometry(self):
+        def record(index, grid, size, name, flags=0):
+            return json.dumps(
+                {
+                    "type": "dispatch_event",
+                    "session_id": 1,
+                    "command_buffer_id": 1,
+                    "submission_id": 1,
+                    "valid": True,
+                    "duration_scale_available": True,
+                    "key": name,
+                    "workgroup_count": list(grid),
+                    "workgroup_size": list(size),
+                    "start_tick": index * 10,
+                    "end_tick": index * 10 + 5,
+                    "duration_ns": 50,
+                    "command_index": index,
+                    "flags": flags,
+                }
+            )
+
+        rows = [
+            record(0, (2, 1, 1), (64, 1, 1), "kernel"),
+            record(1, (4, 1, 1), (64, 1, 1), "source"),
+            record(2, (4, 1, 1), (64, 1, 1), "command_entry"),
+            record(
+                3,
+                (7, 1, 1),
+                (64, 1, 1),
+                "kernel",
+                flags=INDIRECT_PARAMETERS_FLAG,
+            ),
+        ]
+        result = summarize(rows, 1, compile_report=self._report())
+        geometry = result["graphs"][0]["geometry_attribution"]
+        self.assertEqual(geometry["event_count"], 4)
+        self.assertEqual(
+            geometry["by_status"],
+            {
+                "command-direct-exact": 1,
+                "exact": 1,
+                "geometry-mismatch": 1,
+                "indirect-dynamic": 1,
+            },
+        )
+        self.assertEqual(
+            summarize(rows, 1)["graphs"][0].get("geometry_attribution"), None
+        )

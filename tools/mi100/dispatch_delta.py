@@ -18,6 +18,9 @@ import statistics
 from pathlib import Path
 from typing import NamedTuple
 
+INDIRECT_PARAMETERS_FLAG = 1 << 1
+COMMAND_BUFFER_FLAG = 1 << 0
+
 
 class Event(NamedTuple):
     name: str
@@ -27,6 +30,9 @@ class Event(NamedTuple):
     end: int
     ns: int
     index: int
+    flags: int = 0
+    executable_id: int | None = None
+    function_ordinal: int | None = None
 
 
 def parse_buffers(lines):
@@ -40,6 +46,9 @@ def parse_buffers(lines):
         if not r["valid"] or not r["duration_scale_available"]:
             sub.append(None)
             continue
+        flags = r.get("flags", 0)
+        executable_id = r.get("executable_id")
+        function_ordinal = r.get("function_ordinal")
         sub.append(
             Event(
                 r["key"],
@@ -49,6 +58,15 @@ def parse_buffers(lines):
                 r["end_tick"],
                 r["duration_ns"],
                 r["command_index"],
+                int(flags) if flags is not None else 0,
+                int(executable_id)
+                if isinstance(executable_id, int)
+                and not isinstance(executable_id, bool)
+                else None,
+                int(function_ordinal)
+                if isinstance(function_ordinal, int)
+                and not isinstance(function_ordinal, bool)
+                else None,
             )
         )
     return buffers
@@ -91,6 +109,317 @@ def unchanged(a, b):
             )
         )
     )
+
+
+def _geometry_dimension(value, *, axes=("x", "y", "z"), path="geometry"):
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        if len(value) != 3:
+            raise ValueError(f"{path}: expected three dimensions")
+        result = tuple(value)
+    elif isinstance(value, dict):
+        try:
+            result = tuple(value[axis] for axis in axes)
+        except KeyError as error:
+            raise ValueError(f"{path}: missing dimension {error.args[0]}") from None
+    else:
+        raise ValueError(f"{path}: expected object or three-element array")
+    if any(
+        isinstance(item, bool) or not isinstance(item, int) or item < 0
+        for item in result
+    ):
+        raise ValueError(f"{path}: dimensions must be non-negative integers")
+    return result
+
+
+def static_geometry_index(report):
+    """Indexes compiled launch geometry from native or command reports.
+
+    Native entries supply both workgroup size and grid keyed by every source,
+    export, and emitted function alias. Command programs supply direct grid
+    geometry keyed by dispatch entry name and retain indirect dispatches as
+    dynamically sized.
+    """
+    if not isinstance(report, dict):
+        raise ValueError("compile report: expected object")
+    root_workload = report.get("workload")
+    entries = {}
+    entry_rows = report.get("entries", {})
+    if isinstance(entry_rows, dict):
+        entry_rows = entry_rows.get("rows", [])
+    if not isinstance(entry_rows, list):
+        raise ValueError("compile report.entries.rows: expected array")
+    for index, row in enumerate(entry_rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"compile report.entries.rows[{index}]: expected object")
+        workload = row.get("workload", root_workload)
+        if workload is None:
+            workload = {}
+        if not isinstance(workload, dict):
+            raise ValueError(
+                f"compile report.entries.rows[{index}].workload: expected object"
+            )
+        grid = _geometry_dimension(
+            workload.get("workgroup_count"),
+            path=f"entries.rows[{index}].workload.workgroup_count",
+        )
+        size = _geometry_dimension(
+            workload.get("workgroup_size"),
+            path=f"entries.rows[{index}].workload.workgroup_size",
+        )
+        names = []
+        for field in (
+            "function",
+            "source_function",
+            "target_export",
+            "target_export_symbol",
+        ):
+            name = row.get(field)
+            if isinstance(name, str) and name and name not in names:
+                names.append(name)
+        record = {
+            "entry": row.get("function") or row.get("source_function"),
+            "grid": grid,
+            "size": size,
+        }
+        for name in names:
+            entries.setdefault(name, []).append(record)
+    command_entries = {}
+    command_plans = []
+    programs = report.get("command_programs", [])
+    if programs is None:
+        programs = []
+    if not isinstance(programs, list):
+        raise ValueError("compile report.command_programs: expected array")
+    for plan_index, plan in enumerate(programs):
+        if not isinstance(plan, dict):
+            raise ValueError(
+                f"compile report.command_programs[{plan_index}]: expected object"
+            )
+        root = plan.get("root")
+        commands = plan.get("commands", [])
+        if commands is None:
+            commands = []
+        if not isinstance(commands, list):
+            raise ValueError(
+                f"compile report.command_programs[{plan_index}].commands: expected array"
+            )
+        dispatches = []
+        for command_index, command in enumerate(commands):
+            if not isinstance(command, dict):
+                raise ValueError(
+                    f"command_programs[{plan_index}].commands[{command_index}]: "
+                    "expected object"
+                )
+            kind = command.get("kind")
+            if kind not in ("dispatch_direct", "dispatch_indirect"):
+                continue
+            record = {
+                "plan": root,
+                "plan_index": plan_index,
+                "command_index": command_index,
+                "entry": command.get("entry"),
+                "grid": (
+                    _geometry_dimension(
+                        command.get("workgroups"),
+                        path=f"command_programs[{plan_index}].commands"
+                        f"[{command_index}].workgroups",
+                    )
+                    if kind == "dispatch_direct"
+                    else None
+                ),
+                "size": None,
+                "indirect": kind == "dispatch_indirect",
+            }
+            dispatches.append(record)
+            entry = record["entry"]
+            if isinstance(entry, str) and entry:
+                command_entries.setdefault(entry, []).append(record)
+        command_plans.append({"root": root, "dispatches": dispatches})
+    return {
+        "entries": {
+            name: _deduplicate_geometry_candidates(candidates)
+            for name, candidates in sorted(entries.items())
+        },
+        "command_entries": {
+            name: _deduplicate_geometry_candidates(candidates)
+            for name, candidates in sorted(command_entries.items())
+        },
+        "command_plans": command_plans,
+    }
+
+
+def _deduplicate_geometry_candidates(candidates):
+    unique = []
+    seen = set()
+    for candidate in candidates:
+        key = (
+            candidate.get("entry"),
+            candidate.get("grid"),
+            candidate.get("size"),
+            candidate.get("indirect", False),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
+def _geometry_result(event, status, static=None, **details):
+    result = {
+        "name": event.name,
+        "status": status,
+        "observed": {"grid": list(event.grid), "size": list(event.size)},
+        "flags": event.flags,
+        "executable_id": event.executable_id,
+        "function_ordinal": event.function_ordinal,
+        "command_index": event.index,
+    }
+    if static is not None:
+        result["static"] = {
+            "entry": static.get("entry") or static.get("plan"),
+            "grid": list(static["grid"]) if static.get("grid") is not None else None,
+            "size": list(static["size"]) if static.get("size") is not None else None,
+        }
+    result.update(details)
+    return result
+
+
+def _classify_event_geometry(event, index):
+    if event.flags & INDIRECT_PARAMETERS_FLAG:
+        return _geometry_result(event, "indirect-dynamic")
+    if event.name.startswith("__launch_fusion_"):
+        return _geometry_result(event, "synthetic-fusion-entry")
+    candidates = index["entries"].get(event.name)
+    source = "entry"
+    if not candidates:
+        candidates = index["command_entries"].get(event.name)
+        source = "command"
+    if not candidates:
+        return _geometry_result(event, "unknown-entry")
+    if len(candidates) != 1:
+        return _geometry_result(
+            event,
+            "ambiguous-entry",
+            candidates=[
+                {
+                    "source": source,
+                    "entry": candidate.get("entry") or candidate.get("plan"),
+                    "grid": list(candidate["grid"])
+                    if candidate.get("grid") is not None
+                    else None,
+                    "size": list(candidate["size"])
+                    if candidate.get("size") is not None
+                    else None,
+                    "indirect": candidate.get("indirect", False),
+                }
+                for candidate in candidates
+            ],
+        )
+    candidate = candidates[0]
+    if candidate.get("indirect"):
+        return _geometry_result(
+            event,
+            "command-indirect-entry",
+            static=candidate,
+        )
+    mismatches = {}
+    if candidate.get("grid") is not None and tuple(candidate["grid"]) != event.grid:
+        mismatches["grid"] = {
+            "static": list(candidate["grid"]),
+            "observed": list(event.grid),
+        }
+    if candidate.get("size") is not None and tuple(candidate["size"]) != event.size:
+        mismatches["size"] = {
+            "static": list(candidate["size"]),
+            "observed": list(event.size),
+        }
+    if mismatches:
+        return _geometry_result(
+            event,
+            "geometry-mismatch",
+            static=candidate,
+            mismatches=mismatches,
+        )
+    if candidate.get("grid") is not None and candidate.get("size") is not None:
+        status = "exact" if source == "entry" else "command-direct-exact"
+    elif candidate.get("grid") is not None:
+        status = "partial-static"
+    elif candidate.get("size") is not None:
+        status = "partial-static"
+    else:
+        status = "static-geometry-unavailable"
+    return _geometry_result(event, status, static=candidate)
+
+
+def attribute_geometry(events, index):
+    """Attributes observed dispatch geometry to static compiled entries.
+
+    The result preserves every event's observed workgroup grid and size, marks
+    indirect or synthetic entries explicitly, and reports mismatches against
+    native or command-program geometry without guessing when an alias maps to
+    multiple distinct static shapes.
+    """
+    attributed = [_classify_event_geometry(event, index) for event in events]
+    groups = {}
+    by_status = collections.Counter()
+    mismatches = []
+    for event, row in zip(events, attributed, strict=True):
+        by_status[row["status"]] += 1
+        key = row["name"], row["status"]
+        group = groups.setdefault(
+            key,
+            {
+                "name": row["name"],
+                "status": row["status"],
+                "calls": 0,
+                "total_ns": 0,
+                "observed_grids": collections.Counter(),
+                "observed_sizes": collections.Counter(),
+                "static_entries": set(),
+            },
+        )
+        group["calls"] += 1
+        group["total_ns"] += event.ns
+        group["observed_grids"][tuple(row["observed"]["grid"])] += 1
+        group["observed_sizes"][tuple(row["observed"]["size"])] += 1
+        static = row.get("static")
+        if isinstance(static, dict):
+            group["static_entries"].add(str(static.get("entry")))
+        if row["status"] == "geometry-mismatch":
+            mismatches.append(row)
+    rows = []
+    for group in sorted(
+        groups.values(), key=lambda item: (item["name"], item["status"])
+    ):
+        calls = group["calls"]
+        rows.append(
+            {
+                "name": group["name"],
+                "status": group["status"],
+                "calls": calls,
+                "total_ns": group["total_ns"],
+                "mean_ns": group["total_ns"] / calls if calls else 0.0,
+                "observed_grids": [
+                    {"grid": list(grid), "calls": count}
+                    for grid, count in sorted(group["observed_grids"].items())
+                ],
+                "observed_sizes": [
+                    {"size": list(size), "calls": count}
+                    for size, count in sorted(group["observed_sizes"].items())
+                ],
+                "static_entries": sorted(group["static_entries"]),
+            }
+        )
+    return {
+        "event_count": len(events),
+        "by_status": dict(sorted(by_status.items())),
+        "rows": rows,
+        "mismatches": mismatches,
+        "events": attributed,
+    }
 
 
 def geometry(a, b, event):
@@ -349,7 +678,10 @@ def prediction_accuracy(observations):
         "occurrence_count": count,
         "mean_error_ns": total_error / count if count else 0.0,
         "mean_absolute_error_ns": total_absolute / count if count else 0.0,
-        "rows": sorted(rows, key=lambda row: (-row["absolute_error_ns"], row["kind"], row["provider"])),
+        "rows": sorted(
+            rows,
+            key=lambda row: (-row["absolute_error_ns"], row["kind"], row["provider"]),
+        ),
     }
 
 
@@ -438,8 +770,11 @@ def compare(a, b, selected=None, distance=3, *, same_graph=False):
     }
 
 
-def summarize(lines, ranks):
+def summarize(lines, ranks, compile_report=None):
     """Report complete command graphs without comparing independent clocks."""
+    geometry_index = (
+        static_geometry_index(compile_report) if compile_report is not None else None
+    )
     groups = collections.defaultdict(list)
     sessions = set()
     for (session, buffer), submissions in parse_buffers(lines).items():
@@ -528,43 +863,49 @@ def summarize(lines, ranks):
                     ),
                 }
             )
-        graphs.append(
-            {
-                "dispatches": len(signature),
-                "rank_submissions": len(runs),
-                "balanced_ranks": complete,
-                **means(details),
-                "ranks": ranks_summary,
-                "rank_mean_span_range_ns": spread(
-                    [row["mean_span_ns"] for row in ranks_summary]
-                ),
-                "shapes": sorted(
-                    shapes,
-                    key=lambda s: (
-                        -s["mean_total_ns"],
-                        s["name"],
-                        s["grid"],
-                        s["workgroup_size"],
-                    ),
-                ),
-                "kernels": [
-                    {
-                        "name": name,
-                        "calls_per_submission": calls[name] // len(runs),
-                        "mean_total_ns": ns / len(runs),
-                        "mean_per_call_ns": ns / calls[name],
-                        "rank_mean_total_range_ns": spread(
-                            [
-                                total / per_rank[rank]
-                                for rank, total in kernel_times[name].items()
-                            ]
-                        ),
-                    }
-                    for name, ns in totals.most_common()
-                ],
-                "submissions": details,
-            }
+        geometry = (
+            attribute_geometry(runs[0][3], geometry_index)
+            if geometry_index is not None and runs
+            else None
         )
+        graph_entry = {
+            "dispatches": len(signature),
+            "rank_submissions": len(runs),
+            "balanced_ranks": complete,
+            **means(details),
+            "ranks": ranks_summary,
+            "rank_mean_span_range_ns": spread(
+                [row["mean_span_ns"] for row in ranks_summary]
+            ),
+            "shapes": sorted(
+                shapes,
+                key=lambda s: (
+                    -s["mean_total_ns"],
+                    s["name"],
+                    s["grid"],
+                    s["workgroup_size"],
+                ),
+            ),
+            "kernels": [
+                {
+                    "name": name,
+                    "calls_per_submission": calls[name] // len(runs),
+                    "mean_total_ns": ns / len(runs),
+                    "mean_per_call_ns": ns / calls[name],
+                    "rank_mean_total_range_ns": spread(
+                        [
+                            total / per_rank[rank]
+                            for rank, total in kernel_times[name].items()
+                        ]
+                    ),
+                }
+                for name, ns in totals.most_common()
+            ],
+            "submissions": details,
+        }
+        if geometry is not None:
+            graph_entry["geometry_attribution"] = geometry
+        graphs.append(graph_entry)
     return {"sessions": sorted(sessions), "graphs": graphs}
 
 
@@ -608,7 +949,6 @@ def main():
     if args.summarize:
         if (
             args.candidate
-            or args.compile_report
             or args.steps is not None
             or args.same_graph
             or args.minimum_dispatches != 1
@@ -616,8 +956,17 @@ def main():
             ap.error(
                 "single-capture summary takes one trace and an optional rank count"
             )
+        compile_report = None
+        if args.compile_report:
+            with args.compile_report.open() as report_file:
+                compile_report = json.load(report_file)
         with args.baseline.open() as lines:
-            print(json.dumps(summarize(lines, args.ranks), indent=2))
+            print(
+                json.dumps(
+                    summarize(lines, args.ranks, compile_report=compile_report),
+                    indent=2,
+                )
+            )
         return
     if args.candidate is None or args.steps is None:
         ap.error("comparison needs two traces and --steps")
