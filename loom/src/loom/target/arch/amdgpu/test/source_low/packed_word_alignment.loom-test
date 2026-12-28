@@ -1,0 +1,86 @@
+// RUN: emit source-low target=amdgpu:gfx908 output=low
+
+func.def @halfword(%low: vector<1xi32>, %high: vector<1xi32>) -> (vector<1xi32>) {
+  %a = vector.splati 16 : vector<1xi32>
+  %b = vector.splati 16 : vector<1xi32>
+  %l = vector.shrui %low, %a : vector<1xi32>
+  %h = vector.shli %high, %b : vector<1xi32>
+  %result = vector.ori %l, %h : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @halfword(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_alignbit_b32_shift_imm %high, %low, 16
+  return %result
+}
+
+// ====
+
+func.def @reversed_byte(%low: vector<1xi32>, %high: vector<1xi32>) -> (vector<1xi32>) {
+  %a = vector.splati 8 : vector<1xi32>
+  %b = vector.splati 24 : vector<1xi32>
+  %l = vector.shrui %low, %a : vector<1xi32>
+  %h = vector.shli %high, %b : vector<1xi32>
+  %result = vector.ori %h, %l : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @reversed_byte(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_alignbit_b32_shift_imm %high, %low, 8
+  return %result
+}
+
+// ====
+
+func.def @high_byte(%low: vector<1xi32>, %high: vector<1xi32>) -> (vector<1xi32>) {
+  %a = vector.splati 24 : vector<1xi32>
+  %b = vector.splati 8 : vector<1xi32>
+  %l = vector.shrui %low, %a : vector<1xi32>
+  %h = vector.shli %high, %b : vector<1xi32>
+  %result = vector.ori %l, %h : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @high_byte(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_alignbit_b32_shift_imm %high, %low, 24
+  return %result
+}
+
+// ====
+
+func.def @hole(%low: vector<1xi32>, %high: vector<1xi32>) -> (vector<1xi32>) {
+  %a = vector.splati 16 : vector<1xi32>
+  %b = vector.splati 17 : vector<1xi32>
+  %l = vector.shrui %low, %a : vector<1xi32>
+  %h = vector.shli %high, %b : vector<1xi32>
+  %result = vector.ori %l, %h : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @hole(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %l = v_lshrrev_b32_src0_inline %low, 16
+  %result = v_lshl_or_b32_shift_imm %high, %l, 17
+  return %result
+}
+
+// ====
+
+func.def @signed(%low: vector<1xi32>, %high: vector<1xi32>) -> (vector<1xi32>) {
+  %a = vector.splati 16 : vector<1xi32>
+  %b = vector.splati 16 : vector<1xi32>
+  %l = vector.shrsi %low, %a : vector<1xi32>
+  %h = vector.shli %high, %b : vector<1xi32>
+  %result = vector.ori %l, %h : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ----
+low.func.def target<amdgpu.cdna1.core> abi(hal_kernel) @signed(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %l = v_ashrrev_i32_src0_inline %low, 16
+  %result = v_lshl_or_b32_shift_imm %high, %l, 16
+  return %result
+}

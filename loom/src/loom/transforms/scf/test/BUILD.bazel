@@ -72,3 +72,10 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = GPU_HARDWARE_PROFILES,
 )
+
+loom_test(
+    name = "shared_projection_test",
+    srcs = ["shared_projection.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
+)

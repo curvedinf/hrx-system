@@ -1,0 +1,59 @@
+// Cross-word extraction must preserve the sign bits of all four bytes.
+target.decl @execution
+
+kernel.def target(@execution) @align() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%lo: buffer, %hi: buffer, %result: buffer) {
+  %zero = index.constant 0 : offset
+  %low = buffer.view %lo[%zero] : buffer -> view<1xi32>
+  %high = buffer.view %hi[%zero] : buffer -> view<1xi32>
+  %out = buffer.view %result[%zero] : buffer -> view<3xi32>
+  %l = vector.load %low[0] : view<1xi32> -> vector<1xi32>
+  %h = vector.load %high[0] : view<1xi32> -> vector<1xi32>
+  %s8 = vector.splati 8 : vector<1xi32>
+  %s16 = vector.splati 16 : vector<1xi32>
+  %s24 = vector.splati 24 : vector<1xi32>
+  %a8 = vector.shrui %l, %s8 : vector<1xi32>
+  %b8 = vector.shli %h, %s24 : vector<1xi32>
+  %v8 = vector.ori %a8, %b8 : vector<1xi32>
+  vector.store %v8, %out[0] : vector<1xi32>, view<3xi32>
+  %a16 = vector.shrui %l, %s16 : vector<1xi32>
+  %b16 = vector.shli %h, %s16 : vector<1xi32>
+  %v16 = vector.ori %b16, %a16 : vector<1xi32>
+  vector.store %v16, %out[1] : vector<1xi32>, view<3xi32>
+  %a24 = vector.shrui %l, %s24 : vector<1xi32>
+  %b24 = vector.shli %h, %s8 : vector<1xi32>
+  %v24 = vector.ori %a24, %b24 : vector<1xi32>
+  vector.store %v24, %out[2] : vector<1xi32>, view<3xi32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%lo: buffer, %hi: buffer, %result: buffer) {
+  kernel.launch @align(%lo, %hi, %result) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected(%lo: buffer, %hi: buffer, %result: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %result[%zero] : buffer -> view<3xi32>
+  %v0 = scalar.constant 1418277861 : i32
+  view.store %v0, %out[0] : i32, view<3xi32>
+  %v1 = scalar.constant 827623731 : i32
+  view.store %v1, %out[1] : i32, view<3xi32>
+  %v2 = scalar.constant -130984823 : i32
+  view.store %v2, %out[2] : i32, view<3xi32>
+  func.return
+}
+
+check.scenario @word_alignment {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %lo = check.generate.fill value(-1993087502) : tensor<1xi32>
+    %hi = check.generate.fill value(-1577569964) : tensor<1xi32>
+    %out = check.generate.fill value(0) : tensor<3xi32>
+    check.compare<@run, @expected>(%lo, %hi, %out) : (tensor<1xi32>, tensor<1xi32>, tensor<3xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<3xi32>
+    }
+  }
+  check.return
+}

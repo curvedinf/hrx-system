@@ -1,0 +1,75 @@
+// Two independent projections use the same activation vector. The weights
+// are signed bytes, stored K-major so consecutive lanes read consecutive rows.
+target.decl @execution
+
+kernel.def target(@execution) @project() {
+  %one = index.constant 1 : index
+  %groups = index.constant 16 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %left: buffer, %right: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %x = buffer.view %input[%offset] : buffer -> view<512xf32>
+  %a = buffer.view %left[%offset] : buffer -> view<512x4096xi8>
+  %b = buffer.view %right[%offset] : buffer -> view<512x4096xi8>
+  %out = buffer.view %output[%offset] : buffer -> view<2x4096xf32>
+  %start = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 1 : index
+  %row = kernel.workitem.dispatch.id<x> : index
+  %init = scalar.constant 0.0 : f32
+  %scale = scalar.constant 0.5 : f32
+  %first = scf.for %i = [%start to %end step %step](%u = %init : f32) -> (f32) {
+    %v = view.load %x[%i] : view<512xf32> -> f32
+    %w = view.load %a[%i, %row] : view<512x4096xi8> -> i8
+    %wf = scalar.sitofp %w : i8 to f32
+    %s = scalar.fmaf %v, %wf, %u : f32
+    scf.yield %s : f32
+  }
+  %scaled = scalar.mulf %first, %scale : f32
+  %second = scf.for %j = [%start to %end step %step](%z = %init : f32) -> (f32) {
+    %value = view.load %x[%j] : view<512xf32> -> f32
+    %weight = view.load %b[%j, %row] : view<512x4096xi8> -> i8
+    %converted = scalar.sitofp %weight : i8 to f32
+    %sum = scalar.fmaf %value, %converted, %z : f32
+    scf.yield %sum : f32
+  }
+  view.store %scaled, %out[0, %row] : f32, view<2x4096xf32>
+  view.store %second, %out[1, %row] : f32, view<2x4096xf32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%input: buffer, %l: buffer, %r: buffer, %out: buffer) {
+  kernel.launch @project(%input, %l, %r, %out) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected(%input: buffer, %l: buffer, %r: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %out = buffer.view %output[%offset] : buffer -> view<2x4096xf32>
+  %start = index.constant 0 : index
+  %end = index.constant 4096 : index
+  %one = index.constant 1 : index
+  %first = scalar.constant -1152.0 : f32
+  %second = scalar.constant 3840.0 : f32
+  scf.for %i = [%start to %end step %one] {
+    view.store %first, %out[0, %i] : f32, view<2x4096xf32>
+    view.store %second, %out[1, %i] : f32, view<2x4096xf32>
+  }
+  func.return
+}
+
+check.scenario @two_projections {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.fill value(1.5) : tensor<512xf32>
+    %a = check.generate.fill value(-3) : tensor<512x4096xi8>
+    %b = check.generate.fill value(5) : tensor<512x4096xi8>
+    %out = check.generate.fill value(-1.0) : tensor<2x4096xf32>
+    check.compare<@run, @expected>(%x, %a, %b, %out) : (tensor<512xf32>, tensor<512x4096xi8>, tensor<512x4096xi8>, tensor<2x4096xf32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<2x4096xf32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@two_projections> @time_shared

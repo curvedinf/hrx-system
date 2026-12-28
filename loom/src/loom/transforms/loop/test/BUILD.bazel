@@ -27,5 +27,6 @@ loom_check_test_suite(
         "licm_shift.loom-test",
         "licm_storage.loom-test",
         "loop_fusion.loom-test",
+        "shared_reduction.loom-test",
     ],
 )

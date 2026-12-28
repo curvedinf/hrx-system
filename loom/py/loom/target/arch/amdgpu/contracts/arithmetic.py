@@ -254,6 +254,7 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_lshlrev_b32.src0_16_low16",
     "amdgpu.v_lshlrev_b32.vop3_imm",
     "amdgpu.v_lshl_add_u32.shift_imm",
+    "amdgpu.v_alignbit_b32.shift_imm",
     "amdgpu.v_lshl_or_b32",
     "amdgpu.v_lshl_or_b32.shift_imm",
     "amdgpu.v_add_lshl_u32",
@@ -4373,6 +4374,66 @@ def _materialized_vector_operand(field: str, *, source_node: str = "") -> ValueR
     )
 
 
+def _vector_align_rules() -> tuple[DescriptorRule, ...]:
+    """Join adjacent packed words at byte boundaries without rounding."""
+    align = _descriptor("amdgpu.v_alignbit_b32.shift_imm")
+    rules: list[DescriptorRule] = []
+    for shift in (8, 16, 24):
+        for lo, hi in (("lhs", "rhs"), ("rhs", "lhs")):
+            # Both shifts must be exclusive and complementary. In particular
+            # a signed right shift or a mask with holes cannot use ALIGNBIT.
+            nodes = tuple(
+                SourceNode.exclusive_definition(
+                    name,
+                    source_op=op,
+                    parent_operand=ValueRef.operand(field),
+                    node_result=ValueRef.result("result"),
+                    guards=(
+                        *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                        Guard.value_exact_i64("rhs"),
+                        Guard.value_i64_range("rhs", count, count),
+                    ),
+                )
+                for name, op, field, count in (
+                    ("low", vector.vector_shrui, lo, shift),
+                    ("high", vector.vector_shli, hi, 32 - shift),
+                )
+            )
+            rules.append(
+                DescriptorRule(
+                    source_op=vector.vector_ori,
+                    descriptor=align,
+                    source_nodes=nodes,
+                    priority=3,
+                    guards=(
+                        *_typed_guards(("lhs", "rhs", "result"), _VEC_I32_STATIC),
+                        Guard.descriptor_available(align),
+                    ),
+                    emit=(
+                        EmitDescriptorOp(
+                            descriptor=align,
+                            operands={
+                                "high": _materialized_vector_operand(
+                                    "lhs", source_node="high"
+                                ),
+                                "low": _materialized_vector_operand(
+                                    "lhs", source_node="low"
+                                ),
+                            },
+                            immediates={
+                                "shift": ValueProject.exact_i64("rhs").in_source_node(
+                                    "low"
+                                )
+                            },
+                            results={"dst": ValueRef.result("result")},
+                            form=DescriptorEmitForm.PER_LANE,
+                        ),
+                    ),
+                )
+            )
+    return tuple(rules)
+
+
 def _vector_lshl_or_fusion_rules() -> tuple[DescriptorRule, ...]:
     descriptor = _descriptor("amdgpu.v_lshl_or_b32.shift_imm")
     rules: list[DescriptorRule] = []
@@ -5254,6 +5315,7 @@ def _rules() -> tuple[ContractCase, ...]:
             ),
         )
     )
+    rules.extend(_vector_align_rules())
     rules.extend(_vector_lshl_or_fusion_rules())
     rules.extend(_vector_and_or_fusion_rules())
     rules.extend(_vector_or3_fusion_rules())

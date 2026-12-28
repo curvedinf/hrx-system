@@ -226,6 +226,7 @@ _AMDGPU_CONTRACT_DESCRIPTOR_OVERLAY_BUILDERS: dict[
     ),
     **_contract_overlay_builders_from_overlays(_integer_bit_count_overlays()),
     "amdgpu.v_alignbit_b32": _v_alignbit_b32_overlay,
+    "amdgpu.v_alignbit_b32.shift_imm": _v_alignbit_b32_shift_immediate_overlay,
     **_contract_overlay_builders_from_overlays(_integer_bitwise_shift_overlays()),
     "amdgpu.v_lshl_or_b32": _v_lshl_or_b32_overlay,
     "amdgpu.v_lshl_or_b32.shift_imm": _v_lshl_or_b32_shift_immediate_overlay,

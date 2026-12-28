@@ -1,0 +1,205 @@
+// RUN: pass loop-fusion
+
+func.def public @independent(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ----
+func.def public @independent(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left, %right = scf.for %22 = [%lo to %hi step %one](%23 = %a : f32, %24 = %b : f32) -> (f32, f32) {
+    %p = view.load %x[%22] : view<128xf32> -> f32
+    %u = scalar.addf %23, %p : f32
+    %18 = view.load %x[%22] : view<128xf32> -> f32
+    %19 = scalar.fmaf %18, %18, %24 : f32
+    scf.yield %u, %19 : f32, f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @distinct_input(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %z[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @different_subscript(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%lo] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @dependent_seed(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %left : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @dependent_body(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %left, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @writes(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    view.store %l, %z[%i] : f32, view<128xf32>
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @different_ranges(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%one to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @dependent_epilogue(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %scaled, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}
+
+// ====
+// RUN: pass loop-fusion
+
+func.def public @aliasing_store(%x: view<128xf32>, %z: view<128xf32>, %a: f32, %b: f32) -> (f32, f32) {
+  %lo = index.constant 0 : index
+  %hi = index.constant 128 : index
+  %one = index.constant 1 : index
+  %left = scf.for %i = [%lo to %hi step %one](%l = %a : f32) -> (f32) {
+    %p = view.load %x[%i] : view<128xf32> -> f32
+    %u = scalar.addf %l, %p : f32
+    scf.yield %u : f32
+  }
+  %scaled = scalar.mulf %left, %a : f32
+  view.store %scaled, %x[%lo] : f32, view<128xf32>
+  %right = scf.for %j = [%lo to %hi step %one](%r = %b : f32) -> (f32) {
+    %q = view.load %x[%j] : view<128xf32> -> f32
+    %v = scalar.fmaf %q, %q, %r : f32
+    scf.yield %v : f32
+  }
+  func.return %scaled, %right : f32, f32
+}

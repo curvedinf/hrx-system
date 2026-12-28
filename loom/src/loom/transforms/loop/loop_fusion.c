@@ -30,9 +30,9 @@
   V(statistics_type, loops_visited, "loops-visited",             \
     "Number of scf.for operations inspected.")                   \
   V(statistics_type, loops_fused, "loops-fused",                 \
-    "Number of adjacent loop pairs fused.")                      \
+    "Number of candidate loop pairs fused.")                     \
   V(statistics_type, candidates_rejected, "candidates-rejected", \
-    "Number of adjacent loop pairs rejected by preflight.")
+    "Number of candidate loop pairs rejected by preflight.")
 
 LOOM_PASS_STATISTICS_DEFINE(loom_loop_fusion_statistics,
                             loom_loop_fusion_statistics_t,
@@ -40,7 +40,7 @@ LOOM_PASS_STATISTICS_DEFINE(loom_loop_fusion_statistics,
 
 static const loom_pass_info_t loom_loop_fusion_pass_info_storage = {
     .name = IREE_SVL("loop-fusion"),
-    .description = IREE_SVL("Fuse compatible adjacent scf.for loops."),
+    .description = IREE_SVL("Fuse compatible nearby scf.for loops."),
     .kind = LOOM_PASS_FUNCTION,
     .statistic_layout = &loom_loop_fusion_statistics_layout,
 };
@@ -641,6 +641,89 @@ static bool loom_loop_fusion_second_iter_args_do_not_use_first_results(
   return true;
 }
 
+// A short scalar epilogue of the first projection often separates two
+// reductions of the same input. The fused loop is inserted at the first
+// site. Nothing between the sites may supply a value (including a dependent
+// type) to the second loop. Stores may be crossed only after an alias proof.
+static bool loom_loop_fusion_can_cross_epilogue(
+    const loom_loop_fusion_context_t* context,
+    const loom_loop_fusion_for_info_t* first,
+    const loom_loop_fusion_for_info_t* second,
+    const loom_loop_fusion_block_effects_t* first_effects,
+    const loom_loop_fusion_block_effects_t* second_effects) {
+  if (first->op->next_op == second->op) {
+    return true;
+  }
+  if (first_effects->write_count || second_effects->write_count ||
+      !first->results.count || !second->results.count ||
+      first->results.count + second->results.count > 4 ||
+      first->block->op_count + second->block->op_count > 32) {
+    return false;
+  }
+  const loom_module_t* module = context->module;
+  loom_loop_fusion_block_effects_t between = {0};
+  for (loom_op_t* it = first->op->next_op; it != second->op; it = it->next_op) {
+    if (!loom_loop_fusion_collect_op_effects(context, it, &between)) {
+      return false;
+    }
+    for (uint16_t i = 0; i < it->result_count; ++i) {
+      const loom_value_id_t id = loom_op_results(it)[i];
+      if (loom_loop_fusion_value_is_type_used_under_op(module, id,
+                                                       second->op)) {
+        return false;
+      }
+      const loom_value_t* value = loom_module_value(module, id);
+      const loom_use_t* uses = loom_value_uses(value);
+      for (uint32_t j = 0; j < value->use_count; ++j) {
+        if (loom_loop_fusion_op_is_under_op(second->op,
+                                            loom_use_user_op(uses[j]))) {
+          return false;
+        }
+      }
+    }
+  }
+  if (!loom_loop_fusion_block_effects_fuse_safely(second_effects, &between)) {
+    return false;
+  }
+
+  // Require a common read at the induction variable. The subsequent CSE
+  // pass shares the activation without reassociating either accumulator.
+  loom_op_t* a = NULL;
+  loom_block_for_each_op(first->block, a) {
+    if (!loom_view_load_isa(a) ||
+        !loom_loop_fusion_index_list_is_single_dynamic_iv(
+            loom_view_load_indices(a), loom_view_load_static_indices(a),
+            first->induction_variable)) {
+      continue;
+    }
+    loom_op_t* b = NULL;
+    loom_block_for_each_op(second->block, b) {
+      if (loom_view_load_isa(b) &&
+          loom_view_load_view(a) == loom_view_load_view(b) &&
+          loom_loop_fusion_index_list_is_single_dynamic_iv(
+              loom_view_load_indices(b), loom_view_load_static_indices(b),
+              second->induction_variable)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static loom_op_t* loom_loop_fusion_next_candidate(
+    const loom_loop_fusion_context_t* context, loom_op_t* next) {
+  for (unsigned i = 0; i < 4 && next && !loom_scf_for_isa(next); ++i) {
+    if (next->region_count || next->successor_count ||
+        (!loom_view_store_isa(next) &&
+         !iree_all_bits_set(loom_op_effective_traits(context->module, next),
+                            LOOM_TRAIT_PURE | LOOM_TRAIT_SAFE_TO_SPECULATE))) {
+      return NULL;
+    }
+    next = next->next_op;
+  }
+  return next;
+}
+
 static bool loom_loop_fusion_candidate_is_legal(
     loom_loop_fusion_context_t* context,
     const loom_loop_fusion_for_info_t* first,
@@ -668,12 +751,14 @@ static bool loom_loop_fusion_candidate_is_legal(
   }
   loom_loop_fusion_block_effects_t first_effects;
   loom_loop_fusion_block_effects_t second_effects;
-  if (!loom_loop_fusion_collect_block_effects(
-          context, first->block, &first_effects) ||
-      !loom_loop_fusion_collect_block_effects(
-          context, second->block, &second_effects) ||
+  if (!loom_loop_fusion_collect_block_effects(context, first->block,
+                                              &first_effects) ||
+      !loom_loop_fusion_collect_block_effects(context, second->block,
+                                              &second_effects) ||
       !loom_loop_fusion_block_effects_fuse_safely(&first_effects,
-                                                  &second_effects)) {
+                                                  &second_effects) ||
+      !loom_loop_fusion_can_cross_epilogue(context, first, second,
+                                           &first_effects, &second_effects)) {
     return false;
   }
   if (!loom_loop_fusion_second_iter_args_do_not_use_first_results(first,
@@ -1369,7 +1454,8 @@ static iree_status_t loom_loop_fusion_process_block(
     loom_loop_fusion_for_info_t second = {0};
     if (next_op && loom_loop_fusion_read_for_info(op, &first)) {
       ++context->statistics->loops_visited;
-      if (loom_loop_fusion_read_for_info(next_op, &second)) {
+      loom_op_t* candidate = loom_loop_fusion_next_candidate(context, next_op);
+      if (candidate && loom_loop_fusion_read_for_info(candidate, &second)) {
         IREE_RETURN_IF_ERROR(
             loom_rewriter_propagate_value_facts(context->rewriter));
         if (loom_loop_fusion_candidate_is_legal(context, &first, &second)) {

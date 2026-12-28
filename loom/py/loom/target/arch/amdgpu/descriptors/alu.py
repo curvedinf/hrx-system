@@ -1123,6 +1123,33 @@ def _v_or3_b32_overlay() -> AmdgpuDescriptorOverlay:
     )
 
 
+def _v_alignbit_b32_shift_immediate_overlay() -> AmdgpuDescriptorOverlay:
+    return AmdgpuDescriptorOverlay(
+        descriptor_key="amdgpu.v_alignbit_b32.shift_imm",
+        instruction_name="V_ALIGNBIT_B32",
+        mnemonic="v_alignbit_b32",
+        encoding_name="ENC_VOP3",
+        semantic_tag="integer.alignbit.u32",
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("high")),
+            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("low")),
+        ),
+        asm_forms=_v_source_immediate_asm(
+            "v_alignbit_b32",
+            "SRC2",
+            mnemonic="v_alignbit_b32_shift_imm",
+            operands=("high", "low"),
+            immediate="shift",
+        ),
+        immediate_fields=("SRC2",),
+        immediates=(replace(_source_inline_u32_immediate("shift"), unsigned_max=31),),
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+
+
 def _v_lshl_or_b32_shift_immediate_overlay() -> AmdgpuDescriptorOverlay:
     return AmdgpuDescriptorOverlay(
         descriptor_key="amdgpu.v_lshl_or_b32.shift_imm",
@@ -3257,6 +3284,7 @@ def _integer_bitwise_permute_overlays(
             flags=(DescriptorFlag.DEAD_REMOVABLE,),
         ),
         _v_alignbit_b32_overlay(),
+        _v_alignbit_b32_shift_immediate_overlay(),
         _v_perm_b32_overlay(include_literal_operand_form=include_vop3_literal_forms),
         *(
             (
@@ -8929,6 +8957,7 @@ __all__ = (
     "_v_permlanex16_b32_src12_inline_overlay",
     "_v_lshl_add_u32_shift_immediate_overlay",
     "_v_lshl_add_u32_shift_immediate_src2_literal_overlay",
+    "_v_alignbit_b32_shift_immediate_overlay",
     "_v_lshl_or_b32_overlay",
     "_v_lshl_or_b32_shift_immediate_overlay",
     "_v_add_lshl_u32_shift_immediate_overlay",
