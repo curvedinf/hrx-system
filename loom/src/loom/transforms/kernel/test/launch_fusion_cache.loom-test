@@ -1,0 +1,64 @@
+// RUN: with-checks emit command-program @repeated report
+
+// Reuse a generated kernel across distinct actual buffer bindings.
+kernel.def @write() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: view<1xi32>) {
+  %one = scalar.constant 1 : i32
+  view.store %one, %output[0] : i32, view<1xi32>
+  kernel.return
+}
+
+kernel.def @read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: view<1xi32>, %output: view<1xi32>) {
+  %value = view.load %input[0] : view<1xi32> -> i32
+  view.store %value, %output[0] : i32, view<1xi32>
+  kernel.return
+}
+
+command.def public @repeated() launch(%a: view<1xi32>, %b: view<1xi32>, %c: view<1xi32>, %d: view<1xi32>) {
+  kernel.launch @write(%a) : (view<1xi32>)
+  kernel.launch @read(%a, %b) : (view<1xi32>, view<1xi32>)
+  kernel.launch @write(%c) : (view<1xi32>)
+  kernel.launch @read(%c, %d) : (view<1xi32>, view<1xi32>)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion sources=2 classes=2 products=1 reused=1
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
+CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @__launch_fusion_entry_0 arguments=*
+
+// ====
+
+// RUN: with-checks emit command-program @specialized report
+
+// Equal dispatch dimensions do not allow sharing across scalar classes.
+// Both ends of each pair refer to the same materialized source module.
+kernel.def @increment() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: view<1xi32>, %output: view<1xi32>, %bias: i32) {
+  %value = view.load %input[0] : view<1xi32> -> i32
+  %sum = scalar.addi %value, %bias : i32
+  view.store %sum, %output[0] : i32, view<1xi32>
+  kernel.return
+}
+
+command.def public @specialized() launch(%a: view<1xi32>, %b: view<1xi32>, %c: view<1xi32>) {
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  kernel.launch @increment(%a, %b, %one) : (view<1xi32>, view<1xi32>, i32)
+  kernel.launch @increment(%b, %c, %one) : (view<1xi32>, view<1xi32>, i32)
+  kernel.launch @increment(%c, %b, %two) : (view<1xi32>, view<1xi32>, i32)
+  kernel.launch @increment(%b, %a, %two) : (view<1xi32>, view<1xi32>, i32)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion sources=1 classes=2 products=2 reused=0
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
+CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @__launch_fusion_entry_1 arguments=*

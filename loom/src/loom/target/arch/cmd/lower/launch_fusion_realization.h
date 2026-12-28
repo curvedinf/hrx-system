@@ -128,6 +128,9 @@ typedef struct loom_cmd_launch_fusion_realization_t {
   // Decision statistics for diagnostics and reporting.
   int64_t sites_visited;
   int64_t candidates_considered;
+  uint64_t source_groups;
+  uint64_t source_classes;
+  uint64_t product_hits;
   int64_t vertical_fused;
   int64_t horizontal_fused;
   int64_t rejected;

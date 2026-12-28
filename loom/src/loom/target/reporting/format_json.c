@@ -1662,6 +1662,15 @@ iree_status_t loom_target_compile_report_format_json(
         &fusion, IREE_SV("candidates_considered"),
         report->fusion.candidates_considered));
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("source_groups"), report->fusion.source_groups));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("source_classes"), report->fusion.source_classes));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("product_hits"), report->fusion.product_hits));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
+        &fusion, IREE_SV("generated_products"),
+        report->fusion.generated_products));
+    IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
         &fusion, IREE_SV("vertical_fused"), report->fusion.vertical_fused));
     IREE_RETURN_IF_ERROR(loom_json_object_write_uint64_field(
         &fusion, IREE_SV("horizontal_fused"), report->fusion.horizontal_fused));

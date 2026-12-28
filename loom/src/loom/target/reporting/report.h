@@ -1953,6 +1953,10 @@ typedef struct loom_target_compile_report_fusion_summary_t {
   // Adjacent launch sites/pairs inspected.
   uint64_t sites_visited;
   uint64_t candidates_considered;
+  uint64_t source_groups;
+  uint64_t source_classes;
+  uint64_t product_hits;
+  uint64_t generated_products;
   uint64_t vertical_fused;
   uint64_t horizontal_fused;
   uint64_t rejected;

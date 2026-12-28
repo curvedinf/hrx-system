@@ -995,6 +995,12 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
       report->fusion.sites_visited, report->fusion.candidates_considered,
       report->fusion.vertical_fused, report->fusion.horizontal_fused,
       report->fusion.rejected, report->fusion.launches_saved));
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+      builder,
+      "COMPILE-REPORT: fusion sources=%" PRIu64 " classes=%" PRIu64
+      " products=%" PRIu64 " reused=%" PRIu64 "\n",
+      report->fusion.source_groups, report->fusion.source_classes,
+      report->fusion.generated_products, report->fusion.product_hits));
   if (mode != LOOM_TARGET_COMPILE_REPORT_FORMAT_MODE_DETAILS) {
     return iree_ok_status();
   }

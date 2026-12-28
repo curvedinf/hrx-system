@@ -12,6 +12,7 @@
 #include "loom/decision/predicate.h"
 #include "loom/ir/structural_hash.h"
 #include "loom/ops/special_values.h"
+#include "loom/ops/template/ops.h"
 #include "loom/util/adaptive_sort.h"
 #include "loom/util/fact_extensions.h"
 
@@ -1140,9 +1141,25 @@ static iree_status_t loom_kernel_class_refine_by_constant_arguments(
                                         kernel_arguments[argument])) {
       continue;
     }
-    const loom_type_t type = loom_module_value_type(
-        classifier->module, kernel_arguments[argument]);
+    const loom_type_t type =
+        loom_module_value_type(classifier->module, kernel_arguments[argument]);
     if (!loom_type_is_scalar(type)) {
+      continue;
+    }
+    // Template choice and residual shape dependencies already participate
+    // in the semantic partition. Avoid multiplying these classes for an
+    // unused formal or an argument passed only to template applications.
+    const loom_value_t* formal =
+        loom_module_value(classifier->module, kernel_arguments[argument]);
+    const loom_use_t* use = NULL;
+    bool direct_use = false;
+    loom_value_for_each_use(formal, use) {
+      if (!loom_template_apply_isa(loom_use_user_op(*use))) {
+        direct_use = true;
+        break;
+      }
+    }
+    if (!direct_use) {
       continue;
     }
     int64_t distinct_lo[LOOM_KERNEL_CLASS_CONSTANT_ARG_MAX_VALUES];
