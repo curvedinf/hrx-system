@@ -43,6 +43,7 @@ const loom_pass_info_t* loom_relax_spin_acquire_pass_info(void) {
 typedef struct loom_relax_spin_acquire_candidate_t {
   loom_op_t* while_op;
   loom_op_t* load_op;
+  loom_op_t* seed;
   loom_atomic_scope_t scope;
 } loom_relax_spin_acquire_candidate_t;
 
@@ -75,17 +76,21 @@ static bool loom_relax_spin_acquire_op_is_pure(const loom_module_t* module,
                                       LOOM_TRAIT_VALUE_ALIAS);
 }
 
-// Returns true when |value| is or is computed purely from an argument of
-// |before_block| inside that before region.
-static bool loom_relax_spin_acquire_value_depends_on_before_arg(
+// Bound the total traversal even for predicates with shared subexpressions.
+static bool loom_relax_spin_acquire_predicate_uses(
     const loom_module_t* module, loom_value_id_t value,
-    const loom_block_t* before_block, uint32_t depth) {
-  if (value == LOOM_VALUE_ID_INVALID || depth >= 32) {
+    const loom_block_t* before_block, loom_value_id_t observation,
+    uint32_t* remaining) {
+  if (value == LOOM_VALUE_ID_INVALID || !*remaining) {
     return false;
+  }
+  --*remaining;
+  if (value == observation) {
+    return true;
   }
   const loom_value_t* value_info = loom_module_value(module, value);
   if (loom_value_is_block_arg(value_info)) {
-    return loom_value_def_block(value_info) == before_block;
+    return false;
   }
   const loom_op_t* def_op = loom_value_def_op(value_info);
   if (!def_op || def_op->parent_block != before_block ||
@@ -94,8 +99,8 @@ static bool loom_relax_spin_acquire_value_depends_on_before_arg(
   }
   const loom_value_id_t* operands = loom_op_const_operands(def_op);
   for (uint16_t i = 0; i < def_op->operand_count; ++i) {
-    if (loom_relax_spin_acquire_value_depends_on_before_arg(
-            module, operands[i], before_block, depth + 1)) {
+    if (loom_relax_spin_acquire_predicate_uses(
+            module, operands[i], before_block, observation, remaining)) {
       return true;
     }
   }
@@ -118,44 +123,32 @@ static bool loom_relax_spin_acquire_match(
   }
   const loom_block_t* before_block = loom_region_const_entry_block(before_region);
   const loom_block_t* after_block = loom_region_const_entry_block(after_region);
-  // Start with the single carried observation shape shared by wait loops:
-  // the polled value is the loop recurrence and the condition consumes it.
-  if (!before_block || !after_block || before_block->arg_count != 1 ||
-      after_block->arg_count != 1) {
+  if (!before_block || !after_block) {
     return false;
   }
-
-  // The condition region may compute the continuation predicate from the
-  // carried observation but must not perform any memory observation itself.
   const loom_op_t* condition_op = before_block->last_op;
-  if (!condition_op || !loom_scf_condition_isa(condition_op)) {
+  const loom_op_t* yield_op = after_block->last_op;
+  if (!condition_op || !loom_scf_condition_isa(condition_op) || !yield_op ||
+      !loom_scf_yield_isa(yield_op)) {
     return false;
-  }
-  for (const loom_op_t* cursor = before_block->first_op;
-       cursor && cursor != condition_op; cursor = cursor->next_op) {
-    if (!loom_relax_spin_acquire_op_is_pure(module, cursor)) {
-      return false;
-    }
   }
 
-  // The body may only perform the single acquire poll, and the poll result
-  // must feed the carried recurrence.
-  const loom_op_t* yield_op = after_block->last_op;
-  if (!yield_op || !loom_scf_yield_isa(yield_op)) {
-    return false;
-  }
+  // Both do-while and condition-first waits must have exactly one
+  // observation per iteration. Other memory operations, fences, nested
+  // control flow and convergent operations prohibit acquire sinking.
   const loom_op_t* load_op = NULL;
-  for (const loom_op_t* cursor = after_block->first_op;
-       cursor && cursor != yield_op; cursor = cursor->next_op) {
-    if (loom_view_atomic_load_isa(cursor)) {
-      if (load_op != NULL) {
+  const loom_block_t* blocks[] = {before_block, after_block};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(blocks); ++i) {
+    for (const loom_op_t* cursor = blocks[i]->first_op;
+         cursor != blocks[i]->last_op; cursor = cursor->next_op) {
+      if (loom_view_atomic_load_isa(cursor)) {
+        if (load_op) {
+          return false;
+        }
+        load_op = cursor;
+      } else if (!loom_relax_spin_acquire_op_is_pure(module, cursor)) {
         return false;
       }
-      load_op = cursor;
-      continue;
-    }
-    if (!loom_relax_spin_acquire_op_is_pure(module, cursor)) {
-      return false;
     }
   }
   if (load_op == NULL ||
@@ -167,19 +160,62 @@ static bool loom_relax_spin_acquire_match(
   if (scope != LOOM_ATOMIC_SCOPE_DEVICE && scope != LOOM_ATOMIC_SCOPE_SYSTEM) {
     return false;
   }
-  const loom_value_slice_t yielded = loom_scf_yield_values(yield_op);
-  if (yielded.count != 1 ||
-      yielded.values[0] != loom_view_atomic_load_result(load_op)) {
-    return false;
+  loom_value_id_t observation = loom_view_atomic_load_result(load_op);
+  if (load_op->parent_block == after_block) {
+    const loom_value_slice_t yielded = loom_scf_yield_values(yield_op);
+    if (before_block->arg_count != 1 || after_block->arg_count != 1 ||
+        yielded.count != 1 || yielded.values[0] != observation) {
+      return false;
+    }
+    observation = loom_block_arg_id(before_block, 0);
   }
-  const loom_value_id_t condition = loom_scf_condition_condition(condition_op);
-  if (!loom_relax_spin_acquire_value_depends_on_before_arg(
-          module, condition, before_block, /*depth=*/0)) {
+  uint32_t remaining = 64;
+  if (!loom_relax_spin_acquire_predicate_uses(
+          module, loom_scf_condition_condition(condition_op), before_block,
+          observation, &remaining)) {
     return false;
   }
   *out_load_op = (loom_op_t*)load_op;
   *out_scope = scope;
   return true;
+}
+
+// An immediately preceding acquire of the same publication word can
+// share the exit fence, including a wait that executes zero iterations.
+// Never move the acquire past an intervening operation or a different poll.
+static loom_op_t* loom_relax_spin_acquire_seed(const loom_module_t* module,
+                                               loom_op_t* loop,
+                                               const loom_op_t* load) {
+  loom_op_t* seed = loop->prev_op;
+  if (!seed || !loom_view_atomic_load_isa(seed) ||
+      load->parent_block !=
+          loom_region_const_entry_block(loom_scf_while_after(loop)) ||
+      loom_view_atomic_load_ordering(seed) != LOOM_ATOMIC_ORDERING_ACQUIRE ||
+      loom_view_atomic_load_scope(seed) != loom_view_atomic_load_scope(load) ||
+      seed->operand_count != load->operand_count ||
+      loom_scf_while_iter_args(loop).count != 1 ||
+      loom_scf_while_iter_args(loop).values[0] !=
+          loom_view_atomic_load_result(seed) ||
+      !loom_value_has_single_use(
+          loom_module_value(module, loom_view_atomic_load_result(seed)))) {
+    return NULL;
+  }
+  for (uint16_t i = 0; i < seed->operand_count; ++i) {
+    if (loom_op_const_operands(seed)[i] != loom_op_const_operands(load)[i]) {
+      return NULL;
+    }
+  }
+  const loom_attribute_t a = loom_view_atomic_load_static_indices(seed);
+  const loom_attribute_t b = loom_view_atomic_load_static_indices(load);
+  if (a.count != b.count) {
+    return NULL;
+  }
+  for (uint32_t i = 0; i < a.count; ++i) {
+    if (a.i64_array[i] != b.i64_array[i]) {
+      return NULL;
+    }
+  }
+  return seed;
 }
 
 static iree_status_t loom_relax_spin_acquire_collect_callback(
@@ -204,11 +240,13 @@ static iree_status_t loom_relax_spin_acquire_collect_callback(
         sizeof(*candidates->values), &candidates->capacity,
         (void**)&candidates->values));
   }
-  candidates->values[candidates->count++] = (loom_relax_spin_acquire_candidate_t){
-      .while_op = op,
-      .load_op = (loom_op_t*)load_op,
-      .scope = scope,
-  };
+  candidates->values[candidates->count++] =
+      (loom_relax_spin_acquire_candidate_t){
+          .while_op = op,
+          .load_op = (loom_op_t*)load_op,
+          .seed = loom_relax_spin_acquire_seed(candidates->module, op, load_op),
+          .scope = scope,
+      };
   return iree_ok_status();
 }
 
@@ -257,6 +295,14 @@ iree_status_t loom_relax_spin_acquire_run(loom_pass_t* pass,
           loom_attr_enum(LOOM_ATOMIC_ORDERING_RELAXED));
       if (!iree_status_is_ok(status)) {
         break;
+      }
+      if (candidate->seed) {
+        status = loom_rewriter_set_attr(
+            &rewriter, candidate->seed, 0,
+            loom_attr_enum(LOOM_ATOMIC_ORDERING_RELAXED));
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
       }
       loom_builder_set_after(&rewriter.builder, candidate->while_op);
       loom_op_t* fence_op = NULL;

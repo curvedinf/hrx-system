@@ -38,7 +38,7 @@ kernel.def target(@target) @relax_acquire_spin_loop() {
   %zero_i32 = scalar.constant 0 : i32
   %one_i32 = scalar.constant 1 : i32
   %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
-  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %generation = view.atomic.load %words[%slot] {ordering = relaxed, scope = system} : view<4xi32> -> i32
   %ready = scf.while(%current = %generation : i32) -> (i32) {
     %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
     scf.condition %waiting, %current : i1, i32
@@ -167,5 +167,167 @@ kernel.def target(@target) @keep_body_with_memory_access() {
     scf.yield %combined : i32
   }
   view.store %ready, %words[0] : i32, view<4xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @poll_in_condition() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%arena: buffer) {
+  %base = index.constant 0 : offset
+  %zero = scalar.constant 0 : i32
+  %words = buffer.view %arena[%base] : buffer -> view<4xi32>
+  scf.while {
+    %observed = view.atomic.load %words[1] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    %waiting = scalar.cmpi eq, %observed, %zero : i32
+    scf.condition %waiting : i1
+  } do {
+    scf.yield
+  }
+  %payload = view.load %words[2] : view<4xi32> -> i32
+  view.store %payload, %words[0] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @poll_in_condition() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%arena: buffer) {
+  %base = index.constant 0 : offset
+  %zero = scalar.constant 0 : i32
+  %words = buffer.view %arena[%base] : buffer -> view<4xi32>
+  scf.while {
+    %observed = view.atomic.load %words[1] {ordering = relaxed, scope = system} : view<4xi32> -> i32
+    %waiting = scalar.cmpi eq, %observed, %zero : i32
+    scf.condition %waiting : i1
+  } do {
+    scf.yield
+  }
+  buffer.fence scope(system) ordering(acquire)
+  %payload = view.load %words[2] : view<4xi32> -> i32
+  view.store %payload, %words[0] : i32, view<4xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @different_word() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[2] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[1] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @different_word() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[2] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[1] {ordering = relaxed, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  buffer.fence scope(system) ordering(acquire)
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass relax-spin-acquire
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @intervening_read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %intervening = view.load %words[2] : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %sum = scalar.addi %ready, %intervening : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @intervening_read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %intervening = view.load %words[2] : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = relaxed, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  buffer.fence scope(system) ordering(acquire)
+  %sum = scalar.addi %ready, %intervening : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
   kernel.return
 }

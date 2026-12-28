@@ -1,0 +1,72 @@
+// Both forms must observe a word published before the wait starts. No
+// backedge executes. A missing exit or a wrong carried value loses the sum.
+target.decl @execution
+
+kernel.def @relax_acquire_spin_loop() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+kernel.def @poll_in_condition() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%arena: buffer) {
+  %base = index.constant 0 : offset
+  %zero = scalar.constant 0 : i32
+  %words = buffer.view %arena[%base] : buffer -> view<4xi32>
+  scf.while {
+    %observed = view.atomic.load %words[1] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    %waiting = scalar.cmpi eq, %observed, %zero : i32
+    scf.condition %waiting : i1
+  } do {
+    scf.yield
+  }
+  %payload = view.load %words[0] : view<4xi32> -> i32
+  view.store %payload, %words[3] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def target(@execution) @wait() launch(%words: buffer) {
+  kernel.launch @relax_acquire_spin_loop(%words) : (buffer)
+  kernel.launch @poll_in_condition(%words) : (buffer)
+  command.return
+}
+
+func.def @expected(%arena: buffer) {
+  %base = index.constant 0 : offset
+  %words = buffer.view %arena[%base] : buffer -> view<4xi32>
+  %ready = view.load %words[1] : view<4xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %sum = scalar.addi %ready, %one : i32
+  view.store %sum, %words[0] : i32, view<4xi32>
+  view.store %sum, %words[3] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @published {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %words = check.generate.fill value(41) : tensor<4xi32>
+    check.compare<@wait, @expected>(%words) : (tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%words) expected(%words) : tensor<4xi32>
+    }
+  }
+  check.return
+}

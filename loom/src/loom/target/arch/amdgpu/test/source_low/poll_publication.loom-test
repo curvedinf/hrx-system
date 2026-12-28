@@ -1,0 +1,34 @@
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// No acquire maintenance on the initial observation or in the retry block.
+kernel.def @relax_acquire_spin_loop() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%words_in: buffer) {
+  %origin = index.constant 0 : offset
+  %slot = index.constant 1 : index
+  %zero_index = index.constant 0 : index
+  %zero_i32 = scalar.constant 0 : i32
+  %one_i32 = scalar.constant 1 : i32
+  %words = buffer.view %words_in[%origin] : buffer -> view<4xi32>
+  %generation = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+  %ready = scf.while(%current = %generation : i32) -> (i32) {
+    %waiting = scalar.cmpi sle, %current, %zero_i32 : i32
+    scf.condition %waiting, %current : i1, i32
+  } do(%current: i32) {
+    %observed = view.atomic.load %words[%slot] {ordering = acquire, scope = system} : view<4xi32> -> i32
+    scf.yield %observed : i32
+  }
+  %sum = scalar.addi %ready, %one_i32 : i32
+  view.store %sum, %words[%zero_index] : i32, view<4xi32>
+  kernel.return
+}
+
+// ----
+CHECK: %generation = global_load_dword_saddr<atomic> *glc = 1*
+CHECK: low.cond_br *
+CHECK: %observed = global_load_dword_saddr<atomic> *glc = 1*
+CHECK: low.br *
+CHECK-COUNT-1: s_waitcnt {lgkmcnt = 0}
+CHECK-COUNT-2: s_waitcnt {vmcnt = 0}
+CHECK: global_store_dword_saddr *
