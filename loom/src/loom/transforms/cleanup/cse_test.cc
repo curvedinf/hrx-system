@@ -153,6 +153,72 @@ TEST_F(CSETest, EliminatesDuplicate) {
   EXPECT_EQ(loom_op_operands(addi)[0], loom_op_operands(addi)[1]);
 }
 
+TEST_F(CSETest, EliminatesCommutativeDuplicate) {
+  loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_value_id_t lhs = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &lhs));
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &rhs));
+
+  loom_op_t* sum_lhs_rhs = NULL;
+  IREE_ASSERT_OK(loom_scalar_addi_build(&builder_, /*instance_flags=*/0, lhs,
+                                        rhs, i32, LOOM_LOCATION_UNKNOWN,
+                                        &sum_lhs_rhs));
+  loom_op_t* sum_rhs_lhs = NULL;
+  IREE_ASSERT_OK(loom_scalar_addi_build(
+      &builder_, /*instance_flags=*/0, rhs, lhs, i32, LOOM_LOCATION_UNKNOWN,
+      &sum_rhs_lhs));
+  loom_value_id_t observed[] = {
+      loom_scalar_addi_result(sum_lhs_rhs),
+      loom_scalar_addi_result(sum_rhs_lhs),
+  };
+  loom_op_t* use_op = NULL;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, observed,
+                                     IREE_ARRAYSIZE(observed),
+                                     LOOM_LOCATION_UNKNOWN, &use_op));
+
+  EXPECT_EQ(count_live_ops(), 3);
+  IREE_ASSERT_OK(run_cse());
+  EXPECT_EQ(count_live_ops(), 2);
+  EXPECT_EQ(loom_op_const_operands(use_op)[0],
+            loom_op_const_operands(use_op)[1]);
+}
+
+TEST_F(CSETest, DistinguishesSwappedNonCommutative) {
+  loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_value_id_t lhs = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t rhs = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &lhs));
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), i32, &rhs));
+
+  loom_op_t* sub_lhs_rhs = NULL;
+  IREE_ASSERT_OK(loom_scalar_subi_build(&builder_, /*instance_flags=*/0, lhs,
+                                        rhs, i32, LOOM_LOCATION_UNKNOWN,
+                                        &sub_lhs_rhs));
+  loom_op_t* sub_rhs_lhs = NULL;
+  IREE_ASSERT_OK(loom_scalar_subi_build(
+      &builder_, /*instance_flags=*/0, rhs, lhs, i32, LOOM_LOCATION_UNKNOWN,
+      &sub_rhs_lhs));
+  loom_value_id_t observed[] = {
+      loom_scalar_subi_result(sub_lhs_rhs),
+      loom_scalar_subi_result(sub_rhs_lhs),
+  };
+  loom_op_t* use_op = NULL;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, observed,
+                                     IREE_ARRAYSIZE(observed),
+                                     LOOM_LOCATION_UNKNOWN, &use_op));
+
+  EXPECT_EQ(count_live_ops(), 3);
+  IREE_ASSERT_OK(run_cse());
+  EXPECT_EQ(count_live_ops(), 3);
+  EXPECT_NE(loom_op_const_operands(use_op)[0],
+            loom_op_const_operands(use_op)[1]);
+}
+
 TEST_F(CSETest, DistinguishesDifferentOps) {
   loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
 

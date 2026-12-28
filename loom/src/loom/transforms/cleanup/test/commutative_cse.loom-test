@@ -1,0 +1,38 @@
+// RUN: pass inline-callables,cse
+
+// Identical expressions from two inlined calls share the result even when the
+// caller passes the commutative operands in the opposite order.
+func.def inline @combine(%lhs: i32, %rhs: i32) -> (i32) {
+  %sum = scalar.addi %lhs, %rhs : i32
+  func.return %sum : i32
+}
+
+func.def @inlined_commutative(%first: i32, %second: i32) -> (i32) {
+  %left = func.call @combine(%first, %second) : (i32, i32) -> (i32)
+  %right = func.call @combine(%second, %first) : (i32, i32) -> (i32)
+  %total = scalar.addi %left, %right : i32
+  func.return %total : i32
+}
+
+// ----
+func.def @inlined_commutative(%first: i32, %second: i32) -> (i32) {
+  %sum = scalar.addi %first, %second : i32
+  %total = scalar.addi %sum, %sum : i32
+  func.return %total : i32
+}
+
+// ====
+
+// Swapped operands of a noncommutative operation remain distinct.
+func.def @noncommutative_operands(%first: i32, %second: i32) -> (i32, i32) {
+  %left = scalar.subi %first, %second : i32
+  %right = scalar.subi %second, %first : i32
+  func.return %left, %right : i32, i32
+}
+
+// ----
+func.def @noncommutative_operands(%first: i32, %second: i32) -> (i32, i32) {
+  %left = scalar.subi %first, %second : i32
+  %right = scalar.subi %second, %first : i32
+  func.return %left, %right : i32, i32
+}

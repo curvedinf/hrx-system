@@ -42,14 +42,33 @@ uint32_t loom_expression_hash_with_value_identity(
   hash = loom_structural_hash_mix_u32(
       hash, (uint32_t)op->result_count | ((uint32_t)op->attribute_count << 16) |
                 ((uint32_t)op->instance_flags << 24));
-  const loom_value_id_t* operands = loom_op_const_operands(op);
-  for (uint16_t i = 0; i < op->operand_count; ++i) {
-    const loom_value_id_t identity =
-        value_identity ? value_identity(user_data, operands[i]) : operands[i];
-    hash = loom_structural_hash_mix_u32(hash, identity);
-  }
   const loom_op_vtable_t* vtable = loom_op_vtable(module, op);
   uint8_t operand_segment_count = loom_op_vtable_operand_segment_count(vtable);
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const bool commutative_pair =
+      op->operand_count == 2 && operand_segment_count == 0 &&
+      iree_any_bit_set(loom_op_effective_traits(module, op),
+                       LOOM_TRAIT_COMMUTATIVE);
+  if (commutative_pair) {
+    loom_value_id_t first =
+        value_identity ? value_identity(user_data, operands[0]) : operands[0];
+    loom_value_id_t second =
+        value_identity ? value_identity(user_data, operands[1]) : operands[1];
+    if (first > second) {
+      const loom_value_id_t temporary = first;
+      first = second;
+      second = temporary;
+    }
+    hash = loom_structural_hash_mix_u32(hash, first);
+    hash = loom_structural_hash_mix_u32(hash, second);
+  } else {
+    for (uint16_t i = 0; i < op->operand_count; ++i) {
+      const loom_value_id_t identity =
+          value_identity ? value_identity(user_data, operands[i])
+                         : operands[i];
+      hash = loom_structural_hash_mix_u32(hash, identity);
+    }
+  }
   hash = loom_structural_hash_mix_u8(hash, operand_segment_count);
   if (operand_segment_count > 0) {
     const uint16_t* segment_counts = loom_op_const_operand_segment_counts(op);
@@ -109,19 +128,6 @@ bool loom_expression_equal_with_value_identity(
   if (a->region_count > 0) {
     return false;
   }
-  const loom_value_id_t* a_operands = loom_op_const_operands(a);
-  const loom_value_id_t* b_operands = loom_op_const_operands(b);
-  for (uint16_t i = 0; i < a->operand_count; ++i) {
-    const loom_value_id_t a_identity =
-        value_identity ? value_identity(user_data, a_operands[i])
-                       : a_operands[i];
-    const loom_value_id_t b_identity =
-        value_identity ? value_identity(user_data, b_operands[i])
-                       : b_operands[i];
-    if (a_identity != b_identity) {
-      return false;
-    }
-  }
   const loom_op_vtable_t* vtable = loom_op_vtable(module, a);
   uint8_t operand_segment_count = loom_op_vtable_operand_segment_count(vtable);
   if (operand_segment_count > 0 &&
@@ -129,6 +135,41 @@ bool loom_expression_equal_with_value_identity(
              loom_op_const_operand_segment_counts(b),
              (iree_host_size_t)operand_segment_count * sizeof(uint16_t)) != 0) {
     return false;
+  }
+  const loom_value_id_t* a_operands = loom_op_const_operands(a);
+  const loom_value_id_t* b_operands = loom_op_const_operands(b);
+  const bool commutative_pair =
+      a->operand_count == 2 && operand_segment_count == 0 &&
+      iree_any_bit_set(loom_op_effective_traits(module, a),
+                       LOOM_TRAIT_COMMUTATIVE);
+  if (commutative_pair) {
+    const loom_value_id_t a0 =
+        value_identity ? value_identity(user_data, a_operands[0])
+                       : a_operands[0];
+    const loom_value_id_t a1 =
+        value_identity ? value_identity(user_data, a_operands[1])
+                       : a_operands[1];
+    const loom_value_id_t b0 =
+        value_identity ? value_identity(user_data, b_operands[0])
+                       : b_operands[0];
+    const loom_value_id_t b1 =
+        value_identity ? value_identity(user_data, b_operands[1])
+                       : b_operands[1];
+    if (!((a0 == b0 && a1 == b1) || (a0 == b1 && a1 == b0))) {
+      return false;
+    }
+  } else {
+    for (uint16_t i = 0; i < a->operand_count; ++i) {
+      const loom_value_id_t a_identity =
+          value_identity ? value_identity(user_data, a_operands[i])
+                         : a_operands[i];
+      const loom_value_id_t b_identity =
+          value_identity ? value_identity(user_data, b_operands[i])
+                         : b_operands[i];
+      if (a_identity != b_identity) {
+        return false;
+      }
+    }
   }
   const loom_value_id_t* a_results = loom_op_results((loom_op_t*)a);
   const loom_value_id_t* b_results = loom_op_results((loom_op_t*)b);
