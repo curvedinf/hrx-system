@@ -893,6 +893,73 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "execution_plan",
+    srcs = ["execution_plan.c"],
+    hdrs = ["execution_plan.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_test(
+    name = "execution_plan_test",
+    srcs = ["execution_plan_test.cc"],
+    deps = [
+        ":execution_plan",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "distributed_plan",
+    srcs = ["distributed_plan.c"],
+    hdrs = ["distributed_plan.h"],
+    deps = [
+        ":execution_plan",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_test(
+    name = "distributed_plan_test",
+    srcs = ["distributed_plan_test.cc"],
+    deps = [
+        ":distributed_plan",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "resource_plan",
+    srcs = ["resource_plan.c"],
+    hdrs = ["resource_plan.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_test(
+    name = "resource_plan_test",
+    srcs = ["resource_plan_test.cc"],
+    deps = [
+        ":resource_plan",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "kernel_barrier_lifetime",
     srcs = ["kernel_barrier_lifetime.c"],
     hdrs = ["kernel_barrier_lifetime.h"],
