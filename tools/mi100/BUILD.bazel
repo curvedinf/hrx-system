@@ -197,6 +197,25 @@ iree_py_binary(
 )
 
 iree_py_library(
+    name = "q8_products",
+    srcs = ["q8_products.py"],
+)
+
+iree_py_binary(
+    name = "q8_products_tool",
+    srcs = ["q8_products.py"],
+    main = "q8_products.py",
+    deps = [":q8_products"],
+)
+
+iree_py_test(
+    name = "q8_products_test",
+    srcs = ["q8_products_test.py"],
+    main = "q8_products_test.py",
+    deps = [":q8_products"],
+)
+
+iree_py_library(
     name = "tune_kernel",
     srcs = ["tune_kernel.py"],
     deps = [":fusion_evidence"],
@@ -245,6 +264,7 @@ test_suite(
         ":dispatch_delta_test",
         ":fusion_gate_test",
         ":kernel_resource_test",
+        ":q8_products_test",
         ":served_experiment_test",
         ":tune_fusion_test",
         ":tune_kernel_test",

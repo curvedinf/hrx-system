@@ -10,6 +10,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
 #include <vector>
 
 #define HIP_CHECK(call)                                              \
@@ -78,25 +81,22 @@ __global__ void project(const Block* __restrict__ weights,
   }
 }
 
-template <int Rows, int Waves>
-void measure(const Block* w, const float4* x, float* y, int k, int n, int ring,
-             const std::vector<float>& oracle) {
-  const size_t blocks = size_t(k / 32) * n;
-  auto launch = [&](int i) {
-    project<Rows, Waves><<<(n + Rows - 1) / Rows, 64 * Waves>>>(
-        w + (i % ring) * blocks, x, y, k / 32, n);
-  };
+template <typename Launch>
+double time_projection(Launch launch, float* y, int k, int n,
+                       const std::vector<float>& oracle) {
   HIP_CHECK(hipMemset(y, 0xff, size_t(n) * sizeof(float)));
   launch(0);
   HIP_CHECK(hipGetLastError());
   std::vector<float> results(n);
-  HIP_CHECK(
-      hipMemcpy(results.data(), y, n * sizeof(float), hipMemcpyDeviceToHost));
-  if (results != oracle) {
-    fprintf(stderr, "Q8 oracle mismatch, K=%d N=%d rows=%d waves=%d\n", k, n,
-            Rows, Waves);
-    exit(2);
-  }
+  auto verify = [&]() {
+    HIP_CHECK(
+        hipMemcpy(results.data(), y, n * sizeof(float), hipMemcpyDeviceToHost));
+    if (memcmp(results.data(), oracle.data(), n * sizeof(float))) {
+      fprintf(stderr, "Q8 oracle mismatch, K=%d N=%d\n", k, n);
+      exit(2);
+    }
+  };
+  verify();
   hipEvent_t start, end;
   HIP_CHECK(hipEventCreate(&start));
   HIP_CHECK(hipEventCreate(&end));
@@ -117,19 +117,90 @@ void measure(const Block* w, const float4* x, float* y, int k, int n, int ring,
   }
   HIP_CHECK(hipEventDestroy(start));
   HIP_CHECK(hipEventDestroy(end));
+  verify();
   std::sort(durations.begin(), durations.end());
-  double us = (durations[5] + durations[6]) / 2;
+  return (durations[5] + durations[6]) / 2;
+}
+
+template <int Rows, int Waves>
+void measure(const Block* w, const float4* x, float* y, int k, int n, int ring,
+             const std::vector<float>& oracle, bool compare) {
+  const size_t blocks = size_t(k / 32) * n;
+  auto launch = [&](int i) {
+    project<Rows, Waves><<<(n + Rows - 1) / Rows, 64 * Waves>>>(
+        w + (i % ring) * blocks, x, y, k / 32, n);
+  };
+  const double us = time_projection(launch, y, k, n, oracle);
+  if (compare) {
+    printf("hip,0,");
+  }
   printf("%d,%d,%d,%d,%d,%.3f,%.2f\n", k, n, Rows, Waves, ring, us,
          blocks * sizeof(Block) / (us * 1000));
 }
 
-int main() {
+// q8_products.py checks the bindings, required launch dimensions, and
+// argument layout before emitting the two launch lists.
+struct Product {
+  hipModule_t module;
+  hipFunction_t function;
+  int grid;
+
+  void load(std::ifstream& launches, const char* directory, int k, int n) {
+    std::string name;
+    int width, columns;
+    if (!(launches >> width >> columns >> grid >> name) || width != k ||
+        columns != n || grid < 1 || grid > n) {
+      fprintf(stderr, "invalid Q8 launch list for K=%d N=%d\n", k, n);
+      exit(3);
+    }
+    const auto path = std::string(directory) + "/k" + std::to_string(k) + "_n" +
+                      std::to_string(n) + ".hsaco";
+    HIP_CHECK(hipModuleLoad(&module, path.c_str()));
+    HIP_CHECK(hipModuleGetFunction(&function, module, name.c_str()));
+  }
+
+  void measure(int leg, Block* w, float4* x, float* y, int* count, int k, int n,
+               int ring, const std::vector<float>& oracle) const {
+    const int blocks = k / 32 * n;
+    int bytes = blocks * sizeof(Block);
+    auto launch = [&](int i) {
+      Block* window = w + (i % ring) * blocks;
+      void* args[] = {&k, &n, &bytes, &count, &x, &window, &y};
+      HIP_CHECK(hipModuleLaunchKernel(function, grid, 1, 1, 256, 1, 1, 0,
+                                      nullptr, args, nullptr));
+    };
+    const double us = time_projection(launch, y, k, n, oracle);
+    // The Loom grid may have a partial tail. Retain grid_x in resources.csv.
+    printf("%s,%d,%d,%d,,4,%d,%.3f,%.2f\n",
+           leg == 0 || leg == 3 ? "control" : "candidate", leg, k, n, ring, us,
+           bytes / (us * 1000));
+  }
+};
+
+int main(int argc, char** argv) {
+  if (argc != 1 && argc != 3) {
+    fprintf(stderr, "usage: q8-reference [control_dir candidate_dir]\n");
+    return 1;
+  }
   hipDeviceProp_t props;
   HIP_CHECK(hipGetDeviceProperties(&props, 0));
   if (props.warpSize != 64) {
     return 1;
   }
   fprintf(stderr, "%s %s\n", props.name, props.gcnArchName);
+  const bool compare = argc == 3;
+  std::ifstream launches[2];
+  int* count = nullptr;
+  if (compare) {
+    for (int arm = 0; arm < 2; ++arm) {
+      launches[arm].open(std::string(argv[1 + arm]) + "/launches.txt");
+    }
+    int control[3] = {1, 0, 0};
+    HIP_CHECK(hipMalloc(&count, sizeof(control)));
+    HIP_CHECK(
+        hipMemcpy(count, control, sizeof(control), hipMemcpyHostToDevice));
+    printf("implementation,leg,");
+  }
   printf("K,N,rows,waves,matrices,median_us,weight_GB_s\n");
   for (auto [k, n] : {std::pair{5120, 5},
                       {3072, 24},
@@ -172,15 +243,36 @@ int main() {
       HIP_CHECK(hipMemcpy(weights + i * w.size(), w.data(), bytes,
                           hipMemcpyHostToDevice));
     }
+    Product products[2];
+    if (compare) {
+      for (int arm = 0; arm < 2; ++arm) {
+        products[arm].load(launches[arm], argv[1 + arm], k, n);
+      }
+    }
     for (int copies : {1, ring}) {
-      measure<1, 1>(weights, activation, output, k, n, copies, oracle);
-      measure<2, 1>(weights, activation, output, k, n, copies, oracle);
-      measure<4, 1>(weights, activation, output, k, n, copies, oracle);
-      measure<1, 4>(weights, activation, output, k, n, copies, oracle);
-      measure<4, 4>(weights, activation, output, k, n, copies, oracle);
+      measure<1, 1>(weights, activation, output, k, n, copies, oracle, compare);
+      measure<2, 1>(weights, activation, output, k, n, copies, oracle, compare);
+      measure<4, 1>(weights, activation, output, k, n, copies, oracle, compare);
+      measure<1, 4>(weights, activation, output, k, n, copies, oracle, compare);
+      measure<4, 4>(weights, activation, output, k, n, copies, oracle, compare);
+      if (compare) {
+        for (int leg = 0; leg < 4; ++leg) {
+          const int arm = leg == 1 || leg == 2;
+          products[arm].measure(leg, weights, activation, output, count, k, n,
+                                copies, oracle);
+        }
+      }
+    }
+    if (compare) {
+      for (Product& product : products) {
+        HIP_CHECK(hipModuleUnload(product.module));
+      }
     }
     HIP_CHECK(hipFree(weights));
     HIP_CHECK(hipFree(activation));
     HIP_CHECK(hipFree(output));
+  }
+  if (compare) {
+    HIP_CHECK(hipFree(count));
   }
 }

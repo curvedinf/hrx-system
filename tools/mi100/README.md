@@ -369,3 +369,59 @@ intervals exclude host work outside the command buffer. Device execution
 can include waiting inside collective kernels. For full prefill, the
 range across ranks of total large all-reduce duration was 13.97 ms on
 the original build and 35.86 ms in the deployment capture.
+
+## Matching Q8 work and timing
+
+The [paired sweep](results/2026-12-28-q8-matched.csv) times HIP and the
+emitted Loom kernels through HIP events in one process. Each measurement is
+the median of 12 batches of 64 calls after one warmup batch. The HIP
+references run first. Each shape and reuse mode then gets an A–B–B–A
+block with the two Loom builds. A is `6755028ff6` and B is the build at
+`cd2f89ff7b`. The reported time for each Loom build is the mean of its two
+batch medians. The [resource table](results/2026-12-28-q8-resources.csv)
+contains the workgroup counts, generated code hashes and compiler hashes.
+
+These are single-vector projections. Inputs and all packed blocks are
+identical across kernels, including binary16 scales per 32 signed weights.
+Every output word must match a scalar double-precision sum converted to
+float, before and after timing. The synthetic dyadic values admit exact
+sums even for distinct association orders. Passing does not qualify
+reassociation on general inputs. Rotating buffers repeat the same bytes
+at different addresses. The ring is limited to 64 matrices, so narrow
+outputs can still fit in cache. Logical weight bandwidth excludes activation,
+scale conversion and output costs from the byte count.
+
+| Weight reuse | Candidate wins vs control | Geometric mean of control time divided by candidate time | Wins vs fastest of five HIP variants |
+|---|---:|---:|---:|
+| One matrix | 8 of 8 | 1.0114× | 4 of 8 |
+| Rotating matrices | 6 of 8 | 1.0083× | 4 of 8 |
+
+The largest relative gap was K=5,120 and N=5 with hot weights. The
+candidate took 5.716 µs versus 4.060 µs for one output per four-wave
+workgroup in HIP. K=12,288 and N=3,072 with rotating weights took
+135.207 µs versus 124.642 µs for four outputs per four-wave workgroup.
+Both Loom products used 52,288 bytes of LDS and had 10% estimated
+occupancy. The observed difference is an upper bound on time recoverable
+by matching those reference times in this harness. No single shape
+represents model throughput.
+
+To reproduce, build the upstream `//lib/platforms/amdgpu/gfx908/testing:gemv_q8_checks_bc`
+target at Loom Port revision `834e865`. Set `Q8_LIBRARY` to the resulting
+`gemv_q8_checks_bc.loombc`. The driver generates only calls to the public
+projection template. It checks dispatch geometry, unshifted bindings and
+kernel argument metadata before writing launch lists. All 16 code objects
+rebuilt from this library matched the measured code byte for byte. The
+source column in the archived table hashes the original merged benchmark.
+A fresh library run hashes the input bytecode. Compare the code and module
+hashes when changing the fixture container.
+
+```bash
+export PATH=/opt/rocm/llvm/bin:$PATH
+python3 -m tools.mi100.q8_products --library "$Q8_LIBRARY" --link "$LOOM_LINK" \
+  --prefix "$CONTROL_PREFIX" --output "$CONTROL_DIR"
+python3 -m tools.mi100.q8_products --library "$Q8_LIBRARY" --link "$LOOM_LINK" \
+  --prefix "$CANDIDATE_PREFIX" --output "$CANDIDATE_DIR"
+hipcc -std=c++17 -O3 --offload-arch=gfx908 -ffp-contract=off \
+  tools/mi100/q8_reference.hip -o /tmp/q8-reference
+/tmp/q8-reference "$CONTROL_DIR" "$CANDIDATE_DIR" > matched.csv
+```
