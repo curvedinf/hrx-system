@@ -164,6 +164,48 @@ iree_py_test(
     main = "tune_fusion_test.py",
     deps = [
         ":c1_probe",
+        ":served_gate",
         ":tune_fusion",
+        ":w1_w5_gate",
+    ],
+)
+
+iree_py_library(
+    name = "served_gate",
+    srcs = ["served_gate.py"],
+    deps = [
+        ":fusion_evidence",
+        ":fusion_gate",
+        ":tune_fusion",
+    ],
+)
+
+iree_py_binary(
+    name = "served_gate_tool",
+    srcs = ["served_gate.py"],
+    main = "served_gate.py",
+    deps = [":served_gate"],
+)
+
+# Hardware-independent presubmit. Device measurements use served_gate_tool with
+# a local profile and the matching historical captures.
+test_suite(
+    name = "compiler_gate_tests",
+    tests = [
+        ":dispatch_delta_test",
+        ":fusion_gate_test",
+        ":served_experiment_test",
+        ":tune_fusion_test",
+        "//loom/binding/c/test/target/cmd:native_source_test",
+        "//loom/src/loom/analysis:kernel_fusion_policy_test",
+        "//loom/src/loom/target/reporting:format_test",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_broadcast",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_cache",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_forward",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_match",
+        "//loom/src/loom/transforms/kernel/test:launch_fusion_shared",
+        "//loom/src/loom/transforms/kernel/test:upstream_fixture_gate_test",
+        "//loom/src/loom/transforms/kernel/test:upstream_fusion_fixture",
     ],
 )

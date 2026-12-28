@@ -4,133 +4,159 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Offline gate for the untouched upstream-definition fusion fixture.
+"""Qualify every command in the unchanged upstream-style fixture on gfx908.
 
-The checked-in fixture package is compiled twice through the real command
-program path while its bytes are hashed, then a generated fused kernel source
-product is compiled for gfx908 and checked against target resource ceilings
-from the structured compile report.
+Run with the paths to loom-check, loom-compile and the fixture. Pass --report
+to write the compiler decisions and resource evidence as a JSON document.
 """
 
+import argparse
 import hashlib
 import json
 import pathlib
+import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
-LOOM_CHECK = pathlib.Path(sys.argv.pop(1)).resolve()
-LOOM_COMPILE = pathlib.Path(sys.argv.pop(1)).resolve()
-FIXTURE = pathlib.Path(sys.argv.pop(1)).resolve()
+# Minimum occupancy is the measured gfx908 tier for each specialized product.
+# Rejected pairs retain their two original dispatches.
+EXPECTED = {
+    "vertical_row": ("vertical", "none", 100),
+    "horizontal_row": ("horizontal", "none", 100),
+    "guarded_geometry": ("horizontal", "none", 80),
+    "unmatched_fallback": ("none", "barrier-conflict", 0),
+    "unproven_alias": ("none", "alias-conflict", 0),
+}
 
 
-def _file_digest(path: pathlib.Path) -> str:
-  return hashlib.sha256(path.read_bytes()).hexdigest()
+def run(*command, expected=0):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != expected:
+        raise AssertionError(result.stdout + result.stderr)
+    return result.stdout
 
 
-def _extract_kernel_product_output(actual_output: str) -> str:
-  lines = actual_output.splitlines()
-  start = 0
-  for index, line in enumerate(lines):
-    if "low.func.def" in line:
-      for closing in range(index + 1, len(lines)):
-        if lines[closing].strip() == "}":
-          start = closing + 1
-          break
-      break
-  module_lines = lines[start:]
-  while module_lines and not module_lines[0].strip():
-    module_lines.pop(0)
-  return "\n".join(module_lines) + "\n"
+def emit(check, root, name, package, target):
+    # Ask for the structured replacement of an empty expectation, then run
+    # that exact product through the checker again. Never update the fixture.
+    path = root / f"{name}-{target}.loom-test"
+    source = f"// RUN: emit command-program @{name} {target}\n{package}// ----\n"
+    path.write_text(source + "capture\n")
+    document = json.loads(run(check, "--json=all", path, expected=1))
+    (case,) = document["cases"]
+    if case["diagnostics"] or case["update_edit"]["kind"] != "replace_expected_output":
+        raise AssertionError(document)
+    output = case["update_edit"]["text"]
+    path.write_text(source + output)
+    run(check, path)
+    return output
 
 
 class UpstreamFixtureGateTest(unittest.TestCase):
-
-  def test_fixture_is_compiled_without_mutation_and_contained(self):
-    before = _file_digest(FIXTURE)
-    result = subprocess.run(
-        [str(LOOM_CHECK), str(FIXTURE)],
-        capture_output=True,
-        text=True,
-    )
-    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-    self.assertEqual(_file_digest(FIXTURE), before)
-
-  def test_generated_fused_kernel_contained_on_gfx908(self):
-    fixture_text = FIXTURE.read_text(encoding="utf-8")
-    cases = fixture_text.split("// ====")
-    guarded_case = None
-    for case in cases:
-      if "@guarded_geometry" in case:
-        guarded_case = case
-        break
-    self.assertIsNotNone(guarded_case)
-    run_index = guarded_case.index("// RUN:")
-    body_start = guarded_case.index("\n", run_index) + 1
-    golden_index = guarded_case.index("// ----")
-    package_ir = guarded_case[body_start:golden_index]
-    with tempfile.TemporaryDirectory() as directory:
-      root = pathlib.Path(directory)
-      probe = root / "guarded.loom-test"
-      probe.write_text(
-          "// RUN: emit command-program @guarded_geometry kernels\n"
-          + package_ir
-          + "// ----\n"
-          + "placeholder\n",
-          encoding="utf-8",
-      )
-      result = subprocess.run(
-          [str(LOOM_CHECK), str(probe)],
-          capture_output=True,
-          text=True,
-      )
-      self.assertNotEqual(result.returncode, 0)
-      actual_lines = []
-      in_actual = False
-      combined = result.stdout + "\n" + result.stderr
-      for line in combined.splitlines():
-        if line.startswith("+++ actual"):
-          in_actual = True
-          continue
-        if line.startswith("--- expected"):
-          in_actual = False
-          continue
-        if in_actual and line.startswith("+"):
-          actual_lines.append(line[1:])
-      self.assertTrue(actual_lines, combined)
-      module_text = _extract_kernel_product_output("\n".join(actual_lines))
-      self.assertIn("kernel.def", module_text)
-      module_path = root / "fused.loom"
-      module_path.write_text(module_text, encoding="utf-8")
-      report_path = root / "report.json"
-      output_path = root / "fused.o"
-      compile_result = subprocess.run(
-          [
-              str(LOOM_COMPILE),
-              str(module_path),
-              "--target=amdgpu:gfx908",
-              "--compile-report=details",
-              f"--compile-report-output={report_path}",
-              f"--output={output_path}",
-          ],
-          capture_output=True,
-          text=True,
-      )
-      self.assertEqual(compile_result.returncode, 0,
-                       compile_result.stdout + compile_result.stderr)
-      report = json.loads(report_path.read_text(encoding="utf-8"))
-      self.assertEqual(report["status"]["code"], 0)
-      self.assertGreaterEqual(report["entries"]["count"], 1)
-      for entry in report["entries"]["rows"]:
+    def compile_product(self, root, name, product, floor):
+        # A single planned product follows the command-program function.
+        match = re.search(r"(?m)^kernel.def retain @__launch_fusion_kernel_", product)
+        self.assertIsNotNone(match, product)
+        self.assertEqual(product.count("kernel.def "), 1)
+        source = root / f"{name}.loom"
+        source.write_text(product[match.start() :])
+        report_path = root / f"{name}.json"
+        artifact = root / f"{name}.o"
+        run(
+            ARGS.compiler,
+            source,
+            "--target=amdgpu:gfx908",
+            "--compile-report=details",
+            f"--compile-report-output={report_path}",
+            f"--output={artifact}",
+        )
+        self.assertGreater(artifact.stat().st_size, 0)
+        report = json.loads(report_path.read_text())
+        self.assertEqual(report["status"]["code"], 0)
+        self.assertEqual(report["target_family"], "amdgpu")
+        self.assertEqual(report["target_key"], "gfx908")
+        self.assertEqual(report["entries"]["count"], 1)
+        (entry,) = report["entries"]["rows"]
         resources = entry["target_resources"]
         self.assertTrue(resources["residency"]["launchable"])
-        self.assertGreater(resources["occupancy_percent"], 0)
-        self.assertLessEqual(resources["scalar"]["final"]["register_count"], 102)
-        self.assertLessEqual(resources["vector"]["final"]["register_count"], 256)
-        self.assertLessEqual(entry["local_memory_bytes"], 65536)
-        self.assertEqual(entry["allocation_spill_count"], 0)
+        self.assertGreaterEqual(resources["occupancy_percent"], floor)
+        self.assertIn(resources["scalar"]["final"]["register_count"], range(1, 103))
+        self.assertIn(resources["vector"]["final"]["register_count"], range(1, 257))
+        self.assertIn(entry["local_memory_bytes"], range(65537))
+        self.assertGreater(entry["instruction_count"], 0)
+        for key in (
+            "allocation_spill_count",
+            "allocation_spill_plan_count",
+            "allocation_materialized_spill_storage_bytes",
+            "allocation_materialized_spill_store_count",
+            "allocation_materialized_reload_count",
+        ):
+            self.assertEqual(entry[key], 0, key)
+        return {
+            "target": report["target_key"],
+            "occupancy_percent": resources["occupancy_percent"],
+            "limiting_resource": resources["limiting_resource"],
+            "sgpr": resources["scalar"]["final"]["register_count"],
+            "vgpr": resources["vector"]["final"]["register_count"],
+            "lds_bytes": entry["local_memory_bytes"],
+            "spills": entry["allocation_spill_count"],
+            "instructions": entry["instruction_count"],
+            "instruction_mix": entry["static_instruction_mix"],
+        }
+
+    def test_unchanged_fixture_and_every_decision(self):
+        original = ARGS.fixture.read_bytes()
+        run(ARGS.check, ARGS.fixture)
+        rows = {}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for case in original.decode().split("// ===="):
+                directive, _, rest = case.partition(
+                    "// RUN: with-checks emit command-program @"
+                )
+                name, _, body = rest.partition(" report\n")
+                self.assertIn(name, EXPECTED, directive)
+                self.assertNotIn(name, rows)
+                package, separator, _ = body.partition("// ----")
+                self.assertTrue(separator)
+                kind, reason, floor = EXPECTED[name]
+                report = emit(ARGS.check, root, name, package, "report")
+                (line,) = re.findall(
+                    r"(?m)^COMPILE-REPORT: fusion_row\[0\] (.*)$", report
+                )
+                decision = dict(field.split("=", 1) for field in line.split())
+                self.assertEqual(decision["kind"], kind)
+                self.assertEqual(decision["reason"], reason)
+                self.assertEqual(decision["fused"], "true" if floor else "false")
+                self.assertEqual(int(decision["launches_saved"]), int(bool(floor)))
+                self.assertEqual(report.count(": dispatch_direct "), 1 if floor else 2)
+                rows[name] = {"decision": decision}
+                if floor:
+                    self.assertGreater(int(decision["expected_savings_ns"]), 0)
+                    product = emit(ARGS.check, root, name, package, "kernels")
+                    rows[name]["resources"] = self.compile_product(
+                        root, name, product, floor
+                    )
+        self.assertEqual(rows.keys(), EXPECTED.keys())
+        self.assertEqual(ARGS.fixture.read_bytes(), original)
+        if ARGS.report:
+            ARGS.report.write_text(
+                json.dumps(
+                    {
+                        "fixture_sha256": hashlib.sha256(original).hexdigest(),
+                        "cases": rows,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
 
 
 if __name__ == "__main__":
-  unittest.main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("check", "compiler", "fixture"):
+        parser.add_argument(key, type=pathlib.Path)
+    parser.add_argument("--report", type=pathlib.Path)
+    ARGS, remaining = parser.parse_known_args()
+    unittest.main(argv=[__file__, *remaining])

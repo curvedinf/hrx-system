@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from tools.mi100 import c1_probe
+from tools.mi100 import c1_probe, served_gate, w1_w5_gate
 from tools.mi100 import tune_fusion as tune
 
 DIGEST = hashlib.sha256(b"x").hexdigest()
@@ -77,6 +77,7 @@ class TuningTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.key = {
+            "version": tune.VERSION,
             "package": "p",
             "names": NAMES,
             "models": ["input" + s for s in NAMES],
@@ -170,6 +171,13 @@ class TuningTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             data = c1_probe.probe(args, NAMES, None)
+        self.assertFalse(w1_w5_gate.validate_recorded_w1_w5(data)["accepted"])
+        diagnostic = w1_w5_gate.validate_recorded_w1_w5(
+            data, allow_greedy_diagnostic=True
+        )
+        self.assertTrue(diagnostic["accepted"], diagnostic["errors"])
+        self.assertTrue(diagnostic["diagnostic_only"])
+        self.assertEqual(data["w5_cold"][0]["median_ms_per_step"], 10)
         self.assertEqual(len(set(calls)), 32)
         self.assertEqual(len(tune.workload(data)["requests"]), 8)
         self.assertEqual(data["w1_warmed"][0]["median_decode_tok_s_per_stream"], 100)
@@ -245,6 +253,43 @@ class TuningTest(unittest.TestCase):
             write(manifest, dict(base, **change))
             with self.assertRaisesRegex(ValueError, "complete crossover"):
                 tune.select([d], self.key, 0)
+
+    def test_served_gate_keeps_history_and_goals_independent(self):
+        directory = self.crossover("vertical", 5)
+        profile = json.loads(json.dumps(tune.select([directory], self.key, 0)))
+        history = [results(98), results(102)]
+        report = served_gate.evaluate(profile, "p", history, require_fusion=True)
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["regression"]["passed"])
+        self.assertFalse(report["goal_progress"]["passed"])
+        self.assertEqual(report["historical"]["w5_decode_tok_s"], 100)
+        self.assertEqual(report["selected_summary"]["runs"], 2)
+        self.assertFalse(
+            served_gate.evaluate(profile, "p", history, require_targets=True)["passed"]
+        )
+        self.assertFalse(served_gate.evaluate(profile, "p", [results(110)])["passed"])
+        with self.assertRaisesRegex(ValueError, "wrong model package"):
+            served_gate.evaluate(profile, "other", history)
+        history[1]["corpus_sha256"] = "4" * 64
+        with self.assertRaisesRegex(ValueError, "historical workload"):
+            served_gate.evaluate(profile, "p", history)
+
+    def test_served_gate_rechecks_raw_inputs_and_unfused_fallback(self):
+        directory = self.crossover("horizontal", -2)
+        profile = json.loads(json.dumps(tune.select([directory], self.key, 0)))
+        self.assertTrue(served_gate.evaluate(profile, "p", [results(99)])["passed"])
+        self.assertFalse(
+            served_gate.evaluate(profile, "p", [results(99)], require_fusion=True)[
+                "passed"
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "selection disagrees"):
+            served_gate.evaluate(
+                dict(profile, selected="horizontal"), "p", [results(99)]
+            )
+        write(directory / "002-B" / "results.json", results(105))
+        with self.assertRaisesRegex(ValueError, "selection disagrees"):
+            served_gate.evaluate(profile, "p", [results(99)])
 
     def test_split_weights(self):
         first = Path("weights-00001-of-00002.gguf")

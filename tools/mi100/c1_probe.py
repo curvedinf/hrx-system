@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Frozen single-stream greedy C1 diagnostic for served_experiment.
+"""Frozen single-stream C1 greedy diagnostic for served_experiment.
 
 Run from the repository root in a Python environment with tokenizers.
 Each logical request spans four cooperating ranks. GPU sampling is owned
@@ -152,6 +152,8 @@ def probe(args, names, tokenizer):
         cached = [r["timings"]["cache_n"] for r in ranks]
         if min(cached) < 16384 if warm else any(cached):
             raise ValueError(f"{tag} unexpected cache lengths {cached}")
+        if generated < 2 or any(r["timings"]["predicted_ms"] <= 0 for r in ranks):
+            raise ValueError(f"{tag} has no timed decode steps")
         result = {
             "tag": tag,
             "fanout_wall_s": wall,
@@ -162,6 +164,9 @@ def probe(args, names, tokenizer):
             "median_prompt_ms": statistics.median(
                 r["timings"]["prompt_ms"] for r in ranks
             ),
+            "median_ms_per_step": statistics.median(
+                r["timings"]["predicted_ms"] / (generated - 1) for r in ranks
+            ),
             "median_decode_tok_s_per_stream": statistics.median(
                 (generated - 1) * 1000 / r["timings"]["predicted_ms"] for r in ranks
             ),
@@ -170,7 +175,7 @@ def probe(args, names, tokenizer):
         return {**result, "ranks": ranks}
 
     return {
-        "label": "single-stream greedy C1 diagnostic",
+        "label": "single-stream C1 greedy diagnostic",
         "source_revision": REVISION,
         "corpus_sha256": CORPUS_SHA256,
         "corpus_files": FILES,

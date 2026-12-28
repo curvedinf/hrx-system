@@ -6,7 +6,7 @@
 
 import unittest
 
-from tools.mi100.dispatch_delta import Event, align, compare
+from tools.mi100.dispatch_delta import Event, align, compare, decisions
 
 
 class DeltaTest(unittest.TestCase):
@@ -21,10 +21,77 @@ class DeltaTest(unittest.TestCase):
         self.assertEqual(report["baseline"]["gap_minus_overlap_ns"], 40)
         self.assertEqual(report["candidate"]["span_ns"], 190)
 
-    def test_vertical(self):
+    def report(self, first, second, kind, exchange):
+        row = {
+            "first_site": first,
+            "second_site": second,
+            "kind": kind,
+            "exchange": exchange,
+            "fused": True,
+        }
+        for prefix in ("first", "second"):
+            for axis, value in zip("xyz", self.a.grid):
+                row[f"{prefix}_grid_{axis}"] = value
+        return {"fusion": {"launches_saved": 1, "rows": [row]}}
+
+    def test_equal_grids_require_a_report_for_attribution(self):
         fused = self.f._replace(grid=self.a.grid)
-        rows = list(align([self.a, self.b._replace(grid=self.a.grid)], [fused]))
-        self.assertEqual(rows[0][0][0], "vertical")
+        before = [self.a, self.b._replace(grid=self.a.grid)]
+        self.assertEqual(list(align(before, [fused]))[0][0][0], "same-grid")
+        for kind, exchange in (("vertical", 1), ("horizontal", 4)):
+            selected = decisions(self.report(0, 1, kind, exchange))
+            (row,) = list(align(before, [fused], selected))
+            self.assertEqual(row[0][0], kind)
+            self.assertEqual(row[0][-1], exchange)
+        with self.assertRaisesRegex(ValueError, "exchange differs"):
+            list(align(before, [fused], decisions(self.report(0, 1, "horizontal", 0))))
+
+    def test_fusion_at_right_endpoint_keeps_intervening_work_separate(self):
+        a, b = self.a, self.b._replace(size=(128, 1, 1))
+        extra = a._replace(name="independent", ns=900)
+        other = extra._replace(name="other", grid=(1, 1, 1))
+        f = self.f._replace(size=b.size)
+        result = compare({1: [[a, extra, other, b]]}, {1: [[extra, other, f]]})
+        (pair,) = result["pairs"]
+        self.assertEqual(
+            (pair["distance"], pair["base_ns"], pair["candidate_ns"]), (3, 200, 190)
+        )
+        self.assertEqual(
+            (pair["size_a"], pair["size_b"], pair["size"]), (a.size, b.size, b.size)
+        )
+        with self.assertRaises(ValueError):
+            list(align([a, extra, other, b], [extra, other, f], distance=2))
+        with self.assertRaises(ValueError):
+            list(align([a, extra, other, b], [other, extra, f]))
+
+    def test_repeated_operations_fail_closed_without_selected_sites(self):
+        fused = self.f._replace(grid=self.a.grid)
+        before = [self.a, self.a, self.a]
+        after = [self.a, fused]
+        with self.assertRaisesRegex(ValueError, "2 possible"):
+            list(align(before, after))
+        selected = decisions(self.report(0, 2, "horizontal", 4))
+        (row,) = list(align(before, after, selected))
+        self.assertEqual(row[0][-2], 2)
+        with self.assertRaisesRegex(ValueError, "absent"):
+            list(align(before, after, {}))
+        selected[2]["first_grid_x"] = 13
+        with self.assertRaisesRegex(ValueError, "grid differs"):
+            list(align(before, after, selected))
+
+    def test_incomplete_or_ambiguous_decisions(self):
+        report = self.report(0, 1, "vertical", 1)
+        report["fusion"]["launches_saved"] = 2
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            decisions(report)
+        report["fusion"]["rows"] *= 2
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            decisions(report)
+
+    def test_invalid_interval_cannot_hide_in_the_sum(self):
+        for event in (self.a._replace(ns=float("nan")), self.a._replace(end=1)):
+            with self.assertRaisesRegex(ValueError, "invalid dispatch duration"):
+                compare({1: [[event, self.b]]}, {1: [[self.f]]})
 
     def test_misalignment_fails_closed(self):
         for seq in ([self.a], [self.b, self.a], [self.f._replace(grid=(6, 1, 1))]):
