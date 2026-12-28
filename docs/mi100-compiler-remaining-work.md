@@ -40,6 +40,12 @@ test. No end-to-end performance claim is made in this revision.
   programs; whether that covers compilation-plan reuse depends on what the
   plan item means, so that item stays open. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 12 CSE:** common-subexpression elimination hashes and compares the
+  two operands of a commutative binary operation as an unordered pair, so
+  identical expressions from inlined calls with swapped operands share one
+  result while noncommutative swaps remain distinct. Test:
+  `//loom/src/loom/transforms/cleanup:cse_test`,
+  `//loom/src/loom/transforms/cleanup/test:commutative_cse`.
 - **Phase 6 forwarding:** scalar and vector producer-store to consumer-load
   forwarding, multiple forwarded values, redundant-load elimination and dead
   producer-store elimination for intermediates proven private to a launch
@@ -86,7 +92,9 @@ Also landed but not sufficient to check an item: vector division and
 remainder by a uniform divisor reduce to a shift, a mask or an identity under
 the scalar rules' guards (`//loom/src/loom/ops/vector/test:integer_division`;
 signed divisors of unknown sign and non-power-of-two divisors still belong to
-the target lowering rules); scalar and static 32-bit vector shifted-mask patterns
+the target lowering rules, while signed 32/64-bit scalar and static vector
+division/remainder by power-of-two constants now expands to sign-bias shifts);
+scalar and static 32-bit vector shifted-mask patterns
 reduce to `bitfield.extractu` (`//loom/src/loom/ops/scalar/test:bitfield_canonicalize`,
 `//loom/src/loom/ops/vector/test:bitfield_canonicalize`), while wider carriers
 keep shift and mask because target contracts reject the bitfield form; affine
@@ -114,7 +122,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **22 of 239 task items checked**, 217
+Checklist status after this revision: **23 of 239 task items checked**, 216
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -330,7 +338,7 @@ hardware-qualifying those capabilities.
 
 **Status — Partial**
 
-- [ ] Broader common-subexpression elimination across inlined regions.
+- [x] Broader common-subexpression elimination across inlined regions.
 - [ ] Further loop-invariant code motion.
 - [ ] Symbolic address simplification.
 - [ ] Remaining integer division and remainder reductions.
