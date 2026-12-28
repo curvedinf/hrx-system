@@ -97,6 +97,18 @@ static bool loom_vector_query_all_exact_i64(const loom_rewriter_t* rewriter,
   return true;
 }
 
+static bool loom_vector_query_all_exact_raw_bits(
+    const loom_rewriter_t* rewriter, loom_value_id_t value_id,
+    int32_t bit_count, uint64_t* out_bits) {
+  loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value_id);
+  loom_value_facts_t element = {0};
+  if (!loom_vector_query_all_equal_element(&rewriter->fact_table->context,
+                                           facts, &element)) {
+    return false;
+  }
+  return loom_value_facts_as_exact_raw_bits(element, bit_count, out_bits);
+}
+
 static bool loom_vector_query_all_exact_float(const loom_rewriter_t* rewriter,
                                               loom_value_id_t value_id,
                                               double* out_value) {
@@ -1498,12 +1510,285 @@ static loom_combining_kind_t loom_vector_integer_arithmetic_kind(
   }
 }
 
+// (x << L) >>u R extracts static 32-bit lanes [R-L, 32-L) with zero
+// extension; the arithmetic form sign-extends the same field. Wider and
+// dynamic-shape carriers keep the shifts for target selection.
+static iree_status_t loom_vector_canonicalize_shifted_bitfield(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  if ((!loom_vector_shrsi_isa(op) && !loom_vector_shrui_isa(op)) ||
+      op->instance_flags != 0) {
+    return iree_ok_status();
+  }
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_op_const_results(op)[0]);
+  if (!loom_type_is_all_static(result_type)) {
+    return iree_ok_status();
+  }
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(result_type));
+  if (bit_count != 32) {
+    return iree_ok_status();
+  }
+  int64_t right_shift = 0;
+  if (!loom_vector_query_all_exact_i64(rewriter, loom_op_const_operands(op)[1],
+                                       &right_shift) ||
+      right_shift <= 0 || right_shift >= bit_count) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t shifted = loom_op_const_operands(op)[0];
+  const loom_op_t* left_op =
+      loom_rewriter_value_defining_op(rewriter, shifted);
+  if (!left_op || !loom_vector_shli_isa(left_op) ||
+      left_op->instance_flags != 0) {
+    return iree_ok_status();
+  }
+  int64_t left_shift = 0;
+  if (!loom_vector_query_all_exact_i64(
+          rewriter, loom_op_const_operands(left_op)[1], &left_shift) ||
+      left_shift <= 0 || left_shift > right_shift) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t source = loom_op_const_operands(left_op)[0];
+  if (!loom_type_equal(loom_module_value_type(rewriter->module, source),
+                       result_type)) {
+    return iree_ok_status();
+  }
+  const int64_t offset = right_shift - left_shift;
+  const int64_t width = bit_count - right_shift;
+  if (width <= 0 || offset < 0 || offset + width > bit_count) {
+    return iree_ok_status();
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* extract_op = NULL;
+  const bool signed_extract = loom_vector_shrsi_isa(op);
+  if (signed_extract) {
+    IREE_RETURN_IF_ERROR(loom_vector_bitfield_extracts_build(
+        &rewriter->builder, source, offset, width, result_type, op->location,
+        &extract_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_vector_bitfield_extractu_build(
+        &rewriter->builder, source, offset, width, result_type, op->location,
+        &extract_op));
+  }
+  loom_value_id_t replacement =
+      signed_extract ? loom_vector_bitfield_extracts_result(extract_op)
+                     : loom_vector_bitfield_extractu_result(extract_op);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+      op, rewriter, replacement));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
+// Extracts the non-constant operand when an ANDI applies |expected_mask|.
+static bool loom_vector_match_andi_mask(const loom_rewriter_t* rewriter,
+                                        const loom_op_t* op,
+                                        int32_t bit_count,
+                                        uint64_t expected_mask,
+                                        loom_value_id_t* out_value) {
+  if (!op || !loom_vector_andi_isa(op) || op->instance_flags != 0) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  uint64_t bits = 0;
+  if (loom_vector_query_all_exact_raw_bits(rewriter, operands[0], bit_count,
+                                           &bits) &&
+      bits == expected_mask) {
+    *out_value = operands[1];
+    return true;
+  }
+  if (loom_vector_query_all_exact_raw_bits(rewriter, operands[1], bit_count,
+                                           &bits) &&
+      bits == expected_mask) {
+    *out_value = operands[0];
+    return true;
+  }
+  return false;
+}
+
+// Matches one side of a bitfield-clearing OR: (base & ~target_mask).
+static bool loom_vector_match_bitfield_base(const loom_rewriter_t* rewriter,
+                                            loom_value_id_t value,
+                                            int32_t bit_count,
+                                            loom_value_id_t* out_base,
+                                            uint64_t* out_target_mask,
+                                            int64_t* out_offset,
+                                            int64_t* out_width) {
+  const loom_op_t* and_op = loom_rewriter_value_defining_op(rewriter, value);
+  if (!and_op || !loom_vector_andi_isa(and_op) ||
+      and_op->instance_flags != 0) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(and_op);
+  loom_value_id_t base = LOOM_VALUE_ID_INVALID;
+  uint64_t clear_mask = 0;
+  if (loom_vector_query_all_exact_raw_bits(rewriter, operands[0], bit_count,
+                                           &clear_mask)) {
+    base = operands[1];
+  } else if (loom_vector_query_all_exact_raw_bits(
+                 rewriter, operands[1], bit_count, &clear_mask)) {
+    base = operands[0];
+  } else {
+    return false;
+  }
+  const uint64_t all_ones = bit_count == 32 ? UINT32_MAX : UINT64_MAX;
+  const uint64_t target_mask = (~clear_mask) & all_ones;
+  if (target_mask == 0) {
+    return false;
+  }
+  const int trailing =
+      iree_math_count_trailing_zeros_u32((uint32_t)target_mask);
+  const uint64_t contiguous = target_mask >> trailing;
+  if (contiguous == 0 || (contiguous & (contiguous + 1)) != 0) {
+    return false;
+  }
+  const int64_t width = (int64_t)iree_math_floor_log2_u64(contiguous) + 1;
+  if (trailing + width > bit_count) {
+    return false;
+  }
+  *out_base = base;
+  *out_target_mask = target_mask;
+  *out_offset = trailing;
+  *out_width = width;
+  return true;
+}
+
+// Matches (field << offset) with an exact shift amount.
+static bool loom_vector_match_shli_offset(const loom_rewriter_t* rewriter,
+                                          loom_value_id_t value,
+                                          int64_t expected_offset,
+                                          loom_value_id_t* out_field) {
+  const loom_op_t* shift_op = loom_rewriter_value_defining_op(rewriter, value);
+  if (!shift_op || !loom_vector_shli_isa(shift_op) ||
+      shift_op->instance_flags != 0) {
+    return false;
+  }
+  int64_t amount = 0;
+  if (!loom_vector_query_all_exact_i64(
+          rewriter, loom_op_const_operands(shift_op)[1], &amount) ||
+      amount != expected_offset) {
+    return false;
+  }
+  *out_field = loom_op_const_operands(shift_op)[0];
+  return true;
+}
+
+// Matches the field side of a bitfield-clearing OR in either the
+// ((field & low_mask) << offset) or ((field << offset) & target_mask) form.
+static bool loom_vector_match_bitfield_field(
+    const loom_rewriter_t* rewriter, loom_value_id_t value, int32_t bit_count,
+    uint64_t target_mask, int64_t offset, int64_t width,
+    loom_value_id_t* out_field) {
+  const loom_op_t* op = loom_rewriter_value_defining_op(rewriter, value);
+  if (!op) {
+    return false;
+  }
+  // ((field << offset) & target_mask), or (field & low_mask) at offset zero.
+  loom_value_id_t shifted = LOOM_VALUE_ID_INVALID;
+  if (loom_vector_match_andi_mask(rewriter, op, bit_count, target_mask,
+                                  &shifted)) {
+    if (offset == 0) {
+      *out_field = shifted;
+      return true;
+    }
+    return loom_vector_match_shli_offset(rewriter, shifted, offset, out_field);
+  }
+  // ((field & low_mask) << offset).
+  if (!loom_vector_shli_isa(op) || op->instance_flags != 0) {
+    return false;
+  }
+  int64_t amount = 0;
+  if (!loom_vector_query_all_exact_i64(rewriter,
+                                       loom_op_const_operands(op)[1], &amount) ||
+      amount != offset || offset == 0) {
+    return false;
+  }
+  const uint64_t low_mask =
+      iree_math_mask_low_bits_u64(UINT64_MAX, (int32_t)width);
+  return loom_vector_match_andi_mask(rewriter,
+                                     loom_rewriter_value_defining_op(
+                                         rewriter, loom_op_const_operands(op)[0]),
+                                     bit_count, low_mask, out_field);
+}
+
+// Folds a masked clear-and-insert OR into vector.bitfield.insert. Only
+// static 32-bit vectors form the idiom; wider and dynamic carriers keep the
+// explicit bitwise operations.
+static iree_status_t loom_vector_canonicalize_bitfield_insert(
+    loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
+  *out_changed = false;
+  if (!loom_vector_ori_isa(op) || op->instance_flags != 0) {
+    return iree_ok_status();
+  }
+  const loom_type_t result_type = loom_module_value_type(
+      rewriter->module, loom_op_const_results(op)[0]);
+  if (!loom_type_is_all_static(result_type) ||
+      loom_scalar_type_bitwidth(loom_type_element_type(result_type)) != 32) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  for (int order = 0; order < 2; ++order) {
+    const loom_value_id_t base_value = operands[order];
+    const loom_value_id_t field_value = operands[1 - order];
+    loom_value_id_t base = LOOM_VALUE_ID_INVALID;
+    uint64_t target_mask = 0;
+    int64_t offset = 0;
+    int64_t width = 0;
+    if (!loom_vector_match_bitfield_base(rewriter, base_value, 32, &base,
+                                         &target_mask, &offset, &width)) {
+      continue;
+    }
+    loom_value_id_t field = LOOM_VALUE_ID_INVALID;
+    if (!loom_vector_match_bitfield_field(rewriter, field_value, 32,
+                                          target_mask, offset, width, &field)) {
+      continue;
+    }
+    if (!loom_type_equal(loom_module_value_type(rewriter->module, base),
+                         result_type) ||
+        loom_scalar_type_bitwidth(loom_type_element_type(
+            loom_module_value_type(rewriter->module, field))) < width) {
+      continue;
+    }
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t value_checkpoint =
+        loom_rewriter_value_checkpoint(rewriter);
+    loom_op_t* insert_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_vector_bitfield_insert_build(
+        &rewriter->builder, field, base, offset, width, result_type,
+        op->location, &insert_op));
+    loom_value_id_t replacement =
+        loom_vector_bitfield_insert_result(insert_op);
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &replacement, 1, value_checkpoint));
+    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
+        op, rewriter, replacement));
+    *out_changed = true;
+    return iree_ok_status();
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_canonicalize_binary_identity(
     loom_op_t* op, loom_rewriter_t* rewriter, bool* out_changed) {
   *out_changed = false;
 
   loom_type_t result_type = {0};
   if (!loom_vector_get_single_result_type(rewriter, op, &result_type)) {
+    return iree_ok_status();
+  }
+
+  IREE_RETURN_IF_ERROR(loom_vector_canonicalize_shifted_bitfield(
+      op, rewriter, out_changed));
+  if (*out_changed) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_canonicalize_bitfield_insert(
+      op, rewriter, out_changed));
+  if (*out_changed) {
     return iree_ok_status();
   }
   loom_scalar_type_t element_type = loom_type_element_type(result_type);

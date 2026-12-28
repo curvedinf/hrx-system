@@ -95,3 +95,164 @@ func.def @dynamic_shape(%words: vector<[%count]xi32>, %count: index) -> (vector<
   %field = vector.andi %shifted, %mask : vector<[%count]xi32>
   func.return %field : vector<[%count]xi32>
 }
+
+// ====
+
+// A field shifted to the high bits and shifted back is one signed or unsigned
+// 32-bit bitfield extraction in every static lane.
+func.def @shifted_field(%words: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %low_left = vector.splati 16 : vector<4xi32>
+  %low_right = vector.splati 16 : vector<4xi32>
+  %low_shifted = vector.shli %words, %low_left : vector<4xi32>
+  %low_sign_extended = vector.shrsi %low_shifted, %low_right : vector<4xi32>
+  %mid_left = vector.splati 8 : vector<4xi32>
+  %mid_right = vector.splati 20 : vector<4xi32>
+  %mid_shifted = vector.shli %words, %mid_left : vector<4xi32>
+  %mid_zero_extended = vector.shrui %mid_shifted, %mid_right : vector<4xi32>
+  func.return %low_sign_extended, %mid_zero_extended : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @shifted_field(%words: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %low_sign_extended = vector.bitfield.extracts %words {offset = 0, width = 16} : vector<4xi32> -> vector<4xi32>
+  %mid_zero_extended = vector.bitfield.extractu %words {offset = 12, width = 12} : vector<4xi32> -> vector<4xi32>
+  func.return %low_sign_extended, %mid_zero_extended : vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// A backwards shift range, a direct right shift, a wider carrier and a dynamic
+// lane shape keep their shifts.
+func.def @unmatched_shifted_field(%words: vector<4xi32>, %wide: vector<2xi64>, %dynamic: vector<[%count]xi32>, %count: index) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>) {
+  %past_left = vector.splati 20 : vector<4xi32>
+  %less_right = vector.splati 16 : vector<4xi32>
+  %past = vector.shli %words, %past_left : vector<4xi32>
+  %kept_past = vector.shrsi %past, %less_right : vector<4xi32>
+  %direct_right = vector.splati 24 : vector<4xi32>
+  %kept_direct = vector.shrsi %words, %direct_right : vector<4xi32>
+  %wide_left = vector.splati 8 : vector<2xi64>
+  %wide_right = vector.splati 16 : vector<2xi64>
+  %wide_shifted = vector.shli %wide, %wide_left : vector<2xi64>
+  %kept_wide = vector.shrsi %wide_shifted, %wide_right : vector<2xi64>
+  %dynamic_left = vector.splati 8 : vector<[%count]xi32>
+  %dynamic_right = vector.splati 16 : vector<[%count]xi32>
+  %dynamic_shifted = vector.shli %dynamic, %dynamic_left : vector<[%count]xi32>
+  %kept_dynamic = vector.shrsi %dynamic_shifted, %dynamic_right : vector<[%count]xi32>
+  func.return %kept_past, %kept_direct, %kept_wide, %kept_dynamic : vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>
+}
+
+// ----
+func.def @unmatched_shifted_field(%words: vector<4xi32>, %wide: vector<2xi64>, %dynamic: vector<[%count]xi32>, %count: index) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>) {
+  %past_left = vector.splati 20 : vector<4xi32>
+  %less_right = vector.splati 16 : vector<4xi32>
+  %past = vector.shli %words, %past_left : vector<4xi32>
+  %kept_past = vector.shrsi %past, %less_right : vector<4xi32>
+  %direct_right = vector.splati 24 : vector<4xi32>
+  %kept_direct = vector.shrsi %words, %direct_right : vector<4xi32>
+  %wide_left = vector.splati 8 : vector<2xi64>
+  %wide_right = vector.splati 16 : vector<2xi64>
+  %wide_shifted = vector.shli %wide, %wide_left : vector<2xi64>
+  %kept_wide = vector.shrsi %wide_shifted, %wide_right : vector<2xi64>
+  %dynamic_left = vector.splati 8 : vector<[%count]xi32>
+  %dynamic_right = vector.splati 16 : vector<[%count]xi32>
+  %dynamic_shifted = vector.shli %dynamic, %dynamic_left : vector<[%count]xi32>
+  %kept_dynamic = vector.shrsi %dynamic_shifted, %dynamic_right : vector<[%count]xi32>
+  func.return %kept_past, %kept_direct, %kept_wide, %kept_dynamic : vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>
+}
+
+// ====
+
+// Clearing a contiguous base field and OR-ing in a masked shift is one
+// bitfield insertion.
+func.def @bitfield_inserts(%base: vector<4xi32>, %field: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>) {
+  %clear8 = vector.splati -65281 : vector<4xi32>
+  %target8 = vector.splati 65280 : vector<4xi32>
+  %shift8 = vector.splati 8 : vector<4xi32>
+  %cleared8 = vector.andi %base, %clear8 : vector<4xi32>
+  %shifted_raw8 = vector.shli %field, %shift8 : vector<4xi32>
+  %shifted8 = vector.andi %shifted_raw8, %target8 : vector<4xi32>
+  %inserted8 = vector.ori %cleared8, %shifted8 : vector<4xi32>
+  %clear12 = vector.splati -16773121 : vector<4xi32>
+  %low12 = vector.splati 4095 : vector<4xi32>
+  %shift12 = vector.splati 12 : vector<4xi32>
+  %cleared12 = vector.andi %base, %clear12 : vector<4xi32>
+  %masked12 = vector.andi %field, %low12 : vector<4xi32>
+  %shifted12 = vector.shli %masked12, %shift12 : vector<4xi32>
+  %inserted12 = vector.ori %shifted12, %cleared12 : vector<4xi32>
+  %clear0 = vector.splati -16 : vector<4xi32>
+  %low0 = vector.splati 15 : vector<4xi32>
+  %cleared0 = vector.andi %base, %clear0 : vector<4xi32>
+  %masked0 = vector.andi %low0, %field : vector<4xi32>
+  %inserted0 = vector.ori %cleared0, %masked0 : vector<4xi32>
+  func.return %inserted8, %inserted12, %inserted0 : vector<4xi32>, vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @bitfield_inserts(%base: vector<4xi32>, %field: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>) {
+  %inserted8 = vector.bitfield.insert %field into %base {offset = 8, width = 8} : vector<4xi32>, vector<4xi32>
+  %inserted12 = vector.bitfield.insert %field into %base {offset = 12, width = 12} : vector<4xi32>, vector<4xi32>
+  %inserted0 = vector.bitfield.insert %field into %base {offset = 0, width = 4} : vector<4xi32>, vector<4xi32>
+  func.return %inserted8, %inserted12, %inserted0 : vector<4xi32>, vector<4xi32>, vector<4xi32>
+}
+
+// ====
+
+// An unmasked shifted value could pollute bits above the field, a
+// non-contiguous cleared mask is not one bitfield, and wider or dynamic
+// carriers keep the explicit bitwise operations.
+func.def @unmatched_bitfield_inserts(%base: vector<4xi32>, %field: vector<4xi32>, %wide_base: vector<2xi64>, %wide_field: vector<2xi64>, %dynamic_base: vector<[%count]xi32>, %dynamic_field: vector<[%count]xi32>, %count: index) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>) {
+  %clear8 = vector.splati -65281 : vector<4xi32>
+  %shift8 = vector.splati 8 : vector<4xi32>
+  %cleared8 = vector.andi %base, %clear8 : vector<4xi32>
+  %shifted_unmasked = vector.shli %field, %shift8 : vector<4xi32>
+  %unmasked = vector.ori %cleared8, %shifted_unmasked : vector<4xi32>
+  %clear_sparse = vector.splati -6 : vector<4xi32>
+  %low_sparse = vector.splati 5 : vector<4xi32>
+  %cleared_sparse = vector.andi %base, %clear_sparse : vector<4xi32>
+  %masked_sparse = vector.andi %field, %low_sparse : vector<4xi32>
+  %sparse = vector.ori %cleared_sparse, %masked_sparse : vector<4xi32>
+  %wide_clear = vector.splati -256 : vector<2xi64>
+  %wide_low = vector.splati 255 : vector<2xi64>
+  %wide_shift = vector.splati 8 : vector<2xi64>
+  %wide_cleared = vector.andi %wide_base, %wide_clear : vector<2xi64>
+  %wide_masked = vector.andi %wide_field, %wide_low : vector<2xi64>
+  %wide_shifted = vector.shli %wide_masked, %wide_shift : vector<2xi64>
+  %wide_inserted = vector.ori %wide_cleared, %wide_shifted : vector<2xi64>
+  %dynamic_clear = vector.splati -256 : vector<[%count]xi32>
+  %dynamic_low = vector.splati 255 : vector<[%count]xi32>
+  %dynamic_shift = vector.splati 8 : vector<[%count]xi32>
+  %dynamic_cleared = vector.andi %dynamic_base, %dynamic_clear : vector<[%count]xi32>
+  %dynamic_masked = vector.andi %dynamic_field, %dynamic_low : vector<[%count]xi32>
+  %dynamic_shifted = vector.shli %dynamic_masked, %dynamic_shift : vector<[%count]xi32>
+  %dynamic_inserted = vector.ori %dynamic_cleared, %dynamic_shifted : vector<[%count]xi32>
+  func.return %unmasked, %sparse, %wide_inserted, %dynamic_inserted : vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>
+}
+
+// ----
+func.def @unmatched_bitfield_inserts(%base: vector<4xi32>, %field: vector<4xi32>, %wide_base: vector<2xi64>, %wide_field: vector<2xi64>, %dynamic_base: vector<[%count]xi32>, %dynamic_field: vector<[%count]xi32>, %count: index) -> (vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>) {
+  %clear8 = vector.splati -65281 : vector<4xi32>
+  %shift8 = vector.splati 8 : vector<4xi32>
+  %cleared8 = vector.andi %base, %clear8 : vector<4xi32>
+  %shifted_unmasked = vector.shli %field, %shift8 : vector<4xi32>
+  %unmasked = vector.ori %cleared8, %shifted_unmasked : vector<4xi32>
+  %clear_sparse = vector.splati -6 : vector<4xi32>
+  %low_sparse = vector.splati 5 : vector<4xi32>
+  %cleared_sparse = vector.andi %base, %clear_sparse : vector<4xi32>
+  %masked_sparse = vector.andi %field, %low_sparse : vector<4xi32>
+  %sparse = vector.ori %cleared_sparse, %masked_sparse : vector<4xi32>
+  %wide_clear = vector.splati -256 : vector<2xi64>
+  %wide_low = vector.splati 255 : vector<2xi64>
+  %wide_shift = vector.splati 8 : vector<2xi64>
+  %wide_cleared = vector.andi %wide_base, %wide_clear : vector<2xi64>
+  %wide_masked = vector.andi %wide_field, %wide_low : vector<2xi64>
+  %wide_shifted = vector.shli %wide_masked, %wide_shift : vector<2xi64>
+  %wide_inserted = vector.ori %wide_cleared, %wide_shifted : vector<2xi64>
+  %dynamic_clear = vector.splati -256 : vector<[%count]xi32>
+  %dynamic_low = vector.splati 255 : vector<[%count]xi32>
+  %dynamic_shift = vector.splati 8 : vector<[%count]xi32>
+  %dynamic_cleared = vector.andi %dynamic_base, %dynamic_clear : vector<[%count]xi32>
+  %dynamic_masked = vector.andi %dynamic_field, %dynamic_low : vector<[%count]xi32>
+  %dynamic_shifted = vector.shli %dynamic_masked, %dynamic_shift : vector<[%count]xi32>
+  %dynamic_inserted = vector.ori %dynamic_cleared, %dynamic_shifted : vector<[%count]xi32>
+  func.return %unmasked, %sparse, %wide_inserted, %dynamic_inserted : vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<[%count]xi32>
+}

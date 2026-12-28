@@ -1755,6 +1755,66 @@ iree_status_t loom_scalar_xori_canonicalize(loom_op_t* op,
                 : iree_ok_status();
 }
 
+// Recognizes a field shifted to the top of a 32-bit word and shifted back
+// into the result. (x << L) >>u R extracts bits [R-L, 32-L) and zero-extends
+// them; an arithmetic right shift sign-extends the same field.
+static iree_status_t loom_scalar_canonicalize_shifted_bitfield(
+    loom_op_t* op, loom_rewriter_t* rewriter, int64_t right_shift,
+    const loom_type_t type, bool* out_changed) {
+  *out_changed = false;
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (bit_count != 32 || !loom_scalar_op_has_no_instance_flags(op) ||
+      right_shift <= 0 || right_shift >= bit_count) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t shifted = loom_op_const_operands(op)[0];
+  const loom_op_t* left_op = loom_rewriter_value_defining_op(rewriter, shifted);
+  if (!left_op || !loom_scalar_shli_isa(left_op) ||
+      !loom_scalar_op_has_no_instance_flags(left_op)) {
+    return iree_ok_status();
+  }
+  int64_t left_shift = 0;
+  if (!loom_scalar_query_exact_i64(rewriter, loom_scalar_shli_rhs(left_op),
+                                   &left_shift) ||
+      left_shift <= 0 || left_shift > right_shift) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t source = loom_scalar_shli_lhs(left_op);
+  if (!loom_type_equal(loom_module_value_type(rewriter->module, source),
+                       type)) {
+    return iree_ok_status();
+  }
+  const int64_t offset = right_shift - left_shift;
+  const int64_t width = bit_count - right_shift;
+  if (width <= 0 || offset < 0 || offset + width > bit_count) {
+    return iree_ok_status();
+  }
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t value_checkpoint =
+      loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* extract_op = NULL;
+  const bool signed_extract = loom_scalar_shrsi_isa(op);
+  if (signed_extract) {
+    IREE_RETURN_IF_ERROR(loom_scalar_bitfield_extracts_build(
+        &rewriter->builder, source, offset, width, type, op->location,
+        &extract_op));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_scalar_bitfield_extractu_build(
+        &rewriter->builder, source, offset, width, type, op->location,
+        &extract_op));
+  }
+  loom_value_id_t replacement =
+      signed_extract ? loom_scalar_bitfield_extracts_result(extract_op)
+                     : loom_scalar_bitfield_extractu_result(extract_op);
+  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, &replacement, 1, value_checkpoint));
+  IREE_RETURN_IF_ERROR(loom_scalar_replace_single_result_with_value(
+      op, rewriter, replacement));
+  *out_changed = true;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_scalar_right_shift_canonicalize(
     loom_op_t* op, loom_rewriter_t* rewriter) {
   const loom_value_id_t lhs = loom_op_const_operands(op)[0];
@@ -1764,6 +1824,14 @@ static iree_status_t loom_scalar_right_shift_canonicalize(
   const bool has_amount = loom_scalar_query_exact_i64(rewriter, rhs, &amount);
   if (has_amount && amount == 0) {
     return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
+  }
+  if (has_amount && loom_scalar_shift_amount_is_valid(type, amount)) {
+    bool bitfield_changed = false;
+    IREE_RETURN_IF_ERROR(loom_scalar_canonicalize_shifted_bitfield(
+        op, rewriter, amount, type, &bitfield_changed));
+    if (bitfield_changed) {
+      return iree_ok_status();
+    }
   }
   if (loom_scalar_shrsi_isa(op) &&
       loom_scalar_value_facts_are_non_negative(rewriter, lhs)) {
