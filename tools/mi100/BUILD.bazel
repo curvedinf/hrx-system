@@ -158,14 +158,22 @@ iree_py_binary(
     deps = [":tune_fusion"],
 )
 
+iree_py_library(
+    name = "verified_decode",
+    srcs = ["verified_decode.py"],
+    deps = [":fusion_evidence"],
+)
+
 iree_py_test(
     name = "tune_fusion_test",
     srcs = ["tune_fusion_test.py"],
     main = "tune_fusion_test.py",
     deps = [
         ":c1_probe",
+        ":fusion_gate",
         ":served_gate",
         ":tune_fusion",
+        ":verified_decode",
         ":w1_w5_gate",
     ],
 )
@@ -176,6 +184,7 @@ iree_py_library(
     deps = [
         ":fusion_evidence",
         ":fusion_gate",
+        ":served_experiment",
         ":tune_fusion",
     ],
 )
@@ -235,11 +244,13 @@ test_suite(
     tests = [
         ":dispatch_delta_test",
         ":fusion_gate_test",
+        ":kernel_resource_test",
         ":served_experiment_test",
         ":tune_fusion_test",
         ":tune_kernel_test",
         "//loom/binding/c/test/target/cmd:native_source_test",
         "//loom/src/loom/analysis:kernel_fusion_policy_test",
+        "//loom/src/loom/target/arch/amdgpu/test/source_low:packed_word_alignment",
         "//loom/src/loom/target/reporting:format_test",
         "//loom/src/loom/transforms/kernel/test:launch_fusion",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_broadcast",
@@ -247,7 +258,10 @@ test_suite(
         "//loom/src/loom/transforms/kernel/test:launch_fusion_forward",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_match",
         "//loom/src/loom/transforms/kernel/test:launch_fusion_shared",
+        "//loom/src/loom/transforms/kernel/test:state_recurrence",
         "//loom/src/loom/transforms/kernel/test:upstream_fixture_gate_test",
         "//loom/src/loom/transforms/kernel/test:upstream_fusion_fixture",
+        "//loom/src/loom/transforms/loop/test:shared_reduction",
+        "//loom/src/loom/transforms/scf/test:masked_recurrence",
     ],
 )

@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from tools.mi100 import c1_probe, served_gate, w1_w5_gate
+from tools.mi100 import c1_probe, fusion_gate, served_gate, verified_decode, w1_w5_gate
 from tools.mi100 import tune_fusion as tune
 
 DIGEST = hashlib.sha256(b"x").hexdigest()
@@ -290,6 +290,62 @@ class TuningTest(unittest.TestCase):
         write(directory / "002-B" / "results.json", results(105))
         with self.assertRaisesRegex(ValueError, "selection disagrees"):
             served_gate.evaluate(profile, "p", [results(99)])
+
+    def test_verified_outputs_are_never_counted_as_conventional_decode(self):
+        data = results()
+        with self.assertRaisesRegex(ValueError, "no verified"):
+            verified_decode.report(data)
+        ranks = data["w5_cold"][0]["ranks"]
+        for rank in ranks:
+            rank["timings"].update(
+                verification_steps=4,
+                timed_output_n=8,
+                timed_draft_n_accepted=3,
+                draft_n=8,
+                draft_n_accepted=4,
+            )
+        with self.assertRaisesRegex(ValueError, "speculative"):
+            fusion_gate.extract_metrics(data)
+        (row,) = verified_decode.report(data)["requests"]
+        self.assertEqual(row["delivered_tok_s"], 80)
+        self.assertEqual(row["accepted_draft_tok_s"], 30)
+        self.assertEqual(row["request_acceptance"], 0.5)
+        ranks[1]["timings"]["timed_draft_n_accepted"] = 2
+        with self.assertRaisesRegex(ValueError, "ranks disagree"):
+            verified_decode.report(data)
+        ranks[1]["timings"].pop("verification_steps")
+        with self.assertRaisesRegex(ValueError, "missing verification clock"):
+            verified_decode.report(data)
+
+    def test_placement_comparison_keeps_fusion_constant(self):
+        directory = self.crossover("both", 7)
+        manifest = json.loads((directory / "manifest.json").read_text())
+        manifest["arms"] = {
+            a: {"server": self.key["server"], "mode": "both", "control_bytes": v}
+            for a, v in (("A", 0), ("B", 256))
+        }
+        write(directory / "manifest.json", manifest)
+        for i, label in enumerate("ABBA"):
+            path = directory / f"{i:03d}-{label}" / "run.json"
+            run = json.loads(path.read_text())
+            run["mode"] = "both"
+            run["command"][3] = "--launch_fusion=both"
+            if label == "B":
+                run["command"].insert(4, "--collective_control_bytes=256")
+            write(path, run)
+        report = served_gate.compare_arms(directory, self.key)
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["control"]["runs"], 2)
+        self.assertGreater(report["regression"]["ratios"]["w5_prefill_tok_s"], 1)
+        self.assertFalse(
+            served_gate.compare_arms(directory, self.key, require_targets=True)[
+                "passed"
+            ]
+        )
+        manifest["arms"]["B"]["stripe_bytes"] = 65536
+        write(directory / "manifest.json", manifest)
+        with self.assertRaises(ValueError):
+            served_gate.compare_arms(directory, self.key)
 
     def test_split_weights(self):
         first = Path("weights-00001-of-00002.gguf")

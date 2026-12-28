@@ -18,7 +18,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from tools.mi100 import fusion_gate, tune_fusion
+from tools.mi100 import fusion_gate, served_experiment, tune_fusion
 from tools.mi100.fusion_evidence import require, workload
 
 
@@ -54,6 +54,11 @@ def summary(runs):
         **{
             k: statistics.median(row[k] for row in runs)
             for k in ("boot_s", "first_request_s", "kernels")
+        },
+        **{
+            key: statistics.median(row[key] for row in runs)
+            for key in ("boot_peak_host_kib", "peak_host_kib")
+            if all(key in row for row in runs)
         },
         "gpu_samples": sum(
             sum(gpu["samples"] for gpu in row["gpus"].values()) for row in runs
@@ -125,15 +130,104 @@ def evaluate(
     }
 
 
+def compare_arms(directory, key, *, require_targets=False):
+    """Score a crossover without confounding the arm with its fusion setting."""
+    manifest = json.loads((directory / "manifest.json").read_text())
+    order, arms = manifest["order"], manifest["arms"]
+    require(
+        manifest["kind"] == "c1"
+        and manifest["package"] == key["package"]
+        and set(arms) == {"A", "B"}
+        and len(order) >= 4
+        and order == served_experiment.orders(len(order) // 4)
+        and manifest["sha256"] == key["sha256"],
+        "not a balanced same-workload crossover",
+    )
+    require(
+        all(
+            max(stamp[-2:]) <= (directory / "manifest.json").stat().st_mtime_ns
+            for stamp in key["weights"].values()
+        ),
+        "weights changed since the experiment started",
+    )
+    runs = {"A": [], "B": []}
+    reference = None
+    for i, arm in enumerate(order):
+        spec = arms[arm]
+        require(
+            spec["mode"] in served_experiment.MODES and spec["mode"] != "legacy",
+            "expected explicit launch controls",
+        )
+        placement = served_experiment.placement_flags(
+            spec["control_bytes"], spec.get("stripe_bytes", 0), spec.get("slots", 0)
+        )
+        identity, row = tune_fusion.read_observation(
+            directory / f"{i:03d}-{arm}",
+            dict(key, server=spec["server"]),
+            placement=placement,
+        )
+        require(row["mode"] == spec["mode"], "unexpected fusion setting")
+        if reference is None:
+            reference = identity
+        require(reference == identity, "workload or output disagreement")
+        runs[arm].append(row)
+    a, b = summary(runs["A"]), summary(runs["B"])
+    comparison = fusion_gate.compare_metrics(b["metrics"], a["metrics"])
+    targets = {k: 400 if "decode" in k else 4000 for k in b["metrics"]}
+    goals = fusion_gate.compare_metrics(b["metrics"], targets)
+    return {
+        "package": key["package"],
+        "order": order,
+        "arms": arms,
+        "server_sha256": {a: key["sha256"][s["server"]] for a, s in arms.items()},
+        "caps_w": [cap / 1e6 for cap in key["caps"].values()],
+        "corpus_sha256": reference["corpus_sha256"],
+        "matched_requests": len(reference["requests"]),
+        "control": a,
+        "candidate": b,
+        "regression": comparison,
+        "goal_progress": goals,
+        "passed": comparison["passed"] and (goals["passed"] or not require_targets),
+    }
+
+
+def compare_experiment(args):
+    manifest = json.loads((args.experiment / "manifest.json").read_text())
+    # Recheck all input identities. An old record or a copied profile cannot
+    # silently stand in for the binary that was actually loaded.
+    args.server = Path(manifest["arms"]["A"]["server"])
+    key = tune_fusion.fingerprint(args)
+    for arm in ("A", "B"):
+        binary = Path(manifest["arms"][arm]["server"])
+        key["sha256"][str(binary)] = served_experiment.digest(binary)
+    return compare_arms(args.experiment, key, require_targets=args.require_targets)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--package", required=True)
-    ap.add_argument("--profile", type=Path, required=True)
-    ap.add_argument("--baseline", type=Path, nargs="+", required=True)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--profile", type=Path)
+    mode.add_argument("--experiment", type=Path)
+    ap.add_argument("--devices", type=Path)
+    ap.add_argument("--probe", type=Path)
+    ap.add_argument("--baseline", type=Path, nargs="+")
     ap.add_argument("--require-fusion", action="store_true")
     ap.add_argument("--require-targets", action="store_true")
     args = ap.parse_args()
     try:
+        if args.experiment:
+            require(
+                args.devices
+                and args.probe
+                and not args.baseline
+                and not args.require_fusion,
+                "experiment comparison requires devices and probe only",
+            )
+            report = compare_experiment(args)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0 if report["passed"] else 1
+        require(args.baseline, "profile comparison requires a historical baseline")
         require(
             len({p.resolve() for p in args.baseline}) == len(args.baseline),
             "duplicate historical capture",

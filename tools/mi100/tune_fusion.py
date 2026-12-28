@@ -36,8 +36,9 @@ except ModuleNotFoundError as error:
     import served_experiment
     from fusion_evidence import positive, require, sha256, telemetry, workload
 
-CANDIDATES = ("horizontal", "vertical", "both")
-VERSION = 1
+CANDIDATES = ("horizontal", "vertical", "both", "overlap", "both-overlap")
+# Version 2 computes prefill as the median of per-request rates.
+VERSION = 2
 
 
 def weight_files(path):
@@ -88,7 +89,7 @@ def fingerprint(args):
     }
 
 
-def read_observation(directory, key):
+def read_observation(directory, key, *, placement=()):
     report = json.loads((directory / "run.json").read_text())
     results = fusion_gate.load_results(directory / "results.json")
     mode = report["mode"]
@@ -98,7 +99,11 @@ def read_observation(directory, key):
         and command[:2] == [key["server"], "--devices=" + key["devices"]]
         and command[2].startswith("--listen=127.0.0.1:")
         and command[3:]
-        == ["--launch_fusion=" + mode, *("--model=" + p for p in key["models"])]
+        == [
+            "--launch_fusion=" + mode,
+            *placement,
+            *("--model=" + p for p in key["models"]),
+        ]
         and results["models"] == key["names"]
         and sha256(report["answer_sha256"]),
         "wrong compiler, rank inputs or launch options",
@@ -121,6 +126,11 @@ def read_observation(directory, key):
         "first_request_s": report["first_request_s"],
         "kernels": sum(c["kernels"] for c in compilation),
         "gpus": telemetry(directory, report, key["caps"]),
+        **{
+            name: report[name]
+            for name in ("boot_peak_host_kib", "peak_host_kib")
+            if name in report and positive(report[name])
+        },
     }
 
 

@@ -54,6 +54,16 @@ class FusionGateTest(unittest.TestCase):
             metrics["shared_prefix_prefill_tok_s"], 17524 / 31.44, places=2
         )
 
+    def test_prefill_uses_each_prompts_own_duration(self):
+        data = _results(30.0, 5000.0, 28.0, 27.0)
+        for row, tokens, ms in zip(
+            data["w5_cold"], [1000, 4000, 12000], [2000, 1000, 6000]
+        ):
+            row.update(prompt_tokens=tokens, median_prompt_ms=ms)
+        for _ in range(3):
+            self.assertEqual(extract_metrics(data)["w5_prefill_tok_s"], 2000)
+            data["w5_cold"].append(data["w5_cold"].pop(0))
+
     def test_rejects_regression(self):
         baseline = extract_metrics(_results(30.0, 5000.0, 28.0, 27.0))
         candidate = extract_metrics(_results(29.0, 5100.0, 29.0, 28.0))

@@ -24,7 +24,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MODES = ("off", "analyze", "horizontal", "vertical", "both", "legacy")
+MODES = (
+    "off",
+    "analyze",
+    "horizontal",
+    "vertical",
+    "both",
+    "overlap",
+    "both-overlap",
+    "legacy",
+)
 
 
 def digest(path):
@@ -129,7 +138,42 @@ def stop(process):
             process.wait()
 
 
-def run(args, directory, server_path, mode, models, names, monitors):
+def placement_flags(control_bytes, stripe_bytes=0, slots=0):
+    for value in (control_bytes, stripe_bytes, slots):
+        if type(value) is not int or not 0 <= value < 2**31:
+            raise ValueError("invalid collective memory size")
+    if (stripe_bytes or slots) and not control_bytes:
+        raise ValueError("striping or slots require a control prefix")
+    if slots > 64:
+        raise ValueError("too many collective slots")
+    return [
+        f"--collective_{name}_bytes={value}"
+        for name, value in (("control", control_bytes), ("stripe", stripe_bytes))
+        if value
+    ] + ([f"--collective_slots={slots}"] if slots else [])
+
+
+def peak_host_kib(pid):
+    # Linux process high-water mark at registration, before model warmup.
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1])
+    raise RuntimeError("missing process memory high-water mark")
+
+
+def run(
+    args,
+    directory,
+    server_path,
+    mode,
+    models,
+    names,
+    monitors,
+    *,
+    control_bytes=0,
+    stripe_bytes=0,
+    slots=0,
+):
     directory.mkdir()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -138,6 +182,7 @@ def run(args, directory, server_path, mode, models, names, monitors):
     cmd = [str(server_path), f"--devices={args.devices}", f"--listen={address}"]
     if mode != "legacy":
         cmd.append("--launch_fusion=" + mode)
+    cmd.extend(placement_flags(control_bytes, stripe_bytes, slots))
     cmd.extend("--model=" + str(path) for path in models)
     report = {"mode": mode, "server_sha256": digest(server_path), "command": cmd}
     with (directory / "serve.log").open("wb") as log:
@@ -146,6 +191,7 @@ def run(args, directory, server_path, mode, models, names, monitors):
         )
         try:
             report.update(check_ready(base, server, names, args.timeout))
+            report["boot_peak_host_kib"] = peak_host_kib(server.pid)
             report["gpu_start"] = snapshot(monitors)
             start = time.monotonic()
             report["answer_sha256"] = coherence(base, names, args.timeout)
@@ -198,6 +244,7 @@ def run(args, directory, server_path, mode, models, names, monitors):
                     finally:
                         stop(probe)
             report["gpu_end"] = snapshot(monitors)
+            report["peak_host_kib"] = peak_host_kib(server.pid)
             (directory / "run.json").write_text(json.dumps(report, indent=2) + "\n")
             return report
         finally:
@@ -236,6 +283,20 @@ def experiment(args):
         "A": ((args.reference or args.server).resolve(), args.baseline_mode),
         "B": (args.server.resolve(), args.candidate_mode),
     }
+    control = {
+        "A": getattr(args, "baseline_control_bytes", 0),
+        "B": getattr(args, "candidate_control_bytes", 0),
+    }
+    stripes = {
+        "A": getattr(args, "baseline_stripe_bytes", 0),
+        "B": getattr(args, "candidate_stripe_bytes", 0),
+    }
+    slots = {
+        "A": getattr(args, "baseline_slots", 0),
+        "B": getattr(args, "candidate_slots", 0),
+    }
+    for arm in variants:
+        placement_flags(control[arm], stripes[arm], slots[arm])
     order = orders(args.blocks)
     hashes = input_hashes(
         args.devices, models, [v[0] for v in variants.values()], args.probe
@@ -246,6 +307,16 @@ def experiment(args):
             {
                 "package": args.package,
                 "order": order,
+                "arms": {
+                    arm: {
+                        "server": str(server),
+                        "mode": mode,
+                        "control_bytes": control[arm],
+                        "stripe_bytes": stripes[arm],
+                        "slots": slots[arm],
+                    }
+                    for arm, (server, mode) in variants.items()
+                },
                 "sha256": hashes,
                 "kind": "c1" if args.probe else "smoke",
             },
@@ -256,7 +327,14 @@ def experiment(args):
     answers = set()
     for i, label in enumerate(order):
         directory = args.output / f"{i:03d}-{label}"
-        report = run(args, directory, *variants[label], models, names, monitors)
+        kwargs = {"control_bytes": control[label]} if control[label] else {}
+        if stripes[label]:
+            kwargs["stripe_bytes"] = stripes[label]
+        if slots[label]:
+            kwargs["slots"] = slots[label]
+        report = run(
+            args, directory, *variants[label], models, names, monitors, **kwargs
+        )
         answers.add(report["answer_sha256"])
         if len(answers) != 1:
             raise RuntimeError("known answer changed between runs")
@@ -277,6 +355,12 @@ def main():
     ap.add_argument("--reference", type=Path)
     ap.add_argument("--baseline-mode", choices=MODES, default="off")
     ap.add_argument("--candidate-mode", choices=MODES, default="both")
+    ap.add_argument("--baseline-control-bytes", type=int, default=0)
+    ap.add_argument("--candidate-control-bytes", type=int, default=0)
+    ap.add_argument("--baseline-stripe-bytes", type=int, default=0)
+    ap.add_argument("--candidate-stripe-bytes", type=int, default=0)
+    ap.add_argument("--baseline-slots", type=int, default=0)
+    ap.add_argument("--candidate-slots", type=int, default=0)
     ap.add_argument(
         "--package", required=True, help="rank directory prefix, e.g. ep4r40"
     )

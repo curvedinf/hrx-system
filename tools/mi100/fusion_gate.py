@@ -17,19 +17,28 @@ def _median(values):
     return statistics.median(values)
 
 
-def _w5_prompt_tokens(results):
-    runs = results["w5_cold"]
-    return runs[0]["prompt_tokens"]
-
-
 def extract_metrics(results):
     """Returns served decode/prefill metrics from a probe results document."""
     w5 = results["w5_cold"]
     w1_warm = results["w1_warmed"]
     prefix = results["w1_warm_prefix"]
+    for row in (results.get("warmup_short", {}), *w5, prefix, *w1_warm):
+        for rank in row.get("ranks", ()):
+            if {
+                "draft_n",
+                "draft_n_accepted",
+                "verification_steps",
+                "timed_draft_n_accepted",
+                "timed_output_n",
+            }.intersection(rank["timings"]):
+                raise ValueError(
+                    "verified outputs require a separate speculative report"
+                )
     w5_decode = _median([run["median_decode_tok_s_per_stream"] for run in w5])
-    w5_prompt_ms = _median([run["median_prompt_ms"] for run in w5])
-    w5_prefill = _w5_prompt_tokens(results) / (w5_prompt_ms / 1000.0)
+    # Each prompt has a different length. Keep its count and duration paired.
+    w5_prefill = _median(
+        [run["prompt_tokens"] * 1000.0 / run["median_prompt_ms"] for run in w5]
+    )
     w1_decode = _median([run["median_decode_tok_s_per_stream"] for run in w1_warm])
     prefix_prefill = prefix["prompt_tokens"] / (prefix["median_prompt_ms"] / 1000.0)
     prefix_decode = prefix["median_decode_tok_s_per_stream"]
