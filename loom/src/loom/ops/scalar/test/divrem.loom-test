@@ -152,3 +152,112 @@ func.def @signed_multiple_remainders(%byte_input: i8, %half_input: i16, %word_in
   %wide_remainder = scalar.constant 0 : i64
   func.return %byte_remainder, %half_remainder, %word_remainder, %wide_remainder, %word_quotient, %wide_quotient : i8, i16, i32, i64, i32, i64
 }
+
+// ====
+
+// A signed power-of-two divisor uses the sign bias and arithmetic shift.
+// Negative divisors negate the quotient; remainder subtractions keep the
+// dividend sign regardless of divisor sign.
+func.def @signed_power_of_two_divisor(%value: i32, %wide: i64) -> (i32, i32, i32, i32, i32, i32, i64, i64) {
+  %eight = scalar.constant 8 : i32
+  %negative_eight = scalar.constant -8 : i32
+  %minimum = scalar.constant -2147483648 : i32
+  %q8 = scalar.divsi %value, %eight : i32
+  %r8 = scalar.remsi %value, %eight : i32
+  %qneg = scalar.divsi %value, %negative_eight : i32
+  %rneg = scalar.remsi %value, %negative_eight : i32
+  %qmin = scalar.divsi %value, %minimum : i32
+  %rmin = scalar.remsi %value, %minimum : i32
+  %wide_eight = scalar.constant 8 : i64
+  %wq = scalar.divsi %wide, %wide_eight : i64
+  %wr = scalar.remsi %wide, %wide_eight : i64
+  func.return %q8, %r8, %qneg, %rneg, %qmin, %rmin, %wq, %wr : i32, i32, i32, i32, i32, i32, i64, i64
+}
+
+// ----
+func.def @signed_power_of_two_divisor(%value: i32, %wide: i64) -> (i32, i32, i32, i32, i32, i32, i64, i64) {
+  %81 = scalar.constant 31 : i32
+  %82 = scalar.shrsi %value, %81 : i32
+  %83 = scalar.constant 7 : i32
+  %84 = scalar.andi %82, %83 : i32
+  %85 = scalar.addi %value, %84 : i32
+  %86 = scalar.constant 3 : i32
+  %q8 = scalar.shrsi %85, %86 : i32
+  %72 = scalar.constant 31 : i32
+  %73 = scalar.shrsi %value, %72 : i32
+  %74 = scalar.constant 7 : i32
+  %75 = scalar.andi %73, %74 : i32
+  %76 = scalar.addi %value, %75 : i32
+  %77 = scalar.constant 3 : i32
+  %78 = scalar.shrsi %76, %77 : i32
+  %79 = scalar.shli %78, %77 : i32
+  %r8 = scalar.subi %value, %79 : i32
+  %64 = scalar.constant 31 : i32
+  %65 = scalar.shrsi %value, %64 : i32
+  %66 = scalar.constant 7 : i32
+  %67 = scalar.andi %65, %66 : i32
+  %68 = scalar.addi %value, %67 : i32
+  %69 = scalar.constant 3 : i32
+  %70 = scalar.shrsi %68, %69 : i32
+  %qneg = scalar.negi %70 : i32
+  %55 = scalar.constant 31 : i32
+  %56 = scalar.shrsi %value, %55 : i32
+  %57 = scalar.constant 7 : i32
+  %58 = scalar.andi %56, %57 : i32
+  %59 = scalar.addi %value, %58 : i32
+  %60 = scalar.constant 3 : i32
+  %61 = scalar.shrsi %59, %60 : i32
+  %62 = scalar.shli %61, %60 : i32
+  %rneg = scalar.subi %value, %62 : i32
+  %47 = scalar.constant 31 : i32
+  %48 = scalar.shrsi %value, %47 : i32
+  %49 = scalar.constant 2147483647 : i32
+  %50 = scalar.andi %48, %49 : i32
+  %51 = scalar.addi %value, %50 : i32
+  %52 = scalar.constant 31 : i32
+  %53 = scalar.shrsi %51, %52 : i32
+  %qmin = scalar.negi %53 : i32
+  %38 = scalar.constant 31 : i32
+  %39 = scalar.shrsi %value, %38 : i32
+  %40 = scalar.constant 2147483647 : i32
+  %41 = scalar.andi %39, %40 : i32
+  %42 = scalar.addi %value, %41 : i32
+  %43 = scalar.constant 31 : i32
+  %44 = scalar.shrsi %42, %43 : i32
+  %45 = scalar.shli %44, %43 : i32
+  %rmin = scalar.subi %value, %45 : i32
+  %31 = scalar.constant 63 : i64
+  %32 = scalar.shrsi %wide, %31 : i64
+  %33 = scalar.constant 7 : i64
+  %34 = scalar.andi %32, %33 : i64
+  %35 = scalar.addi %wide, %34 : i64
+  %36 = scalar.constant 3 : i64
+  %wq = scalar.shrsi %35, %36 : i64
+  %22 = scalar.constant 63 : i64
+  %23 = scalar.shrsi %wide, %22 : i64
+  %24 = scalar.constant 7 : i64
+  %25 = scalar.andi %23, %24 : i64
+  %26 = scalar.addi %wide, %25 : i64
+  %27 = scalar.constant 3 : i64
+  %28 = scalar.shrsi %26, %27 : i64
+  %29 = scalar.shli %28, %27 : i64
+  %wr = scalar.subi %wide, %29 : i64
+  func.return %q8, %r8, %qneg, %rneg, %qmin, %rmin, %wq, %wr : i32, i32, i32, i32, i32, i32, i64, i64
+}
+
+// ====
+
+func.def @non_power_of_two_signed_divisor(%value: i32) -> (i32, i32) {
+  %ten = scalar.constant 10 : i32
+  %q = scalar.divsi %value, %ten : i32
+  %r = scalar.remsi %value, %ten : i32
+  func.return %q, %r : i32, i32
+}
+
+// ----
+func.def @non_power_of_two_signed_divisor(%value: i32) -> (i32, i32) {
+  %ten = scalar.constant 10 : i32
+  %q = scalar.divsi %value, %ten : i32
+  %r = scalar.remsi %value, %ten : i32
+  func.return %q, %r : i32, i32
+}

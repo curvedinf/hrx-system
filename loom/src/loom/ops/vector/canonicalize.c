@@ -1694,6 +1694,76 @@ static iree_status_t loom_vector_forward_division_result(
                                                       replacement);
 }
 
+static bool loom_vector_query_signed_power_of_two_divisor(
+    const loom_rewriter_t* rewriter, loom_type_t result_type,
+    loom_value_id_t divisor_value, int64_t* out_shift, int64_t* out_mask,
+    bool* out_negate) {
+  const int32_t bit_count = loom_scalar_type_bitwidth(
+      loom_type_element_type(result_type));
+  if (bit_count != 32 && bit_count != 64) {
+    return false;
+  }
+  int64_t divisor = 0;
+  if (!loom_vector_query_all_exact_i64(rewriter, divisor_value, &divisor) ||
+      divisor == 0 || divisor == 1 || divisor == -1) {
+    return false;
+  }
+  const bool negate = divisor < 0;
+  const uint64_t magnitude = negate
+                                 ? (uint64_t)(-(divisor + 1)) + 1
+                                 : (uint64_t)divisor;
+  if ((magnitude & (magnitude - 1)) != 0) {
+    return false;
+  }
+  const int64_t shift = (int64_t)iree_math_floor_log2_u64(magnitude);
+  if (shift <= 0 || shift >= bit_count ||
+      magnitude > (UINT64_C(1) << (bit_count - 1))) {
+    return false;
+  }
+  *out_shift = shift;
+  *out_mask = (int64_t)(magnitude - 1);
+  *out_negate = negate;
+  return true;
+}
+
+static iree_status_t loom_vector_build_signed_power_of_two_quotient(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_type_t result_type,
+    loom_value_id_t lhs, int64_t bit_count, int64_t shift, int64_t mask,
+    loom_value_id_t* out_quotient, loom_value_id_t* out_shift) {
+  loom_op_t* sign_shift_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, bit_count - 1, result_type, op->location,
+      &sign_shift_op));
+  loom_op_t* sign_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_shrsi_build(
+      &rewriter->builder, lhs, loom_vector_splati_result(sign_shift_op),
+      result_type, op->location, &sign_op));
+  loom_op_t* mask_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, mask, result_type, op->location, &mask_op));
+  loom_op_t* bias_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_andi_build(
+      &rewriter->builder, loom_vector_shrsi_result(sign_op),
+      loom_vector_splati_result(mask_op), result_type, op->location,
+      &bias_op));
+  loom_op_t* biased_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_addi_build(
+      &rewriter->builder, /*instance_flags=*/0, lhs,
+      loom_vector_andi_result(bias_op), result_type, op->location,
+      &biased_op));
+  loom_op_t* shift_value_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_splati_build(
+      &rewriter->builder, shift, result_type, op->location, &shift_value_op));
+  loom_op_t* quotient_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_shrsi_build(
+      &rewriter->builder, loom_vector_addi_result(biased_op),
+      loom_vector_splati_result(shift_value_op), result_type, op->location,
+      &quotient_op));
+  *out_quotient = loom_vector_shrsi_result(quotient_op);
+  *out_shift = loom_vector_splati_result(shift_value_op);
+  return iree_ok_status();
+}
+
 // Reduces a lanewise integer division or remainder with a uniform divisor to
 // an identity, a cheaper operation or its unsigned form. The guards match the
 // scalar rules: a quotient by itself needs a nonzero lane and a zero dividend
@@ -1792,6 +1862,49 @@ static iree_status_t loom_vector_canonicalize_integer_division(
         op, rewriter, loom_op_const_results(replacement_op)[0], checkpoint));
     *out_changed = true;
     return iree_ok_status();
+  }
+  // A signed power-of-two divisor adds the sign bias then shifts. The
+  // remainder subtracts the truncated product; a negative divisor negates
+  // the quotient and leaves the remainder unchanged.
+  if (is_signed && loom_type_is_all_static(result_type)) {
+    const int64_t bit_count = loom_scalar_type_bitwidth(
+        loom_type_element_type(result_type));
+    int64_t shift = 0;
+    int64_t mask = 0;
+    bool negate = false;
+    if (loom_vector_query_signed_power_of_two_divisor(
+            rewriter, result_type, rhs, &shift, &mask, &negate)) {
+      loom_builder_set_before(&rewriter->builder, op);
+      checkpoint = loom_rewriter_value_checkpoint(rewriter);
+      loom_value_id_t quotient = LOOM_VALUE_ID_INVALID;
+      loom_value_id_t shift_value = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_vector_build_signed_power_of_two_quotient(
+          op, rewriter, result_type, lhs, bit_count, shift, mask, &quotient,
+          &shift_value));
+      loom_value_id_t replacement = quotient;
+      if (is_remainder) {
+        loom_op_t* product_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_shli_build(
+            &rewriter->builder, /*instance_flags=*/0, quotient, shift_value,
+            result_type, op->location, &product_op));
+        loom_op_t* remainder_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_subi_build(
+            &rewriter->builder, /*instance_flags=*/0, lhs,
+            loom_vector_shli_result(product_op), result_type, op->location,
+            &remainder_op));
+        replacement = loom_vector_subi_result(remainder_op);
+      } else if (negate) {
+        loom_op_t* negate_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_vector_negi_build(
+            &rewriter->builder, quotient, result_type, op->location,
+            &negate_op));
+        replacement = loom_vector_negi_result(negate_op);
+      }
+      IREE_RETURN_IF_ERROR(loom_vector_forward_division_result(
+          op, rewriter, replacement, checkpoint));
+      *out_changed = true;
+      return iree_ok_status();
+    }
   }
   // An unsigned power-of-two divisor is a shift, and its remainder a mask.
   int64_t divisor = 0;

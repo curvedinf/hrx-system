@@ -132,6 +132,18 @@ func.def @signed_divisor_of_unknown_sign(%values: vector<4xi32>) -> (vector<4xi3
   func.return %quotients : vector<4xi32>
 }
 
+// ----
+func.def @signed_divisor_of_unknown_sign(%values: vector<4xi32>) -> (vector<4xi32>) {
+  %4 = vector.splati 31 : vector<4xi32>
+  %5 = vector.shrsi %values, %4 : vector<4xi32>
+  %6 = vector.splati 7 : vector<4xi32>
+  %7 = vector.andi %5, %6 : vector<4xi32>
+  %8 = vector.addi %values, %7 : vector<4xi32>
+  %9 = vector.splati 3 : vector<4xi32>
+  %quotients = vector.shrsi %8, %9 : vector<4xi32>
+  func.return %quotients : vector<4xi32>
+}
+
 // ====
 
 // A divisor that is not a power of two keeps the division.
@@ -147,4 +159,93 @@ func.def @odd_divisor(%values: vector<4xi32>) -> (vector<4xi32>) {
 func.def @self_quotient_of_unknown(%values: vector<4xi32>) -> (vector<4xi32>) {
   %quotients = vector.divui %values, %values : vector<4xi32>
   func.return %quotients : vector<4xi32>
+}
+
+// ====
+
+// A signed power-of-two divisor uses the sign bias and arithmetic shift in
+// every lane. Negative divisors negate the quotient; remainders keep the
+// dividend sign.
+func.def @signed_power_of_two_divisor(%values: vector<4xi32>, %wide: vector<2xi64>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<2xi64>) {
+  %eight = vector.splati 8 : vector<4xi32>
+  %negative = vector.splati -8 : vector<4xi32>
+  %q = vector.divsi %values, %eight : vector<4xi32>
+  %r = vector.remsi %values, %eight : vector<4xi32>
+  %nq = vector.divsi %values, %negative : vector<4xi32>
+  %nr = vector.remsi %values, %negative : vector<4xi32>
+  %wide_eight = vector.splati 8 : vector<2xi64>
+  %wq = vector.divsi %wide, %wide_eight : vector<2xi64>
+  %wr = vector.remsi %wide, %wide_eight : vector<2xi64>
+  func.return %q, %r, %nq, %nr, %wq, %wr : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<2xi64>
+}
+
+// ----
+func.def @signed_power_of_two_divisor(%values: vector<4xi32>, %wide: vector<2xi64>) -> (vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<2xi64>) {
+  %59 = vector.splati 31 : vector<4xi32>
+  %60 = vector.shrsi %values, %59 : vector<4xi32>
+  %61 = vector.splati 7 : vector<4xi32>
+  %62 = vector.andi %60, %61 : vector<4xi32>
+  %63 = vector.addi %values, %62 : vector<4xi32>
+  %64 = vector.splati 3 : vector<4xi32>
+  %q = vector.shrsi %63, %64 : vector<4xi32>
+  %50 = vector.splati 31 : vector<4xi32>
+  %51 = vector.shrsi %values, %50 : vector<4xi32>
+  %52 = vector.splati 7 : vector<4xi32>
+  %53 = vector.andi %51, %52 : vector<4xi32>
+  %54 = vector.addi %values, %53 : vector<4xi32>
+  %55 = vector.splati 3 : vector<4xi32>
+  %56 = vector.shrsi %54, %55 : vector<4xi32>
+  %57 = vector.shli %56, %55 : vector<4xi32>
+  %r = vector.subi %values, %57 : vector<4xi32>
+  %42 = vector.splati 31 : vector<4xi32>
+  %43 = vector.shrsi %values, %42 : vector<4xi32>
+  %44 = vector.splati 7 : vector<4xi32>
+  %45 = vector.andi %43, %44 : vector<4xi32>
+  %46 = vector.addi %values, %45 : vector<4xi32>
+  %47 = vector.splati 3 : vector<4xi32>
+  %48 = vector.shrsi %46, %47 : vector<4xi32>
+  %nq = vector.negi %48 : vector<4xi32>
+  %33 = vector.splati 31 : vector<4xi32>
+  %34 = vector.shrsi %values, %33 : vector<4xi32>
+  %35 = vector.splati 7 : vector<4xi32>
+  %36 = vector.andi %34, %35 : vector<4xi32>
+  %37 = vector.addi %values, %36 : vector<4xi32>
+  %38 = vector.splati 3 : vector<4xi32>
+  %39 = vector.shrsi %37, %38 : vector<4xi32>
+  %40 = vector.shli %39, %38 : vector<4xi32>
+  %nr = vector.subi %values, %40 : vector<4xi32>
+  %26 = vector.splati 63 : vector<2xi64>
+  %27 = vector.shrsi %wide, %26 : vector<2xi64>
+  %28 = vector.splati 7 : vector<2xi64>
+  %29 = vector.andi %27, %28 : vector<2xi64>
+  %30 = vector.addi %wide, %29 : vector<2xi64>
+  %31 = vector.splati 3 : vector<2xi64>
+  %wq = vector.shrsi %30, %31 : vector<2xi64>
+  %17 = vector.splati 63 : vector<2xi64>
+  %18 = vector.shrsi %wide, %17 : vector<2xi64>
+  %19 = vector.splati 7 : vector<2xi64>
+  %20 = vector.andi %18, %19 : vector<2xi64>
+  %21 = vector.addi %wide, %20 : vector<2xi64>
+  %22 = vector.splati 3 : vector<2xi64>
+  %23 = vector.shrsi %21, %22 : vector<2xi64>
+  %24 = vector.shli %23, %22 : vector<2xi64>
+  %wr = vector.subi %wide, %24 : vector<2xi64>
+  func.return %q, %r, %nq, %nr, %wq, %wr : vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<4xi32>, vector<2xi64>, vector<2xi64>
+}
+
+// ====
+
+func.def @non_power_of_two_signed_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %ten = vector.splati 10 : vector<4xi32>
+  %q = vector.divsi %values, %ten : vector<4xi32>
+  %r = vector.remsi %values, %ten : vector<4xi32>
+  func.return %q, %r : vector<4xi32>, vector<4xi32>
+}
+
+// ----
+func.def @non_power_of_two_signed_divisor(%values: vector<4xi32>) -> (vector<4xi32>, vector<4xi32>) {
+  %ten = vector.splati 10 : vector<4xi32>
+  %q = vector.divsi %values, %ten : vector<4xi32>
+  %r = vector.remsi %values, %ten : vector<4xi32>
+  func.return %q, %r : vector<4xi32>, vector<4xi32>
 }

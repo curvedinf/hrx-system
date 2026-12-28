@@ -856,6 +856,72 @@ iree_status_t loom_scalar_shli_canonicalize(loom_op_t* op,
   return loom_scalar_scale_canonicalize(op, rewriter);
 }
 
+static bool loom_scalar_query_signed_power_of_two_divisor(
+    const loom_rewriter_t* rewriter, loom_value_id_t divisor_value,
+    int64_t* out_shift, int64_t* out_mask, bool* out_negate) {
+  const loom_type_t type =
+      loom_module_value_type(rewriter->module, divisor_value);
+  const int32_t bit_count =
+      loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (bit_count != 32 && bit_count != 64) {
+    return false;
+  }
+  int64_t divisor = 0;
+  if (!loom_scalar_query_exact_i64(rewriter, divisor_value, &divisor) ||
+      divisor == 0 || divisor == 1 || divisor == -1) {
+    return false;
+  }
+  const bool negate = divisor < 0;
+  const uint64_t magnitude = negate
+                                 ? (uint64_t)(-(divisor + 1)) + 1
+                                 : (uint64_t)divisor;
+  if ((magnitude & (magnitude - 1)) != 0) {
+    return false;
+  }
+  const int64_t shift = (int64_t)iree_math_floor_log2_u64(magnitude);
+  if (shift <= 0 || shift >= bit_count ||
+      magnitude > (UINT64_C(1) << (bit_count - 1))) {
+    return false;
+  }
+  *out_shift = shift;
+  *out_mask = (int64_t)(magnitude - 1);
+  *out_negate = negate;
+  return true;
+}
+
+static iree_status_t loom_scalar_build_signed_power_of_two_quotient(
+    loom_op_t* op, loom_rewriter_t* rewriter, loom_type_t type,
+    loom_value_id_t lhs, int64_t bit_count, int64_t shift, int64_t mask,
+    loom_value_id_t* out_quotient, loom_value_id_t* out_shift) {
+  loom_value_id_t sign_shift = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_materialize_or_reuse_integer_constant(
+      op, rewriter, LOOM_VALUE_ID_INVALID, bit_count - 1, type, &sign_shift));
+  loom_op_t* sign_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_shrsi_build(
+      &rewriter->builder, lhs, sign_shift, type, op->location, &sign_op));
+  loom_value_id_t mask_value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_materialize_or_reuse_integer_constant(
+      op, rewriter, LOOM_VALUE_ID_INVALID, mask, type, &mask_value));
+  loom_op_t* bias_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
+      &rewriter->builder, loom_scalar_shrsi_result(sign_op), mask_value, type,
+      op->location, &bias_op));
+  loom_op_t* biased_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_addi_build(
+      &rewriter->builder, /*instance_flags=*/0, lhs,
+      loom_scalar_andi_result(bias_op), type, op->location, &biased_op));
+  loom_value_id_t shift_value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_materialize_or_reuse_integer_constant(
+      op, rewriter, LOOM_VALUE_ID_INVALID, shift, type, &shift_value));
+  loom_op_t* quotient_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_shrsi_build(
+      &rewriter->builder, loom_scalar_addi_result(biased_op), shift_value,
+      type, op->location, &quotient_op));
+  *out_quotient = loom_scalar_shrsi_result(quotient_op);
+  *out_shift = shift_value;
+  return iree_ok_status();
+}
+
 iree_status_t loom_scalar_divsi_canonicalize(loom_op_t* op,
                                              loom_rewriter_t* rewriter) {
   loom_value_id_t lhs = loom_scalar_divsi_lhs(op);
@@ -880,6 +946,34 @@ iree_status_t loom_scalar_divsi_canonicalize(loom_op_t* op,
       loom_scalar_value_facts_are_non_negative(rewriter, rhs)) {
     return loom_scalar_replace_single_result_with_binary_op(
         op, rewriter, LOOM_OP_SCALAR_DIVUI, /*instance_flags=*/0, lhs, rhs);
+  }
+  int64_t shift = 0;
+  int64_t mask = 0;
+  bool negate = false;
+  if (loom_scalar_query_signed_power_of_two_divisor(
+          rewriter, rhs, &shift, &mask, &negate)) {
+    const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
+    const int32_t bit_count =
+        loom_scalar_type_bitwidth(loom_type_element_type(type));
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t value_checkpoint =
+        loom_rewriter_value_checkpoint(rewriter);
+    loom_value_id_t quotient = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t unused_shift = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_build_signed_power_of_two_quotient(
+        op, rewriter, type, lhs, bit_count, shift, mask, &quotient,
+        &unused_shift));
+    loom_value_id_t replacement = quotient;
+    if (negate) {
+      loom_op_t* negate_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_scalar_negi_build(
+          &rewriter->builder, quotient, type, op->location, &negate_op));
+      replacement = loom_scalar_negi_result(negate_op);
+    }
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &replacement, 1, value_checkpoint));
+    return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                        replacement);
   }
   return iree_ok_status();
 }
@@ -1002,6 +1096,37 @@ iree_status_t loom_scalar_remsi_canonicalize(loom_op_t* op,
       loom_scalar_value_facts_are_non_negative(rewriter, rhs)) {
     return loom_scalar_replace_single_result_with_binary_op(
         op, rewriter, LOOM_OP_SCALAR_REMUI, /*instance_flags=*/0, lhs, rhs);
+  }
+  int64_t shift = 0;
+  int64_t mask = 0;
+  bool negate = false;
+  if (loom_scalar_query_signed_power_of_two_divisor(
+          rewriter, rhs, &shift, &mask, &negate)) {
+    const loom_type_t type = loom_scalar_single_result_type(rewriter, op);
+    const int32_t bit_count =
+        loom_scalar_type_bitwidth(loom_type_element_type(type));
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t value_checkpoint =
+        loom_rewriter_value_checkpoint(rewriter);
+    loom_value_id_t quotient = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t shift_value = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_scalar_build_signed_power_of_two_quotient(
+        op, rewriter, type, lhs, bit_count, shift, mask, &quotient,
+        &shift_value));
+    loom_op_t* product_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_shli_build(
+        &rewriter->builder, /*instance_flags=*/0, quotient, shift_value, type,
+        op->location, &product_op));
+    loom_op_t* remainder_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_subi_build(
+        &rewriter->builder, /*instance_flags=*/0, lhs,
+        loom_scalar_shli_result(product_op), type, op->location,
+        &remainder_op));
+    loom_value_id_t replacement = loom_scalar_subi_result(remainder_op);
+    IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, &replacement, 1, value_checkpoint));
+    return loom_scalar_replace_single_result_with_value(op, rewriter,
+                                                        replacement);
   }
   return iree_ok_status();
 }
