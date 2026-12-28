@@ -1,0 +1,49 @@
+// Both startup and drain iterations must contribute exactly once.
+target.decl @execution
+
+kernel.def target(@execution) @reduce() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 124 : index
+  %step = index.constant 4 : index
+  %source = buffer.view %input[%zero] : buffer -> view<124xi32>
+  %dst = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %initial = vector.splati 0 : vector<4xi32>
+  %result = scf.for %i = [%start to %end step %step](%acc = %initial : vector<4xi32>) -> (vector<4xi32>) {
+    %value = vector.load %source[%i] : view<124xi32> -> vector<4xi32>
+    %next = vector.addi %acc, %value : vector<4xi32>
+    scf.yield %next : vector<4xi32>
+  }
+  vector.store %result, %dst[%start] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+command.def target(@execution) @run() launch(%input: buffer, %output: buffer) {
+  kernel.launch @reduce(%input, %output) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %dst = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %sum = scalar.constant 217 : i32
+  view.store %sum, %dst[0] : i32, view<4xi32>
+  view.store %sum, %dst[1] : i32, view<4xi32>
+  view.store %sum, %dst[2] : i32, view<4xi32>
+  view.store %sum, %dst[3] : i32, view<4xi32>
+  func.return
+}
+
+check.scenario @drain {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(7) : tensor<124xi32>
+    %b = check.generate.fill value(-1) : tensor<4xi32>
+    check.compare<@run, @expected>(%a, %b) : (tensor<124xi32>, tensor<4xi32>) -> () {
+      check.expect.bitwise actual(%b) expected(%b) : tensor<4xi32>
+    }
+  }
+  check.return
+}

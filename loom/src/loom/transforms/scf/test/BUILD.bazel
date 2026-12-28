@@ -4,7 +4,9 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
+load("//loom/target:execution_profiles.bzl", "GPU_HARDWARE_PROFILES")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -62,4 +64,11 @@ loom_check_test_suite(
         "scf_unroll_source_domain.loom-test",
         "thread_loop_reblock.loom-test",
     ],
+)
+
+loom_test(
+    name = "read_ahead_test",
+    srcs = ["read_ahead.loom"],
+    benchmark_smoke = False,
+    execution_profiles = GPU_HARDWARE_PROFILES,
 )

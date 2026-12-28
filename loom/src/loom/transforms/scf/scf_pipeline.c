@@ -508,12 +508,8 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
       loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
       continue;
     }
-    loop->plan.pipeline.depth = loom_value_facts_exact_i64(auto_depth);
-    if (!loom_scf_pipeline_resolve_loop_plan_facts(
-            module, facts, loop, (int64_t)auto_depth, true)) {
-      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
-      continue;
-    }
+    const iree_arena_checkpoint_t checkpoint =
+        iree_arena_checkpoint_save(&pressure_arena);
     loom_scf_unroll_body_vector_pressure_t pressure = {0};
     uint32_t pressure_op_count = 0;
     bool pressure_eligible =
@@ -526,14 +522,54 @@ static iree_status_t loom_scf_pipeline_resolve_facts(
           module, loop->source, &pressure_arena, &pressure_op_count,
           &pressure);
     }
+    iree_arena_checkpoint_restore(&checkpoint);
+    // Bound the producer queue independently of compute temporaries.
+    // Each extra stage retains one more read record, not a copy of the
+    // entire iteration. Keep the established depth-two path for dynamic
+    // domains, scalar reads and bodies without a bounded vector estimate.
+    uint32_t depth = auto_depth;
+    const uint64_t occupied =
+        (uint64_t)pressure.peak_units + pressure.invariant_units;
     if (pressure_eligible &&
-        pressure.peak_units >= LOOM_SCF_PIPELINE_AUTO_VECTOR_PRESSURE_LIMIT) {
+        occupied >= LOOM_SCF_PIPELINE_AUTO_VECTOR_PRESSURE_LIMIT) {
       loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
       continue;
     }
-    if (auto_depth > 1) {
-      loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
+    if (!pressure_eligible || !pressure.read_units) {
+      depth = 2;
+    } else {
+      const uint32_t available =
+          (uint32_t)(LOOM_SCF_PIPELINE_AUTO_VECTOR_PRESSURE_LIMIT - occupied);
+      depth = iree_min(depth, 1 + available / pressure.read_units);
+      if (depth > 2) {
+        const loom_value_facts_t lower = loom_value_fact_table_lookup(
+            facts, loom_scf_for_lower_bound(loop->source));
+        const loom_value_facts_t upper = loom_value_fact_table_lookup(
+            facts, loom_scf_for_upper_bound(loop->source));
+        int64_t step = 0;
+        if (!loom_value_facts_is_exact(lower) ||
+            !loom_value_facts_is_exact(upper) ||
+            !loom_value_facts_as_exact_i64(
+                loom_value_fact_table_lookup(facts,
+                                             loom_scf_for_step(loop->source)),
+                &step) ||
+            step <= 0) {
+          depth = 2;
+        } else {
+          while (depth > 2 && loom_scf_pipeline_trip_count_at_most(
+                                  &lower, &upper, step, 2 * depth)) {
+            --depth;
+          }
+        }
+      }
     }
+    loop->plan.pipeline.depth = loom_value_facts_exact_i64(depth);
+    if (depth < 2 || !loom_scf_pipeline_resolve_loop_plan_facts(
+                         module, facts, loop, (int64_t)depth, true)) {
+      loop->flags &= ~LOOM_SCF_PIPELINE_LOOP_AUTO;
+      continue;
+    }
+    loop->flags |= LOOM_SCF_PIPELINE_LOOP_PREPARE_DESCENDANTS;
     if (loop->parent != UINT32_MAX) {
       loops->values[loop->parent].flags |=
           LOOM_SCF_PIPELINE_LOOP_HAS_SELECTED_CHILD;

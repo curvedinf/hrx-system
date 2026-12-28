@@ -541,7 +541,7 @@ static iree_status_t loom_target_pipeline_build_source_loop_pipelining(
     loom_builder_t* builder, void* user_data) {
   (void)user_data;
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run_with_uint32_option(
-      builder, IREE_SV("pipeline-scf-for"), IREE_SV("auto-depth"), 2));
+      builder, IREE_SV("pipeline-scf-for"), IREE_SV("auto-depth"), 3));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_cleanup_if_changed(builder));
   IREE_RETURN_IF_ERROR(loom_target_pipeline_build_run(
       builder, IREE_SV("decompose-scf-layout-transports")));

@@ -56,6 +56,8 @@ typedef struct loom_scf_unroll_body_vector_pressure_t {
   uint32_t carried_units;
   // Unique vector values captured from outside the loop body.
   uint32_t invariant_units;
+  // Upper bound on vector units queued per read-ahead iteration.
+  uint32_t read_units;
 } loom_scf_unroll_body_vector_pressure_t;
 
 // Returns true when |loop|'s verified single-block body can be materialized

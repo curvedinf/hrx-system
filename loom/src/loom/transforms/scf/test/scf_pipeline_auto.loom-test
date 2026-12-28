@@ -396,3 +396,47 @@ func.def @auto_skips_high_vector_pressure(%input: buffer, %begin: index, %end: i
   }
   func.return %r0 : vector<16xf32>
 }
+
+// ====
+// RUN: with-checks pass-report pipeline-scf-for{auto-depth=3}
+
+func.def @read_ahead_4(%input: buffer, %initial: vector<4xf32>) -> (vector<4xf32>) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 4 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%zero] : buffer -> view<512xf32>
+  %result = scf.for %i = [%start to %end step %step](%acc = %initial : vector<4xf32>) -> (vector<4xf32>) {
+    %value = vector.load %source[%i] : view<512xf32> -> vector<4xf32>
+    %next = vector.addf %acc, %value : vector<4xf32>
+    scf.yield %next : vector<4xf32>
+  }
+  func.return %result : vector<4xf32>
+}
+
+// ----
+CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":3,"queue_records":2,"values_per_record":1,"read_count":1*
+CHECK: *"op":"vector.load","stage":"producer","iteration_lookahead":2*
+
+// ====
+// RUN: with-checks pass-report pipeline-scf-for{auto-depth=3}
+
+func.def @read_ahead_16(%input: buffer, %initial: vector<16xf32>) -> (vector<16xf32>) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 16 : index
+  %global = buffer.assume.memory_space<global> %input : buffer
+  %source = buffer.view %global[%zero] : buffer -> view<512xf32>
+  %result = scf.for %i = [%start to %end step %step](%acc = %initial : vector<16xf32>) -> (vector<16xf32>) {
+    %value = vector.load %source[%i] : view<512xf32> -> vector<16xf32>
+    %next = vector.addf %acc, %value : vector<16xf32>
+    scf.yield %next : vector<16xf32>
+  }
+  func.return %result : vector<16xf32>
+}
+
+// ----
+CHECK: *"outcome":"pipelined","schedule":"read_ahead","depth":2,"queue_records":1,"values_per_record":1,"read_count":1*
+CHECK: *"op":"vector.load","stage":"producer","iteration_lookahead":1*

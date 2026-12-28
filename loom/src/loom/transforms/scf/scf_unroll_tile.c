@@ -1140,6 +1140,9 @@ static uint32_t loom_scf_unroll_type_vector_units(const loom_module_t* module,
   if (element_bits <= 0) {
     return 0;
   }
+  if (element_count > (UINT64_MAX - 31) / (uint64_t)element_bits) {
+    return UINT32_MAX;
+  }
   const uint64_t total_bits = element_count * (uint64_t)element_bits;
   const uint64_t units = (total_bits + 31u) / 32u;
   return units > UINT32_MAX ? UINT32_MAX : (uint32_t)units;
@@ -1248,6 +1251,11 @@ static void loom_scf_unroll_compute_body_vector_pressure(
           module, loom_module_value_type(module, results[j]));
       if (units == 0 || entry_count >= effective_capacity) {
         continue;
+      }
+      if (iree_any_bit_set(loom_op_effective_traits(module, op),
+                           LOOM_TRAIT_READS_MEMORY)) {
+        out_pressure->read_units = (uint32_t)iree_min(
+            UINT32_MAX, (uint64_t)out_pressure->read_units + units);
       }
       entries[entry_count++] = (loom_scf_unroll_pressure_entry_t){
           .value_id = results[j],
