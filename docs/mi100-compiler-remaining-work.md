@@ -41,6 +41,13 @@ test. No end-to-end performance claim is made in this revision.
   programs; whether that covers compilation-plan reuse depends on what the
   plan item means, so that item stays open. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 1 command-plan differential coverage:** the new
+  `//loom/src/loom/transforms/kernel/test:command_plan_equivalence_test`
+  executes standalone kernels and command plans through the host x86 task
+  profile and compares both against independent semantic function oracles.
+  Scenarios cover a plain copy, a dependent two-kernel plan with a private
+  intermediate buffer, independent no-alias output kernels, and their
+  standalone counterparts.
 - **Phase 4 recurrent recognition:** kernel body summaries recognize a
   read-modify-write of one parameter inside a loop and the carried form with
   a load before the loop and a store after it, report the `recurrent` idiom,
@@ -130,7 +137,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **25 of 239 task items checked**, 214
+Checklist status after this revision: **26 of 239 task items checked**, 213
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -174,7 +181,7 @@ analysis remains conservative on more complicated programs.
 - [ ] More general affine and strided memory-access proofs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
-- [ ] Broader differential coverage of standalone and command-plan equivalence.
+- [x] Broader differential coverage of standalone and command-plan equivalence.
 - [ ] Expanded specialization, predicate and aliasing edge-case coverage.
 
 ### Phase 2. Performance measurement infrastructure
