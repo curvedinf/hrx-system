@@ -619,3 +619,64 @@ With no observed overlap these entries alone consumed 3.178 ms of the
 prefill chunk. Collective durations include any time spent waiting for
 other ranks. These profiles cannot determine how much of that time can
 be recovered by improving the collective in isolation.
+
+## Replaying the request timings
+
+The [per-request table](results/2026-12-28-c1-timings.csv) retains the
+four prompt and decode clocks, token and prefix counts, wall time, stop
+reason and output digest for each request. The table excludes generated
+text and prompts. Join on experiment and run to the [served run table](results/2026-12-28-c1.csv).
+Recompute the five per-run rates, arm medians and regressions on a CPU
+from the repository root.
+
+```bash
+p=tools/mi100/results/2026-12-28-c1
+python3 -m tools.mi100.c1_timings "$p.csv" "$p-timings.csv"
+```
+
+Each cold decode rate is the median of three per-request medians. Each
+request takes the median across ranks of `1000 × (output_tokens − 1) /
+predicted_ms` because prefill produces the first token. The four ranks
+serve the same stream. Prefill uses the prompt length divided by the
+median rank prompt duration for that request. The warmed and prefix
+columns use separate requests. The run table rounds to seven decimal
+places. The replay compares arm medians before rounding.
+
+To export a new timings file, pass one `--capture experiment=directory`
+per experiment to the same command with a new output path. Export checks
+all four generated strings against the recorded digest before discarding
+the text. The CSV replay checks the arithmetic and request identities.
+Use `served_gate` on the original directories to verify server, model,
+device and telemetry evidence. The independent recorded-capture checks
+in `w1_w5_gate` and `final_acceptance` now require per-rank text or
+digests and compare greedy results at every request position. They do
+not require independent stochastic samples to emit identical text.
+
+## Final compiler replay
+
+The final compiler at `dc1559bee7` includes the guarded-index verifier
+fix. All eight Q8 projection code objects matched the calibrated build.
+Both packages used the original `6755028ff6` reference, unchanged
+packages and the placement and fusion settings of the calibrated run.
+Each arm started two fresh servers in A–B–B–A order. The GPU lease
+serialized the tests. The CPU and filesystem also serviced other work,
+including trace analysis during Round 40.
+
+| Package | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| ep4r40 | 29.39 → 30.49 | 641.54 → 633.16 | 27.10 → 28.11 | 545.21 → 537.99 | 26.82 → 27.67 | Fail |
+| ep4r46 | 65.46 → 65.96 | 1,424.38 → 1,625.14 | 62.28 → 62.72 | 1,305.02 → 1,464.00 | 62.12 → 61.91 | Fail |
+
+| Package | Boot seconds | First request seconds | Boot peak host KiB | Compiled kernels |
+|---|---:|---:|---:|---:|
+| ep4r40 | 6.369 → 6.363 | 99.2 → 87.8 | 809,666 → 838,094 | 1,508 → 1,508 |
+| ep4r46 | 7.737 → 7.425 | 103.5 → 86.2 | 962,846 → 975,770 | 2,131 → 2,132 |
+
+All eight request digests and token and cache counts matched between
+arms on both packages. Round 46 cold prefill improved by 14.09%. Cold
+decode improved by 0.77%, with overlapping ranges of 64.87–66.05 and
+65.84–66.07 tok/s. The 0.34% prefix-decode loss fails the strict
+comparison. Across the three combined Round 46 deployment experiments,
+cold prefill consistently gained about 14% while prefix decode changed
+by −0.04%, +0.08% and −0.34%. Only the middle comparison passed all five
+rate checks. No run reached 400 decode or 4,000 prefill tok/s.

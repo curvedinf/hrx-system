@@ -16,6 +16,7 @@ iree_py_library(
 iree_py_library(
     name = "w1_w5_gate",
     srcs = ["w1_w5_gate.py"],
+    deps = [":fusion_evidence"],
 )
 
 iree_py_binary(
@@ -142,6 +143,34 @@ iree_py_library(
 )
 
 iree_py_library(
+    name = "c1_timings",
+    srcs = ["c1_timings.py"],
+    deps = [
+        ":fusion_evidence",
+        ":fusion_gate",
+        ":served_experiment",
+    ],
+)
+
+iree_py_binary(
+    name = "c1_timings_tool",
+    srcs = ["c1_timings.py"],
+    main = "c1_timings.py",
+    deps = [":c1_timings"],
+)
+
+iree_py_test(
+    name = "c1_timings_test",
+    srcs = ["c1_timings_test.py"],
+    data = [
+        "results/2026-12-28-c1.csv",
+        "results/2026-12-28-c1-timings.csv",
+    ],
+    main = "c1_timings_test.py",
+    deps = [":c1_timings"],
+)
+
+iree_py_library(
     name = "tune_fusion",
     srcs = ["tune_fusion.py"],
     deps = [
@@ -261,13 +290,16 @@ iree_py_test(
 test_suite(
     name = "compiler_gate_tests",
     tests = [
+        ":c1_timings_test",
         ":dispatch_delta_test",
+        ":final_acceptance_test",
         ":fusion_gate_test",
         ":kernel_resource_test",
         ":q8_products_test",
         ":served_experiment_test",
         ":tune_fusion_test",
         ":tune_kernel_test",
+        ":w1_w5_gate_test",
         "//loom/binding/c/test/target/cmd:native_source_test",
         "//loom/src/loom/analysis:kernel_fusion_policy_test",
         "//loom/src/loom/target/arch/amdgpu/test/source_low:packed_word_alignment",

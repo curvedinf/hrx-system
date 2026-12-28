@@ -21,7 +21,7 @@ def evaluate(
 ) -> dict:
   errors: list[str] = []
   captures = []
-  expected_hashes: set[str] = set()
+  expected_hashes = None
   corpus_hashes: set[str] = set()
   for path in result_paths:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -31,19 +31,17 @@ def evaluate(
     capture = {"path": path, **report}
     captures.append(capture)
     corpus_hashes.add(str(data.get("corpus_sha256", "")))
-    for group in ("w5_cold", "w1_warmed"):
-      for row in data.get(group, []):
-        if isinstance(row, dict) and row.get("content_sha256"):
-          expected_hashes.add(str(row["content_sha256"]))
-    warm = data.get("w1_warm_prefix")
-    if isinstance(warm, dict) and warm.get("content_sha256"):
-      expected_hashes.add(str(warm["content_sha256"]))
+    # Independent sampled runs can legitimately emit different text.
+    # Greedy compilers must match at each request position, including warmup.
+    if report["diagnostic_only"] and report["accepted"]:
+      if expected_hashes is None:
+        expected_hashes = report["output_digests"]
+      elif report["output_digests"] != expected_hashes:
+        errors.append(f"{path}: greedy outputs disagree across captures")
     if not report["accepted"]:
       errors.extend(f"{path}: {error}" for error in report["errors"])
   if len(corpus_hashes) > 1:
     errors.append("captures disagree on corpus_sha256")
-  if len(result_paths) > 1 and len(expected_hashes) == 0:
-    errors.append("captures contain no content hashes")
   profile_report = None
   if bool(baseline_profile) != bool(candidate_profile):
     errors.append("both --profile-baseline and --profile-candidate are required")

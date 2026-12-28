@@ -1,16 +1,9 @@
 # Copyright 2026 The IREE Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import importlib.util
-import pathlib
 import unittest
 
-_spec = importlib.util.spec_from_file_location(
-    "w1_w5_gate", pathlib.Path(__file__).with_name("w1_w5_gate.py")
-)
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gate)
+from tools.mi100 import w1_w5_gate as gate
 
 
 def _row(cache=0):
@@ -20,8 +13,8 @@ def _row(cache=0):
       "fanout_wall_s": 2.0,
       "ranks": [
           {
-              "content_sha256": "abc",
-              "usage": {"prompt_tokens": 10, "completion_tokens": 8},
+              "content_sha256": "a" * 64,
+              "usage": {"prompt_tokens": cache + 10, "completion_tokens": 8},
           }
           for _ in range(4)
       ],
@@ -31,7 +24,7 @@ def _row(cache=0):
 def _recorded(sampling, label="recipe W1-W5"):
   return {
       "label": label,
-      "corpus_sha256": "deadbeef",
+      "corpus_sha256": "d" * 64,
       "models": [f"m{i}" for i in range(4)],
       "sampling": sampling,
       "w5_cold": [_row() for _ in range(3)],
@@ -59,6 +52,24 @@ class GateTest(unittest.TestCase):
     )
     self.assertTrue(report["accepted"])
     self.assertFalse(report["recipe_sampling_present"])
+
+  def test_row_digest_cannot_replace_missing_rank_evidence(self):
+    data = _recorded({"temperature": 1.0, "top_p": 0.95, "top_k": 20})
+    row = data["w5_cold"][0]
+    row["content_sha256"] = "a" * 64
+    del row["ranks"][2]["content_sha256"]
+    self.assertFalse(gate.validate_recorded_w1_w5(data)["accepted"])
+    row["ranks"][2]["content"] = "different"
+    self.assertFalse(gate.validate_recorded_w1_w5(data)["accepted"])
+
+  def test_invalid_recipe_and_bad_measurements(self):
+    for field, value in (("cache_n", []), ("median_ms_per_step", float("nan")),
+                         ("fanout_wall_s", 0), ("content_sha256", "a")):
+      data = _recorded({"temperature": 1.0, "top_p": 0.95, "top_k": 20})
+      data["w1_warmed"][1][field] = value
+      self.assertFalse(gate.validate_recorded_w1_w5(data)["accepted"])
+    data = _recorded({"temperature": 0.4, "top_p": 0.95, "top_k": 5})
+    self.assertFalse(gate.validate_recorded_w1_w5(data, allow_greedy_diagnostic=True)["accepted"])
 
   def test_rejects_rank_disagreement_and_cache_miss(self):
     data = _recorded({"temperature": 1.0, "top_p": 0.95, "top_k": 20})
