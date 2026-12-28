@@ -680,3 +680,61 @@ comparison. Across the three combined Round 46 deployment experiments,
 cold prefill consistently gained about 14% while prefix decode changed
 by −0.04%, +0.08% and −0.34%. Only the middle comparison passed all five
 rate checks. No run reached 400 decode or 4,000 prefill tok/s.
+
+## Paged INT8 attention on gfx908
+
+The [AITER source results](results/2026-12-28-attention-source.csv)
+and [diagnostic results](results/2026-12-28-attention-max.csv) cover
+one sequence with four KV heads, 16 or 32 query heads, dimension 128,
+reversed 64-token pages and no learned sinks. Each run swept seven
+lengths, one or eight causal queries and six segment counts. A host FP64
+oracle reads the same BF16 queries and INT8 K/V with token-head scales
+and computes softmax without requantizing probabilities. Each device
+time includes query packing, partial attention and segment reduction.
+The median uses 12 batches of eight calls after warmup. Invalid rows
+retain their failure counts and omit latency and error estimates.
+
+At AITER revision `c196c597f7`, 50 of 168 configurations produced
+nonfinite values. All failures used at least four segments and contexts
+of 65 or 76 tokens, or 77 tokens with eight queries. A new segment
+with only 1–12 live tokens can leave a lane group fully masked. The
+sum in `block_xor16_32(mx)` then includes the mask sentinel −1e30,
+causing overflow when exponentiating a live score. The probability
+scale also uses a sum of maxima.
+
+The [diagnostic](attention_max.py) checks the input hash and writes a
+separate copy using maxima at those two sites. The denominator still
+uses addition. All 168 configurations produced finite, stable outputs.
+Across the 118 configurations with valid results on both builds the
+median ratio of original to diagnostic relative L2 error was 2.06.
+Median relative L2 error over the full diagnostic sweep was 1.12%.
+These approximate kernels require separate accuracy qualification.
+
+| Context | Queries | Eight segments µs | Fastest tested segments | Fastest µs |
+|---:|---:|---:|---:|---:|
+| 512 | 1 | 21.191 | 8 | 21.191 |
+| 512 | 8 | 22.271 | 8 | 22.271 |
+| 3,240 | 1 | 72.732 | 32 | 39.591 |
+| 3,240 | 8 | 74.782 | 32 | 45.741 |
+| 17,501 | 1 | 393.099 | 64 | 123.083 |
+| 17,501 | 8 | 396.029 | 64 | 134.193 |
+
+These timings use 16 query heads on one MI100 with synthetic data.
+The best tested split grows with context length. The sweep measures
+a sibling implementation and leaves the Loom program unchanged.
+
+```bash
+out=$(mktemp -d)
+k=../int8-aiter/csrc/kernels
+original="$k/paged_attn_decode_int8_pthead_gfx908.hip"
+python3 -m tools.mi100.attention_max "$original" "$out/max.hip"
+for kind in source max; do
+  src="$original"
+  if [[ $kind == max ]]; then src="$out/max.hip"; fi
+  hipcc -std=c++17 -O3 -ffp-contract=off -fno-strict-aliasing --offload-arch=gfx908 \
+    -I"$k" tools/mi100/attention_reference.hip "$src" -o "$out/$kind"
+done
+# Exit 2 records nonfinite or unstable output after completing the sweep.
+ROCR_VISIBLE_DEVICES=0 "$out/source" > "$out/source.csv" || test "$?" = 2
+ROCR_VISIBLE_DEVICES=0 "$out/max" > "$out/max.csv"
+```
