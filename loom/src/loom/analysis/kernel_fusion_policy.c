@@ -322,8 +322,10 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
       return LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE;
     }
   }
-  if (first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE &&
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE) {
+  if ((first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
+       first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT) &&
+      (second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
+       second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT)) {
     return LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN;
   }
   if (first_row || second_row) {
