@@ -1,0 +1,36 @@
+// RUN: with-checks emit command-program @direct report
+
+// A reduction remains visible through an intervening arithmetic epilogue.
+kernel.def @write() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%output: view<1xf32>) {
+  %zero = scalar.constant 0.0 : f32
+  %one = scalar.constant 1.0 : f32
+  %x = vector.splat %one : vector<4xf32>
+  %sum = vector.reduce<addf> %x, %zero : vector<4xf32>, f32
+  %shift = scalar.addf %one, %sum : f32
+  %scale = scalar.rsqrtf %shift : f32
+  view.store %scale, %output[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: view<1xf32>, %output: view<1xf32>) {
+  %value = view.load %input[0] : view<1xf32> -> f32
+  view.store %value, %output[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @direct() launch(%a: view<1xf32>, %b: view<1xf32>, %c: view<1xf32>, %d: view<1xf32>) {
+  kernel.launch @write(%a) : (view<1xf32>)
+  kernel.launch @read(%a, %b) : (view<1xf32>, view<1xf32>)
+  kernel.launch @write(%c) : (view<1xf32>)
+  kernel.launch @read(%c, %d) : (view<1xf32>, view<1xf32>)
+  command.return
+}
+
+// ----
+CHECK: COMPILE-REPORT: fusion_row[*] *first_idiom=reduction-rsqrt second_idiom=row-elementwise match=row-reduction-epilogue *

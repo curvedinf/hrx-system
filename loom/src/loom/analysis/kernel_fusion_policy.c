@@ -21,7 +21,7 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .priority = 10,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = true,
         .allows_guard_inactive_threads = true,
     },
@@ -34,20 +34,77 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .priority = 10,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = false,
         .allows_guard_inactive_threads = false,
+    },
+    {
+        .name = IREE_SVL("gfx908-wave64-dot-horizontal"),
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .match = LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN,
+        .priority = 140,
+        .allows_workgroup_collectives = true,
+        .allows_barriers = true,
+        .allows_atomics = false,
+        .allows_workgroup_size_remap = true,
+        .allows_guard_inactive_threads = true,
+    },
+    {
+        .name = IREE_SVL("gfx908-wave64-packed-dot-horizontal"),
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .match = LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN,
+        .priority = 140,
+        .allows_workgroup_collectives = true,
+        .allows_barriers = true,
+        .allows_atomics = false,
+        .allows_workgroup_size_remap = true,
+        .allows_guard_inactive_threads = true,
+    },
+    {
+        .name = IREE_SVL("gfx908-wave64-scan-horizontal"),
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .match = LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN,
+        .priority = 140,
+        .allows_workgroup_collectives = true,
+        .allows_barriers = true,
+        .allows_atomics = false,
+        .allows_workgroup_size_remap = true,
+        .allows_guard_inactive_threads = true,
+    },
+    {
+        .name = IREE_SVL("gfx908-wave64-gather-horizontal"),
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .match = LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN,
+        .priority = 140,
+        .allows_workgroup_collectives = true,
+        .allows_barriers = true,
+        .allows_atomics = false,
+        .allows_workgroup_size_remap = true,
+        .allows_guard_inactive_threads = true,
     },
     {
         .name = IREE_SVL("gfx908-wave64-row-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
         .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
         .match = LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN,
         .priority = 140,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = true,
         .allows_guard_inactive_threads = true,
     },
@@ -55,12 +112,13 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .name = IREE_SVL("gfx908-wave64-row-reduction-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
         .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
         .match = LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE,
         .priority = 140,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = true,
         .allows_guard_inactive_threads = true,
     },
@@ -68,12 +126,13 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .name = IREE_SVL("gfx908-wave64-mixed-row-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
         .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
         .match = LOOM_KERNEL_FUSION_MATCH_MIXED_ROW_CHAIN,
         .priority = 130,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = true,
         .allows_guard_inactive_threads = true,
     },
@@ -81,12 +140,13 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .name = IREE_SVL("gfx908-wave64-tiled-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
         .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
         .match = LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN,
         .priority = 120,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = true,
         .allows_guard_inactive_threads = true,
     },
@@ -94,12 +154,13 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .name = IREE_SVL("gfx908-wave64-vertical"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
         .kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL,
         .match = LOOM_KERNEL_FUSION_MATCH_UNKNOWN,
         .priority = 120,
         .allows_workgroup_collectives = true,
         .allows_barriers = true,
-        .allows_atomics = true,
+        .allows_atomics = false,
         .allows_workgroup_size_remap = false,
         .allows_guard_inactive_threads = false,
     },
@@ -187,21 +248,6 @@ static iree_string_view_t loom_kernel_fusion_target_identity(
                               : iree_string_view_empty();
 }
 
-static bool loom_kernel_fusion_selector_matches(iree_string_view_t selector,
-                                                iree_string_view_t value) {
-  if (iree_string_view_is_empty(selector) ||
-      iree_string_view_equal(selector, IREE_SV("*"))) {
-    return true;
-  }
-  if (iree_string_view_is_empty(value)) {
-    return false;
-  }
-  if (iree_string_view_find(value, selector, 0) != IREE_STRING_VIEW_NPOS) {
-    return true;
-  }
-  return false;
-}
-
 static bool loom_kernel_fusion_exact_or_wildcard(iree_string_view_t selector,
                                                  iree_string_view_t value) {
   if (iree_string_view_is_empty(selector) ||
@@ -243,12 +289,28 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   if (first->has_matrix_operations || second->has_matrix_operations) {
     return LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN;
   }
+  if (first->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT ||
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT) {
+    return LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN;
+  }
+  if (first->idiom == LOOM_KERNEL_BODY_IDIOM_DOT ||
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_DOT) {
+    return LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN;
+  }
+  if (first->idiom == LOOM_KERNEL_BODY_IDIOM_SCAN ||
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_SCAN) {
+    return LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN;
+  }
+  if (first->idiom == LOOM_KERNEL_BODY_IDIOM_GATHER ||
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_GATHER) {
+    return LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN;
+  }
   const bool first_reduction =
       first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION ||
-      first->has_collective;
+      first->reductions != 0;
   const bool second_reduction =
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION ||
-      second->has_collective;
+      second->reductions != 0;
   const bool first_row =
       first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE || first_reduction;
   const bool second_row =
@@ -288,8 +350,14 @@ const loom_kernel_fusion_provider_t* loom_kernel_fusion_select_provider(
     }
     if (!loom_kernel_fusion_exact_or_wildcard(provider->target_family,
                                               target_family) ||
-        !loom_kernel_fusion_selector_matches(provider->target_identity,
-                                             target_identity)) {
+        !loom_kernel_fusion_exact_or_wildcard(provider->target_identity,
+                                              target_identity)) {
+      continue;
+    }
+    const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);
+    if (provider->subgroup_size && bundle && bundle->snapshot &&
+        bundle->snapshot->subgroup_size &&
+        provider->subgroup_size != bundle->snapshot->subgroup_size) {
       continue;
     }
     if (best == NULL || provider->priority > best->priority) {
@@ -314,8 +382,8 @@ const loom_kernel_fusion_tuning_row_t* loom_kernel_fusion_find_tuning(
     const loom_kernel_fusion_tuning_row_t* row = &kFusionTuningRows[i];
     if (!loom_kernel_fusion_exact_or_wildcard(row->target_family,
                                               target_family) ||
-        !loom_kernel_fusion_selector_matches(row->target_identity,
-                                             target_identity)) {
+        !loom_kernel_fusion_exact_or_wildcard(row->target_identity,
+                                              target_identity)) {
       continue;
     }
     if (row->kind != LOOM_KERNEL_LAUNCH_FUSION_NONE && row->kind != kind) {
@@ -648,6 +716,18 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("row-elementwise");
     case LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION:
       return IREE_SV("row-reduction");
+    case LOOM_KERNEL_BODY_IDIOM_DOT:
+      return IREE_SV("dot");
+    case LOOM_KERNEL_BODY_IDIOM_PACKED_DOT:
+      return IREE_SV("packed-dot");
+    case LOOM_KERNEL_BODY_IDIOM_SCAN:
+      return IREE_SV("scan");
+    case LOOM_KERNEL_BODY_IDIOM_GATHER:
+      return IREE_SV("gather");
+    case LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT:
+      return IREE_SV("reduction-rsqrt");
+    case LOOM_KERNEL_BODY_IDIOM_EXP_REDUCTION:
+      return IREE_SV("exp-reduction");
     case LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX:
       return IREE_SV("tiled-matrix");
     default:
@@ -664,6 +744,14 @@ iree_string_view_t loom_kernel_fusion_match_name(
       return IREE_SV("row-reduction-epilogue");
     case LOOM_KERNEL_FUSION_MATCH_MIXED_ROW_CHAIN:
       return IREE_SV("mixed-row-chain");
+    case LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN:
+      return IREE_SV("dot-chain");
+    case LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN:
+      return IREE_SV("packed-dot-chain");
+    case LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN:
+      return IREE_SV("scan-chain");
+    case LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN:
+      return IREE_SV("gather-chain");
     case LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN:
       return IREE_SV("tiled-chain");
     default:
@@ -712,8 +800,13 @@ iree_status_t loom_kernel_fusion_evaluate(
                  : (ga <= 64 && gb <= 64 ? LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL
                                          : LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE));
   if (!candidate->legal) {
-    *decision = (loom_kernel_fusion_decision_t){.shape_class = shape,
-                                                .reason = candidate->reason};
+    *decision = (loom_kernel_fusion_decision_t){
+        .shape_class = shape,
+        .match = loom_kernel_fusion_match_bodies(&first->body, &second->body,
+                                                 candidate->kind),
+        .structural_hash = loom_kernel_fusion_pair_structural_hash(
+            &first->body, &second->body, candidate->kind),
+        .reason = candidate->reason};
     return iree_ok_status();
   }
   const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);

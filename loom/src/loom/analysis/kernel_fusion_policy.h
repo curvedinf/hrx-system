@@ -48,6 +48,10 @@ typedef enum loom_kernel_fusion_match_e {
   LOOM_KERNEL_FUSION_MATCH_MIXED_ROW_CHAIN = 3,
   // Either body contains matrix fragment/MMA operations.
   LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN = 4,
+  LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN,
+  LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN,
+  LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN,
+  LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN,
 } loom_kernel_fusion_match_t;
 
 // Declarative fusion provider descriptor.
@@ -56,8 +60,10 @@ typedef struct loom_kernel_fusion_provider_t {
   iree_string_view_t name;
   // Target fact-family name ("amdgpu", ...), or empty for any target.
   iree_string_view_t target_family;
-  // Substring of target facts identity name ("gfx908", ...), or empty for any.
+  // Exact target facts identity name ("gfx908", ...), or empty for any.
   iree_string_view_t target_identity;
+  // Required subgroup width, or zero for the portable provider.
+  uint32_t subgroup_size;
   // Fusion kind implemented by this provider.
   loom_kernel_launch_fusion_kind_t kind;
   // Required canonical match class, or UNKNOWN for any.
@@ -80,7 +86,7 @@ typedef struct loom_kernel_fusion_provider_t {
 typedef struct loom_kernel_fusion_tuning_row_t {
   // Target fact-family name, or empty/"*" for any.
   iree_string_view_t target_family;
-  // Target identity substring, or empty/"*" for any.
+  // Exact target identity, or empty/"*" for any.
   iree_string_view_t target_identity;
   // Fusion kind, or NONE for any.
   loom_kernel_launch_fusion_kind_t kind;

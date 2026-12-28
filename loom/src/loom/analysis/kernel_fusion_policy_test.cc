@@ -59,6 +59,42 @@ loom_kernel_body_summary_t RowSummary(bool reduction, bool barrier = false,
   return summary;
 }
 
+TEST(KernelFusionPolicyTest, ProviderRequiresExactTargetAndCompatibleWidth) {
+  FakeTarget target;
+  auto select = [&]() {
+    return loom_kernel_fusion_select_provider(
+        &target.facts, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN);
+  };
+  target.snapshot.subgroup_size = 64;
+  ASSERT_NE(select(), nullptr);
+  EXPECT_TRUE(iree_string_view_equal(
+      select()->name, IREE_SV("gfx908-wave64-packed-dot-horizontal")));
+  target.snapshot.subgroup_size = 32;
+  EXPECT_TRUE(iree_string_view_equal(select()->name,
+                                     IREE_SV("portable-linear-horizontal")));
+  target.snapshot.subgroup_size = 64;
+  auto other = kFakeAmdgpuFactType;
+  other.identity_name = [](const loom_target_facts_t*) {
+    return IREE_SV("gfx9080");
+  };
+  target.facts.fact_type = &other;
+  EXPECT_TRUE(iree_string_view_equal(select()->name,
+                                     IREE_SV("portable-linear-horizontal")));
+}
+
+TEST(KernelFusionPolicyTest, CollectiveAndReductionAreIndependent) {
+  auto broadcast = RowSummary(false, false, true);
+  auto row = RowSummary(false);
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &broadcast, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN);
+  row.idiom = LOOM_KERNEL_BODY_IDIOM_PACKED_DOT;
+  EXPECT_EQ(loom_kernel_fusion_match_bodies(
+                &row, &broadcast, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL),
+            LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN);
+}
+
 TEST(KernelFusionPolicyTest, SelectsTargetProviderAndFallback) {
   const loom_kernel_fusion_provider_t* portable =
       loom_kernel_fusion_select_provider(

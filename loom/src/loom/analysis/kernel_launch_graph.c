@@ -13,6 +13,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
+#include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/util/reference_facts.h"
@@ -270,6 +271,65 @@ static bool loom_kernel_launch_graph_op_is_collective(const loom_op_t* op) {
          loom_kernel_subgroup_vote_ballot_isa(op);
 }
 
+static bool loom_launch_is_reduction(const loom_op_t* op) {
+  return loom_kernel_subgroup_reduce_isa(op) ||
+         loom_kernel_workgroup_reduce_isa(op) || loom_vector_reduce_isa(op);
+}
+
+// Recognize direct value dependencies through at most two arithmetic
+// epilogue operations. Either operand may carry a reduction. A coincident
+// exponential or inverse square root elsewhere in a kernel is insufficient.
+static bool loom_launch_has_input(const loom_module_t* module,
+                                  const loom_op_t* op, bool reduction,
+                                  unsigned depth) {
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_value_id_t id = loom_op_const_operands(op)[i];
+    if (id == LOOM_VALUE_ID_INVALID) {
+      continue;
+    }
+    const loom_op_t* def = loom_value_def_op(loom_module_value(module, id));
+    if (!def) {
+      continue;
+    }
+    if (reduction ? loom_launch_is_reduction(def)
+                  : (loom_scalar_expf_isa(def) || loom_scalar_exp2f_isa(def) ||
+                     loom_vector_expf_isa(def) || loom_vector_exp2f_isa(def))) {
+      return true;
+    }
+    if (depth &&
+        (loom_scalar_addf_isa(def) || loom_vector_addf_isa(def) ||
+         loom_scalar_mulf_isa(def) || loom_vector_mulf_isa(def) ||
+         loom_scalar_divf_isa(def) || loom_vector_divf_isa(def)) &&
+        loom_launch_has_input(module, def, reduction, depth - 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void loom_launch_record_structure(const loom_module_t* module,
+                                         const loom_op_t* op,
+                                         loom_kernel_body_summary_t* summary) {
+  if (loom_launch_is_reduction(op)) {
+    ++summary->reductions;
+    summary->exp_feeds_reduction |= loom_launch_has_input(module, op, false, 2);
+  } else if (loom_scalar_rsqrtf_isa(op) || loom_vector_rsqrtf_isa(op)) {
+    summary->reduction_feeds_rsqrt |=
+        loom_launch_has_input(module, op, true, 2);
+  } else if (loom_kernel_subgroup_scan_isa(op) ||
+             loom_kernel_workgroup_scan_isa(op)) {
+    ++summary->scans;
+  } else if (loom_vector_dot4i_isa(op) || loom_vector_dot8i4_isa(op) ||
+             loom_vector_dot4f8_isa(op)) {
+    ++summary->packed_dots;
+  } else if (loom_vector_dotf_isa(op) || loom_vector_dot2f_isa(op)) {
+    ++summary->dots;
+  } else if (op->kind == LOOM_OP_VECTOR_GATHER ||
+             op->kind == LOOM_OP_VECTOR_GATHER_MASK) {
+    ++summary->gathers;
+  }
+}
+
 static iree_status_t loom_kernel_launch_graph_summarize_region(
     const loom_module_t* module, const loom_block_t* body_block,
     const loom_region_t* region, loom_kernel_body_summary_t* summary) {
@@ -354,6 +414,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         summary->has_vector_memory = true;
       }
 
+      loom_launch_record_structure(module, op, summary);
       ++summary->operation_count;
       uint64_t hash = summary->structural_hash;
       hash ^= (uint64_t)op->kind;
@@ -373,6 +434,10 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         } else if (internal) {
           // Kernel-private allocation: no caller-visible parameter effect.
         } else {
+          summary->loads +=
+              iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ);
+          summary->stores +=
+              iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
           summary->write_parameters[argument_index] |=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
           summary->read_parameters[argument_index] |=
@@ -444,10 +509,22 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
       module, entry, body, out_summary));
   if (out_summary->has_matrix_operations) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX;
-  } else if (out_summary->has_collective) {
+  } else if (out_summary->packed_dots) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_PACKED_DOT;
+  } else if (out_summary->dots) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_DOT;
+  } else if (out_summary->reduction_feeds_rsqrt) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT;
+  } else if (out_summary->exp_feeds_reduction) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_EXP_REDUCTION;
+  } else if (out_summary->scans) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_SCAN;
+  } else if (out_summary->reductions) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION;
+  } else if (out_summary->gathers) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_GATHER;
   } else if (!out_summary->has_opaque_memory &&
-             (out_summary->has_vector_memory ||
+             (out_summary->stores || out_summary->has_vector_memory ||
               out_summary->workgroup_id_axes_mask != 0 ||
               out_summary->workitem_id_axes_mask != 0) &&
              !out_summary->has_atomic && !out_summary->has_async) {

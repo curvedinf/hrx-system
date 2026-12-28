@@ -33,6 +33,12 @@ typedef enum loom_kernel_body_idiom_e {
   LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE = 1,
   LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION = 2,
   LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX = 3,
+  LOOM_KERNEL_BODY_IDIOM_DOT,
+  LOOM_KERNEL_BODY_IDIOM_PACKED_DOT,
+  LOOM_KERNEL_BODY_IDIOM_REDUCTION_RSQRT,
+  LOOM_KERNEL_BODY_IDIOM_EXP_REDUCTION,
+  LOOM_KERNEL_BODY_IDIOM_SCAN,
+  LOOM_KERNEL_BODY_IDIOM_GATHER,
 } loom_kernel_body_idiom_t;
 
 // Body-structure facts inferred from one kernel definition.
@@ -61,6 +67,16 @@ typedef struct loom_kernel_body_summary_t {
   bool has_vector_memory;
   // True when the body contains matrix fragment/MMA operations.
   bool has_matrix_operations;
+  // Structural evidence retained independently of the dominant idiom.
+  uint32_t loads;
+  uint32_t stores;
+  uint32_t reductions;
+  uint32_t scans;
+  uint32_t packed_dots;
+  uint32_t dots;
+  uint32_t gathers;
+  bool reduction_feeds_rsqrt;
+  bool exp_feeds_reduction;
   // Canonical body idiom inferred from operation structure.
   loom_kernel_body_idiom_t idiom;
   // Number of visited operations in the body, including nested regions.
