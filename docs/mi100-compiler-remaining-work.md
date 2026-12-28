@@ -45,37 +45,26 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:dispatch_delta_test`.
 
-- **Phase 2 pass controls (partial):** every pass in a target pipeline can be
-  omitted by key through the pipeline options, the
-  `loomc_disabled_pass_options_t` option-chain descriptor and `--disable_pass`
-  on `loom-opt`, `loom-run` and `loom-benchmark`. The pipeline builder filters the built pass
-  IR once, so the main, called and worker pipelines are covered together with
-  the `pass.if_changed` body a removed pass triggered, and a key the pipeline
-  never runs fails the request. Tests: `//loom/src/loom/target:pipeline_test`,
-  `//loom/binding/c/test:target_test`,
+- **Phase 2 pass controls:** every pass in a target pipeline can be omitted by
+  key through the pipeline options, the `loomc_disabled_pass_options_t`
+  option-chain descriptor and `--disable_pass` on `loom-opt`, `loom-run`,
+  `loom-benchmark` and `loom-serve`. The pipeline builder filters the built
+  pass IR once, so the main, called and worker pipelines are covered together
+  with the `pass.if_changed` body a removed pass triggered, and a key the
+  pipeline never runs fails the request. A key of the form
+  `combine.<provider>` removes no pass: it sets a `disable-providers` option
+  on every combine run, and the pass composes its pattern registry without
+  that provider, rejecting a name that matches none. The compiler names its
+  transformations as passes and as the six source-combine providers, so that
+  is the granularity these controls reach; individual patterns inside a
+  provider stay together. The keys also join the serving compilation identity
+  and the native domain key. Tests: `//loom/src/loom/target:pipeline_test`,
+  `//loom/binding/c/test:target_test`, `//loom/src/loom/pass:builtin_registry_test`,
+  `//loom/src/loom/transforms/cleanup/test:combine_providers`,
   `//loom/src/loom/tools/loom-opt:execution_test`,
   `//loom/src/loom/tools/loom-run:execution_test`,
-  `//loom/src/loom/tools/loom-benchmark:loom-benchmark_test`. Still open:
-  patterns inside the single `combine` pass have no separate control, and
-  `loom-serve` does not expose the flag because the serving JIT cache identity
-  would first need to include the disabled keys.
-
-- **Phase 12 vector division (partial):** `vector.divsi`, `divui`, `remsi` and
-  `remui` reduce a uniform divisor with the scalar rules' guards. An unsigned
-  power-of-two divisor becomes a shift and its remainder a mask, one and minus
-  one fold to identities or a negation, a value proven nonzero divides itself,
-  and non-negative signed operands take their unsigned form. Still open: a
-  signed power-of-two divisor of unknown sign, and non-power-of-two divisors,
-  which only the target lowering rules own today. Test:
-  `//loom/src/loom/ops/vector/test:integer_division`.
-- **Phase 12 dot-product recognition (investigated, unchanged):** the
-  `vector.dotf` formation is restricted to f32 because that is the only
-  operand type every target lowers. Allowing f64 forms a dot that the MI100
-  target rejects (`amdgpu.dotf.lhs_type`), and f16 and bf16 do not form on
-  gfx908 because the policy query uses the scalar result's lane domain. Widening
-  the recognition needs a target capability contract for dot operand types.
-  `vector.dot2f` is not formed from source because its result does not promise
-  ordered f32 fused multiply-adds.
+  `//loom/src/loom/tools/loom-benchmark:loom_benchmark_test`,
+  `//loom/src/loom/tooling/target/cpu/serve:jit_test`.
 
 Also landed but not sufficient to check an item: float and integer
 conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
@@ -99,7 +88,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **19 of 239 task items checked**, 220
+Checklist status after this revision: **20 of 239 task items checked**, 219
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -150,7 +139,7 @@ analysis remains conservative on more complicated programs.
 
 **Status — Substantially implemented**
 
-- [ ] Independent controls for every compiler transformation.
+- [x] Independent controls for every compiler transformation.
 - [x] Per-pass compilation time and memory attribution.
 - [ ] Comprehensive generated-instruction breakdowns.
 - [ ] Actual DRAM traffic and cache-hit measurements using hardware counters.

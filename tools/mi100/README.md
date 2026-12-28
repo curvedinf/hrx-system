@@ -812,16 +812,22 @@ comparison of one transformation into two compiler invocations.
 pipeline without that pass and reports an error if the pipeline never runs
 the key, so a misspelled name cannot silently measure the wrong thing.
 `loom-run` accepts the same flag with `--pipeline=default` to compile and
-execute a kernel through the default pipeline, and `loom-benchmark` accepts it
-for benchmarked kernels. Omitting a pass also removes
+execute a kernel through the default pipeline, and `loom-benchmark` and
+`loom-serve` accept it for benchmarked and served kernels. Omitting a pass also removes
 the `if changed` cleanup body that the pass triggered, because that body can
 never run without it. List the keys a pipeline runs with
 `loom-opt --list-passes`.
 
-Two limits remain. Patterns inside the single `combine` pass, such as view
-load coalescing and vector gather sharing, have no separate control. And
-`loom-serve` does not expose the flag yet, because the serving JIT cache
-identity would first need to include the disabled keys.
+A key of the form `combine.<provider>` removes no pass. It leaves that
+source-combine provider out of every combine pass, so `combine.view` keeps
+load coalescing from running while the rest of the pass stays. The providers
+are `index`, `scalar`, `scf`, `kernel`, `view` and `vector`; a name outside
+that list fails the request. Patterns inside one provider stay together,
+because the compiler names no finer unit.
+
+`loom-serve` accepts the flag too. The omitted keys take part in the serving
+compilation identity and in the native artifact domain key, so two servers
+that omit different passes never share compiled products.
 
 ## Sparse expert reference on gfx908
 
