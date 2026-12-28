@@ -53,6 +53,19 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/py/loom/reporting:reporting_test`,
   `//tools/mi100:dispatch_delta_test`.
 
+- **Phase 2 pass controls (partial):** every pass in a target pipeline can be
+  omitted by key through the pipeline options, the
+  `loomc_disabled_pass_options_t` option-chain descriptor and `--disable_pass`
+  on `loom-opt` and `loom-run`. The pipeline builder filters the built pass
+  IR once, so the main, called and worker pipelines are covered together with
+  the `pass.if_changed` body a removed pass triggered, and a key the pipeline
+  never runs fails the request. Tests: `//loom/src/loom/target:pipeline_test`,
+  `//loom/binding/c/test:target_test`,
+  `//loom/src/loom/tools/loom-opt:execution_test`,
+  `//loom/src/loom/tools/loom-run:execution_test`. Still open: patterns inside
+  the single `combine` pass have no separate control, and `loom-benchmark` and
+  `loom-serve` do not expose the flag.
+
 Also landed but not sufficient to check an item: float and integer
 conversion-chain folding (`transforms/conversion/chain`, unit tested), affine
 iota-base gather canonicalization and fact-proven uniform gather sharing
