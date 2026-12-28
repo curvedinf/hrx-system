@@ -890,7 +890,8 @@ iree_status_t loom_kernel_fusion_evaluate(
     decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE;
     decision->launches_saved = 1;
     decision->expected_savings_ns =
-        candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER             ? 1500
+        candidate->exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD          ? 1400
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER           ? 1500
         : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ? 1100
                                                                          : 300;
   }

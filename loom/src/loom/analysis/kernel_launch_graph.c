@@ -879,6 +879,28 @@ void loom_kernel_launch_classify_pair(
         return;
       }
     }
+    // Two independent maps may share a load only when the actual handle
+    // and every coordinate agree. A shared allocation alone is insufficient.
+    const loom_kernel_lane_access_t x = first->body.input,
+                                    y = second->body.input;
+    const loom_target_workgroup_size_t a = first->workgroup_size,
+                                       b = second->workgroup_size;
+    const loom_target_dispatch_workgroup_count_t ga = first->workgroup_count,
+                                                 gb = second->workgroup_count;
+    if (x.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN && x.index == y.index &&
+        x.element == y.element && first->body.loads == 1 &&
+        second->body.loads == 1 && first->body.scalar_load_count == 1 &&
+        second->body.scalar_load_count == 1 &&
+        !first->body.write_parameters[x.parameter] &&
+        !second->body.write_parameters[y.parameter] &&
+        first->arguments.values[x.parameter] ==
+            second->arguments.values[y.parameter] &&
+        a.x == b.x && a.y == b.y && a.z == b.z && ga.x == gb.x &&
+        ga.y == gb.y && ga.z == gb.z && !first->body.has_collective &&
+        !second->body.has_collective && !first->body.has_barrier &&
+        !second->body.has_barrier) {
+      out->exchange = LOOM_KERNEL_EXCHANGE_SHARED_LOAD;
+    }
     out->scope = LOOM_KERNEL_DEPENDENCY_INDEPENDENT;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL;
   }

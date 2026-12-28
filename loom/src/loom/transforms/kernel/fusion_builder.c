@@ -470,7 +470,8 @@ static iree_status_t loom_kernel_fusion_forward(
           return iree_make_status(IREE_STATUS_INTERNAL,
                                   "invalid forwarding endpoints");
         }
-        if (exchange != LOOM_KERNEL_EXCHANGE_REGISTER) {
+        if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ||
+            exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST) {
           IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(
               module, builder, exchange, width, op->location, value, &value));
         }
@@ -480,7 +481,11 @@ static iree_status_t loom_kernel_fusion_forward(
       } else {
         loom_op_t* clone = NULL;
         IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));
-        if (!i && loom_view_store_isa(op)) {
+        if (!i && exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
+            loom_view_load_isa(op)) {
+          value = loom_view_load_result(clone);
+        } else if (!i && exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
+                   loom_view_store_isa(op)) {
           value = loom_view_store_value(clone);
         }
       }
@@ -828,7 +833,8 @@ iree_status_t loom_kernel_fusion_build(loom_module_t* module,
   (void)selected;
   const loom_target_workgroup_size_t host = {size[0], size[1], size[2]};
   uint32_t grid[3] = {ga.x, ga.y, ga.z};
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL) {
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
+      exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
     grid[0] = ga.x * ga.y * ga.z + gb.x * gb.y * gb.z;
     grid[1] = grid[2] = 1;
   }

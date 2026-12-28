@@ -612,8 +612,8 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
     loom_module_t* module, const loom_value_fact_table_t* facts,
     loom_rewriter_t* rewriter, loom_cmd_fusion_site_t* first,
     loom_cmd_fusion_site_t* second, loom_kernel_launch_fusion_kind_t kind,
-    const uint32_t first_counts[3], const uint32_t second_counts[3],
-    const loom_kernel_class_product_t* product,
+    loom_kernel_exchange_t exchange, const uint32_t first_counts[3],
+    const uint32_t second_counts[3], const loom_kernel_class_product_t* product,
     loom_cmd_launch_fusion_kernel_t* reuse, uint32_t* next_entry_name,
     loom_cmd_launch_fusion_realization_t* out, iree_arena_allocator_t* arena) {
   const loom_location_id_t location = first->dispatch_op->location;
@@ -699,7 +699,8 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
       LOOM_VALUE_ID_INVALID,
       LOOM_VALUE_ID_INVALID,
   };
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
+  if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL ||
+      exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
     const bool had_count[3] = {
         first->counts.count > 0,
         first->counts.count > 1,
@@ -903,8 +904,8 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
     }
   }
   iree_status_t status = loom_cmd_fusion_rewrite_pair(
-      module, facts, rewriter, first, second, kind, first_counts, second_counts,
-      &fused_product, reuse, next_entry_name, out, arena);
+      module, facts, rewriter, first, second, kind, row->exchange, first_counts,
+      second_counts, &fused_product, reuse, next_entry_name, out, arena);
   if (!iree_status_is_ok(status)) {
     loom_kernel_class_product_deinitialize(&fused_product);
     return status;

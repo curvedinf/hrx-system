@@ -61,6 +61,7 @@ typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_REGISTER,
   LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST,
   LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST,
+  LOOM_KERNEL_EXCHANGE_SHARED_LOAD,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.
