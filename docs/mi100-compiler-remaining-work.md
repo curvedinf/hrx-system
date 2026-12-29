@@ -300,6 +300,19 @@ test. No end-to-end performance claim is made in this revision.
   producer conversion only when its store is elided and nothing else uses
   the converted or loaded value. The lossy direction, a widening after a
   narrowing, is retained. Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_conversion`.
+- **Phase 6 precision-aware forwarding through reduced-width storage:** the
+  reverse direction folds only on a proof. When the producer narrows a value
+  that it just widened from the narrow type, that narrowing loses nothing,
+  so a consumer that widens the stored value back recovers the widened
+  operand directly even though a plain widening after a narrowing is not
+  exact. The proof requires the narrowing and the widening it undoes to be
+  free of subnormal flags and the consumer's conversion to be the same
+  flag-free kind; a `scalar.fptrunc<ftz>` keeps the consumer's own widening.
+  No source contract lets a deliberate narrowing be bypassed, so a narrowed
+  value without the proof is still forwarded as stored. Through a private
+  intermediate the elided store leaves the narrowing with no use, and the
+  fused product keeps only the widening the consumer needs. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_conversion`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -402,7 +415,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **53 of 239 task items checked**, 186
+Checklist status after this revision: **54 of 239 task items checked**, 185
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -531,7 +544,7 @@ deliberately retains observable producer stores.
 - [x] General redundant load elimination across fused bodies.
 - [ ] General epilogue inlining.
 - [x] Conversion folding across kernel boundaries.
-- [ ] Precision-aware forwarding through reduced-width storage.
+- [x] Precision-aware forwarding through reduced-width storage.
 - [ ] General activation, bias, scaling and residual fusion.
 - [ ] Normalization and reduction epilogue fusion.
 - [ ] Quantization and packing fusion.

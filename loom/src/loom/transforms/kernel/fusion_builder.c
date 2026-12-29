@@ -539,6 +539,9 @@ static bool loom_kernel_fusion_access(const loom_op_t* op, bool* out_store,
 typedef struct loom_kernel_fusion_conversion_fold_t {
   // Producer conversion in the source body, or NULL when nothing folds.
   const loom_op_t* producer_conversion;
+  // The exact widening the producer conversion undoes, when the stored value
+  // is a narrowing that provably loses nothing; NULL for an inverted pair.
+  const loom_op_t* wide_conversion;
   // Consumer load result in the source body that carries the stored value.
   loom_value_id_t consumer_load_result;
   // The producer conversion loses its last use once its store is elided, so
@@ -637,9 +640,58 @@ static bool loom_kernel_fusion_single_use(const loom_module_t* module,
 
 // Returns the conversion in |consumer| that exactly inverts |producer| and
 // consumes |load_result|, or NULL when the pair must be retained.
+// Returns the exact widening that |narrowing| undoes, or NULL when the
+// narrowing may lose information: it carries subnormal flags, its operand is
+// not defined by a flag-free conversion, or the pair is not an exact inverse.
+static const loom_op_t* loom_kernel_fusion_undone_widening(
+    const loom_op_t* narrowing, const loom_module_t* module) {
+  if (narrowing->instance_flags != 0) {
+    return NULL;
+  }
+  const loom_value_t* wide_value =
+      loom_module_value(module, loom_op_const_operands(narrowing)[0]);
+  const loom_op_t* wide =
+      wide_value != NULL && !loom_value_is_block_arg(wide_value)
+          ? loom_value_def_op(wide_value)
+          : NULL;
+  if (wide == NULL || iree_any_bit_set(wide->flags, LOOM_OP_FLAG_DEAD) ||
+      wide->instance_flags != 0 || !loom_kernel_fusion_conversion_isa(wide)) {
+    return NULL;
+  }
+  return loom_kernel_fusion_inverse_source(narrowing, wide, module) !=
+                 LOOM_VALUE_ID_INVALID
+             ? wide
+             : NULL;
+}
+
+// Returns the source value that |consumer|'s conversion recovers from the
+// stored value. |producer| converts right before the store. With |wide|, the
+// stored narrowing exactly undid that widening, so the consumer's same
+// widening recovers the widening's result; without it, the consumer must
+// invert |producer| itself.
+static loom_value_id_t loom_kernel_fusion_recovered_value(
+    const loom_op_t* consumer, const loom_op_t* producer, const loom_op_t* wide,
+    const loom_module_t* module) {
+  if (wide == NULL) {
+    return loom_kernel_fusion_inverse_source(consumer, producer, module);
+  }
+  if (consumer->kind != wide->kind || consumer->instance_flags != 0) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_value_id_t wide_result = loom_op_const_results(wide)[0];
+  return loom_type_equal(
+             loom_module_value_type(module, loom_op_const_results(consumer)[0]),
+             loom_module_value_type(module, wide_result))
+             ? wide_result
+             : LOOM_VALUE_ID_INVALID;
+}
+
+// Returns the conversion in |consumer| that recovers the stored value of
+// |fold| from |load_result|, or NULL when the pair must be retained.
 static const loom_op_t* loom_kernel_fusion_inverse_consumer(
     const loom_module_t* module, const loom_op_t* consumer,
-    loom_value_id_t load_result, const loom_op_t* producer) {
+    loom_value_id_t load_result,
+    const loom_kernel_fusion_conversion_fold_t* fold) {
   const loom_block_t* entry =
       loom_region_const_entry_block(loom_kernel_def_body(consumer));
   loom_op_t* op = NULL;
@@ -650,7 +702,8 @@ static const loom_op_t* loom_kernel_fusion_inverse_consumer(
         loom_op_const_operands(op)[0] != load_result) {
       continue;
     }
-    if (loom_kernel_fusion_inverse_source(op, producer, module) !=
+    if (loom_kernel_fusion_recovered_value(op, fold->producer_conversion,
+                                           fold->wide_conversion, module) !=
         LOOM_VALUE_ID_INVALID) {
       return op;
     }
@@ -697,12 +750,16 @@ static void loom_kernel_fusion_plan_conversion_folds(
         !loom_kernel_fusion_conversion_isa(conversion)) {
       continue;
     }
+    folds[b].producer_conversion = conversion;
+    folds[b].wide_conversion =
+        loom_kernel_fusion_undone_widening(conversion, module);
     const loom_op_t* inverse = loom_kernel_fusion_inverse_consumer(
-        module, consumer, loaded, conversion);
+        module, consumer, loaded, &folds[b]);
     if (inverse == NULL) {
+      folds[b].producer_conversion = NULL;
+      folds[b].wide_conversion = NULL;
       continue;
     }
-    folds[b].producer_conversion = conversion;
     folds[b].consumer_load_result = loaded;
     // Dropping the producer conversion needs its store gone and nothing
     // else using either the converted value or the loaded one.
@@ -874,8 +931,9 @@ static iree_status_t loom_kernel_fusion_forward(
                 folds[b].source == LOOM_VALUE_ID_INVALID ||
                 loom_op_const_operands(op)[0] !=
                     folds[b].consumer_load_result ||
-                loom_kernel_fusion_inverse_source(
-                    op, folds[b].producer_conversion, module) ==
+                loom_kernel_fusion_recovered_value(
+                    op, folds[b].producer_conversion,
+                    folds[b].wide_conversion, module) ==
                     LOOM_VALUE_ID_INVALID) {
               continue;
             }
@@ -902,8 +960,10 @@ static iree_status_t loom_kernel_fusion_forward(
         if (producer_conversion != NULL &&
             !iree_any_bit_set(producer_conversion->flags, LOOM_OP_FLAG_DEAD) &&
             loom_kernel_fusion_conversion_isa(producer_conversion)) {
-          const loom_value_id_t source = loom_kernel_fusion_inverse_source(
-              op, producer_conversion, module);
+          const loom_value_id_t source = loom_kernel_fusion_recovered_value(
+              op, producer_conversion,
+              loom_kernel_fusion_undone_widening(producer_conversion, module),
+              module);
           if (source != LOOM_VALUE_ID_INVALID) {
             IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
                 &remap, loom_op_const_results(op)[0], source));

@@ -210,3 +210,170 @@ CHECK-COUNT-1: *vector.extf %half : vector<4xf16> to vector<4xf32>*
 CHECK-COUNT-1: *vector.fptrunc %wide : vector<4xf32> to vector<4xf16>*
 CHECK-COUNT-1: *vector.store %wide, %mid[0] : vector<4xf32>, view<4xf32>*
 CHECK: *%sum = vector.addf %half, %half : vector<4xf16>*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The reverse direction with a proof: the producer narrows a value that it
+// just widened from f16, so the narrowing loses nothing, and the consumer
+// widens the stored value back. The consumer recovers the widened f32 even
+// though a plain widening after a narrowing is not exact. The observable
+// store keeps the narrowing itself.
+
+kernel.def @exact_narrow_write() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<128xf16>
+  %dst = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %half = view.load %in[%lane] : view<128xf16> -> f16
+  %full = scalar.extf %half : f16 to f32
+  %narrow = scalar.fptrunc %full : f32 to f16
+  view.store %narrow, %dst[%lane] : f16, view<128xf16>
+  kernel.return
+}
+
+kernel.def @exact_narrow_read() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %out = buffer.view %b[%zero] : buffer -> view<128xf32>
+  %stored = view.load %src[%lane] : view<128xf16> -> f16
+  %back = scalar.extf %stored : f16 to f32
+  %sum = scalar.addf %back, %back : f32
+  view.store %sum, %out[%lane] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @exact_narrow() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @exact_narrow_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @exact_narrow_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK: *%sum = scalar.addf %full, %full : f32*
+CHECK-COUNT-1: *scalar.extf %stored : f16 to f32*
+CHECK-COUNT-2: *scalar.fptrunc %full : f32 to f16*
+CHECK-COUNT-2: *scalar.extf %half : f16 to f32*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The same proof through a private vector intermediate: the elided store
+// leaves the narrowing with no use, so the fused product keeps only the
+// widening the consumer needs.
+
+kernel.def @private_exact_narrow_write() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xf16>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf16>
+  %half = vector.load %in[0] : view<4xf16> -> vector<4xf16>
+  %full = vector.extf %half : vector<4xf16> to vector<4xf32>
+  %narrow = vector.fptrunc %full : vector<4xf32> to vector<4xf16>
+  vector.store %narrow, %mid[0] : vector<4xf16>, view<4xf16>
+  kernel.return
+}
+
+kernel.def @private_exact_narrow_read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xf16>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<4xf32>
+  %stored = vector.load %mid[0] : view<4xf16> -> vector<4xf16>
+  %back = vector.extf %stored : vector<4xf16> to vector<4xf32>
+  %sum = vector.addf %back, %back : vector<4xf32>
+  vector.store %sum, %out[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+command.def public @private_exact_narrow() launch(%input: buffer, %output: buffer) {
+  %bytes = index.constant 8 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(8) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<4xf16>
+  kernel.launch @private_exact_narrow_write(%input, %mid_view) : (buffer, view<4xf16>)
+  kernel.launch @private_exact_narrow_read(%mid_view, %output) : (view<4xf16>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%input, %output) : (buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-1: *vector.fptrunc %full : vector<4xf32> to vector<4xf16>*
+CHECK-COUNT-1: *vector.extf %stored : vector<4xf16> to vector<4xf32>*
+CHECK-COUNT-2: *vector.extf %half : vector<4xf16> to vector<4xf32>*
+CHECK: *%sum = vector.addf %full, %full : vector<4xf32>*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// A subnormal flag on the narrowing breaks the proof: the flagged truncation
+// may flush a result the consumer's unflagged widening would have preserved,
+// so the consumer keeps its own widening of the stored value.
+
+kernel.def @flagged_narrow_write() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<128xf16>
+  %dst = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %half = view.load %in[%lane] : view<128xf16> -> f16
+  %full = scalar.extf %half : f16 to f32
+  %narrow = scalar.fptrunc<ftz> %full : f32 to f16
+  view.store %narrow, %dst[%lane] : f16, view<128xf16>
+  kernel.return
+}
+
+kernel.def @flagged_narrow_read() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %out = buffer.view %b[%zero] : buffer -> view<128xf32>
+  %stored = view.load %src[%lane] : view<128xf16> -> f16
+  %back = scalar.extf %stored : f16 to f32
+  %sum = scalar.addf %back, %back : f32
+  view.store %sum, %out[%lane] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @flagged_narrow() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @flagged_narrow_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @flagged_narrow_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+// The fused product keeps the flagged narrowing and widens the forwarded
+// value itself.
+CHECK-COUNT-2: *scalar.fptrunc<ftz> %full : f32 to f16*
+CHECK-COUNT-1: *scalar.extf %stored : f16 to f32*
+CHECK: *%back = scalar.extf %narrow : f16 to f32*
+CHECK: *%sum = scalar.addf %back, %back : f32*
