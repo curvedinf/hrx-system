@@ -708,6 +708,38 @@ test. No end-to-end performance claim is made in this revision.
   Complete GEMV and GEMM structural recognition therefore stays open, along
   with nested or tiled GEMM loops and contractions that live in callees.
   Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`.
+- **Phase 4 cooperative contraction recognition:** the block-unrolled Q8 GEMV
+  of the HIP-shaped corpus splits one row's blocks across eight lanes of a
+  workgroup, accumulates a dot of decoded, scaled weights into the carried
+  value from a lane-dependent lower bound, reduces the sum across the
+  workgroup and stores it under a lane-zero guard, reading each weight word
+  through the byte offset of a one-word view. None of that was recognized:
+  the accepted accumulations were a product added to the carried value and a
+  fused multiply-add, a load followed the induction only through its
+  indices, and the result had to reach its store through pure operations.
+  The recognizer now accepts a dot product accumulating into the carried
+  value, a load placed by its view's byte offset, and a result reduced
+  across the workgroup or a subgroup before its store, which may sit under a
+  lane guard. When both loads follow a launch coordinate the lanes split the
+  sequence, and the operand decoded from a packed field is taken as the
+  weight. The summary records a cooperative contraction and a lane-strided
+  activation, and the report names both. Fused loops hand the first body's
+  activation load to the second, which reads the same element only when the
+  induction variable alone selects it; that contract is now enforced rather
+  than assumed, so two such projections co-schedule on a combined grid but
+  their loops stay apart, and the fused-loop fixtures, whose activations
+  read by the induction alone, fuse as before. A straight-line projection
+  accumulating a dot fuses its loops. On an MI100 the two-dimensional
+  cooperative pair on its combined grid, the constant-bound pair and the
+  fused dot pair produced bitwise-equal results to scalar references under
+  inputs whose sums are exact in any order. The staged Q8 GEMV, with its
+  guard, its callees and its workgroup window, is still unrecognized, and
+  fused loops for lane-strided activations, which need a proof that two
+  bodies stride the activation alike, remain open; no speedup has been
+  measured. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_cooperative`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 shared-input projection recognition across differing geometry:**
   the classifier, which alone sees both launches' actual arguments, marks a
   horizontal pair as a shared projection when both bodies are lane-varying

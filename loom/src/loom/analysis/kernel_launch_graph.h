@@ -276,6 +276,14 @@ typedef struct loom_kernel_body_summary_t {
   // no region, store, barrier, collective or atomic. Two such loops of one
   // trip count may run as one.
   bool contraction_body_straight;
+  // A cooperative contraction reduces its results across the workgroup or a
+  // subgroup before the store, which may sit under a lane guard; the lanes
+  // then split one row's sequence, so the activation load is indexed by a
+  // launch coordinate as well as by the induction variable. Fused loops
+  // hand one body's activation load to the other, so they require
+  // |contraction_activation_lane_indexed| to be false in both.
+  bool contraction_cooperative;
+  bool contraction_activation_lane_indexed;
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;

@@ -90,11 +90,15 @@ static iree_string_view_t loom_launch_fusion_describe_contraction(
   } else {
     iree_snprintf(count, sizeof(count), "unknown");
   }
-  char text[96];
-  iree_snprintf(text, sizeof(text), "k=%s activation=%u weights=%u rows=%s",
-                count, (unsigned)body->contraction_left_parameter,
+  char text[112];
+  iree_snprintf(text, sizeof(text),
+                "k=%s activation=%u weights=%u rows=%s%s%s", count,
+                (unsigned)body->contraction_left_parameter,
                 (unsigned)body->contraction_right_parameter,
-                body->contraction_row_varying ? "lane" : "fixed");
+                body->contraction_row_varying ? "lane" : "fixed",
+                body->contraction_cooperative ? " cooperative" : "",
+                body->contraction_activation_lane_indexed ? " lane-strided"
+                                                          : "");
   const iree_string_view_t spelled = iree_make_cstring_view(text);
   char* copy = NULL;
   if (!iree_status_is_ok(iree_arena_allocate_array(

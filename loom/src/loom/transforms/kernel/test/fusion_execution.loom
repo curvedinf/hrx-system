@@ -1614,6 +1614,703 @@ check.scenario @decode_then_quantize_execution {
   check.return
 }
 
+// Two projections of one activation, each over eight columns of rows
+// with its lanes splitting the blocks: one combined dispatch, every
+// collective converging in the workgroup that runs its body. Bytes and
+// activation values are small integers under unit scales, so every sum
+// is exact whatever order the reductions take.
+kernel.def @cooperative_gemv_a() {
+  %unit = index.constant 1 : index
+  %row_groups = index.constant 64 : index
+  %cols = index.constant 8 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%row_groups, %cols, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %base = index.constant 0 : offset
+  %word_index = index.constant 0 : index
+  %lanes_per_block = index.constant 8 : index
+  %elements_per_word = index.constant 4 : index
+  %block_elements = index.constant 32 : index
+  %width = index.constant 512 : index
+  %rows = index.constant 64 : index
+  %blocks_per_row = index.constant 16 : index
+  %threads = index.constant 64 : index
+  %word_bytes = index.constant 4 : offset
+  %block_bytes = index.constant 32 : offset
+  %row = kernel.workgroup.id<x> : index
+  %col = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane_zero = scalar.constant 0 : i32
+  %block_lane = index.rem %lane, %lanes_per_block : index
+  %block_slot = index.div %lane, %lanes_per_block : index
+  %in_block_base = index.mul %block_lane, %elements_per_word : index
+  %block_step = index.div %threads, %lanes_per_block : index
+  %packed_bytes, %scale_bytes, %x_bytes, %dst_bytes = buffer.assume.noalias %packed, %scales, %x, %dst : buffer, buffer, buffer, buffer
+  %scales_view = buffer.view %scale_bytes[%base] : buffer -> view<1024xf16>
+  %x_view = buffer.view %x_bytes[%base] : buffer -> view<4096xf32>
+  %dst_view = buffer.view %dst_bytes[%base] : buffer -> view<512xf32>
+  %x_col_base = index.mul %col, %width : index
+  %dst_col_base = index.mul %col, %rows : index
+  %row_block_base = index.mul %row, %blocks_per_row : index
+  %sum = scf.for %block_idx = [%block_slot to %blocks_per_row step %block_step](%acc = %zero_f : f32) -> (f32) unroll {
+    %src_base_block = index.mul %block_idx, %block_elements : index
+    %src_base = index.add %src_base_block, %in_block_base : index
+    %linear_block = index.add %row_block_base, %block_idx : index
+    %block_byte_base = index.scale %linear_block, %block_bytes : index, offset -> offset
+    %in_block_byte = index.scale %block_lane, %word_bytes : index, offset -> offset
+    %q_byte_offset = index.add %block_byte_base, %in_block_byte : offset
+    %q_word_view = buffer.view %packed_bytes[%q_byte_offset] : buffer -> view<1xi32>
+    %q_packed = vector.load %q_word_view[%word_index] : view<1xi32> -> vector<1xi32>
+    %q_i32 = vector.bitunpacks<8> %q_packed : vector<1xi32> -> vector<4xi32>
+    %q_f32 = vector.sitofp %q_i32 : vector<4xi32> to vector<4xf32>
+    %x_index = index.add %x_col_base, %src_base : index
+    %rhs = vector.load %x_view[%x_index] : view<4096xf32> -> vector<4xf32>
+    %d_f16 = view.load %scales_view[%linear_block] : view<1024xf16> -> f16
+    %d = scalar.extf %d_f16 : f16 to f32
+    %d_vec = vector.splat %d : vector<4xf32>
+    %q_scaled = vector.mulf %q_f32, %d_vec : vector<4xf32>
+    %next = vector.dotf %q_scaled, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  %dot = kernel.workgroup.reduce<addf> %sum : f32
+  %dst_index = index.add %dst_col_base, %row : index
+  %lane_i32 = index.cast %lane : index to i32
+  %is_lane0 = scalar.cmpi eq, %lane_i32, %lane_zero : i32
+  scf.if %is_lane0 {
+    view.store %dot, %dst_view[%dst_index] : f32, view<512xf32>
+  }
+  kernel.return
+}
+
+kernel.def @cooperative_gemv_b() {
+  %unit = index.constant 1 : index
+  %row_groups = index.constant 64 : index
+  %cols = index.constant 8 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%row_groups, %cols, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %base = index.constant 0 : offset
+  %word_index = index.constant 0 : index
+  %lanes_per_block = index.constant 8 : index
+  %elements_per_word = index.constant 4 : index
+  %block_elements = index.constant 32 : index
+  %width = index.constant 512 : index
+  %rows = index.constant 64 : index
+  %blocks_per_row = index.constant 16 : index
+  %threads = index.constant 64 : index
+  %word_bytes = index.constant 4 : offset
+  %block_bytes = index.constant 32 : offset
+  %row = kernel.workgroup.id<x> : index
+  %col = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane_zero = scalar.constant 0 : i32
+  %block_lane = index.rem %lane, %lanes_per_block : index
+  %block_slot = index.div %lane, %lanes_per_block : index
+  %in_block_base = index.mul %block_lane, %elements_per_word : index
+  %block_step = index.div %threads, %lanes_per_block : index
+  %packed_bytes, %scale_bytes, %x_bytes, %dst_bytes = buffer.assume.noalias %packed, %scales, %x, %dst : buffer, buffer, buffer, buffer
+  %scales_view = buffer.view %scale_bytes[%base] : buffer -> view<1024xf16>
+  %x_view = buffer.view %x_bytes[%base] : buffer -> view<4096xf32>
+  %dst_view = buffer.view %dst_bytes[%base] : buffer -> view<512xf32>
+  %x_col_base = index.mul %col, %width : index
+  %dst_col_base = index.mul %col, %rows : index
+  %row_block_base = index.mul %row, %blocks_per_row : index
+  %sum = scf.for %block_idx = [%block_slot to %blocks_per_row step %block_step](%acc = %zero_f : f32) -> (f32) unroll {
+    %src_base_block = index.mul %block_idx, %block_elements : index
+    %src_base = index.add %src_base_block, %in_block_base : index
+    %linear_block = index.add %row_block_base, %block_idx : index
+    %block_byte_base = index.scale %linear_block, %block_bytes : index, offset -> offset
+    %in_block_byte = index.scale %block_lane, %word_bytes : index, offset -> offset
+    %q_byte_offset = index.add %block_byte_base, %in_block_byte : offset
+    %q_word_view = buffer.view %packed_bytes[%q_byte_offset] : buffer -> view<1xi32>
+    %q_packed = vector.load %q_word_view[%word_index] : view<1xi32> -> vector<1xi32>
+    %q_i32 = vector.bitunpacks<8> %q_packed : vector<1xi32> -> vector<4xi32>
+    %q_f32 = vector.sitofp %q_i32 : vector<4xi32> to vector<4xf32>
+    %x_index = index.add %x_col_base, %src_base : index
+    %rhs = vector.load %x_view[%x_index] : view<4096xf32> -> vector<4xf32>
+    %d_f16 = view.load %scales_view[%linear_block] : view<1024xf16> -> f16
+    %d = scalar.extf %d_f16 : f16 to f32
+    %d_vec = vector.splat %d : vector<4xf32>
+    %q_scaled = vector.mulf %q_f32, %d_vec : vector<4xf32>
+    %next = vector.dotf %q_scaled, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  %dot = kernel.workgroup.reduce<addf> %sum : f32
+  %dst_index = index.add %dst_col_base, %row : index
+  %lane_i32 = index.cast %lane : index to i32
+  %is_lane0 = scalar.cmpi eq, %lane_i32, %lane_zero : i32
+  scf.if %is_lane0 {
+    view.store %dot, %dst_view[%dst_index] : f32, view<512xf32>
+  }
+  kernel.return
+}
+
+command.def public @cooperative_gemv_pair() launch(%w0: buffer, %w1: buffer, %s: buffer, %x: buffer, %y0: buffer, %y1: buffer) {
+  %nw0, %nw1, %ns, %nx, %ny0, %ny1 = buffer.assume.noalias %w0, %w1, %s, %x, %y0, %y1 : buffer, buffer, buffer, buffer, buffer, buffer
+  kernel.launch @cooperative_gemv_a(%nw0, %ns, %nx, %ny0) : (buffer, buffer, buffer, buffer)
+  kernel.launch @cooperative_gemv_b(%nw1, %ns, %nx, %ny1) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The reference sums every byte of every block the way the kernels do,
+// over rows and columns, for both weight buffers.
+func.def @expected_cooperative_gemv_pair(%wa: buffer, %wb: buffer, %scales: buffer, %x: buffer, %ya: buffer, %yb: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c512 = index.constant 512 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %qa = buffer.view %wa[%zero] : buffer -> view<32768xi8>
+  %qb = buffer.view %wb[%zero] : buffer -> view<32768xi8>
+  %sv = buffer.view %scales[%zero] : buffer -> view<1024xf16>
+  %xv = buffer.view %x[%zero] : buffer -> view<4096xf32>
+  %yav = buffer.view %ya[%zero] : buffer -> view<512xf32>
+  %ybv = buffer.view %yb[%zero] : buffer -> view<512xf32>
+  scf.for %col = [%c0 to %c8 step %c1] {
+    %x_col = index.mul %col, %c512 : index
+    %y_col = index.mul %col, %c64 : index
+    scf.for %row = [%c0 to %c64 step %c1] {
+      %row_blocks = index.mul %row, %c16 : index
+      %acc0_row, %acc1_row = scf.for %block = [%c0 to %c16 step %c1](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32) -> (f32, f32) {
+        %linear0 = index.add %row_blocks, %block : index
+        %d16 = view.load %sv[%linear0] : view<1024xf16> -> f16
+        %d = scalar.extf %d16 : f16 to f32
+        %block_x = index.mul %block, %c32 : index
+        %x_block = index.add %x_col, %block_x : index
+        %acc0_word, %acc1_word = scf.for %lane = [%c0 to %c8 step %c1](%acc0 = %acc0 : f32, %acc1 = %acc1 : f32) -> (f32, f32) {
+          %lane4 = index.mul %lane, %c4 : index
+          %linear32 = index.mul %linear0, %c32 : index
+          %qa_word = index.add %linear32, %lane4 : index
+          %qb_word = index.add %linear32, %lane4 : index
+          %x_word = index.add %x_block, %lane4 : index
+          %qai0 = index.add %qa_word, %c0 : index
+          %qbi0 = index.add %qb_word, %c0 : index
+          %xi0 = index.add %x_word, %c0 : index
+          %qa8_0 = view.load %qa[%qai0] : view<32768xi8> -> i8
+          %qb8_0 = view.load %qb[%qbi0] : view<32768xi8> -> i8
+          %qas_0 = scalar.extsi %qa8_0 : i8 to i32
+          %qbs_0 = scalar.extsi %qb8_0 : i8 to i32
+          %qaf_0 = scalar.sitofp %qas_0 : i32 to f32
+          %qbf_0 = scalar.sitofp %qbs_0 : i32 to f32
+          %qad_0 = scalar.mulf %qaf_0, %d : f32
+          %qbd_0 = scalar.mulf %qbf_0, %d : f32
+          %xv0 = view.load %xv[%xi0] : view<4096xf32> -> f32
+          %ta0 = scalar.mulf %qad_0, %xv0 : f32
+          %tb0 = scalar.mulf %qbd_0, %xv0 : f32
+          %aa0 = scalar.addf %acc0, %ta0 : f32
+          %ab0 = scalar.addf %acc1, %tb0 : f32
+          %qai1 = index.add %qa_word, %c1 : index
+          %qbi1 = index.add %qb_word, %c1 : index
+          %xi1 = index.add %x_word, %c1 : index
+          %qa8_1 = view.load %qa[%qai1] : view<32768xi8> -> i8
+          %qb8_1 = view.load %qb[%qbi1] : view<32768xi8> -> i8
+          %qas_1 = scalar.extsi %qa8_1 : i8 to i32
+          %qbs_1 = scalar.extsi %qb8_1 : i8 to i32
+          %qaf_1 = scalar.sitofp %qas_1 : i32 to f32
+          %qbf_1 = scalar.sitofp %qbs_1 : i32 to f32
+          %qad_1 = scalar.mulf %qaf_1, %d : f32
+          %qbd_1 = scalar.mulf %qbf_1, %d : f32
+          %xv1 = view.load %xv[%xi1] : view<4096xf32> -> f32
+          %ta1 = scalar.mulf %qad_1, %xv1 : f32
+          %tb1 = scalar.mulf %qbd_1, %xv1 : f32
+          %aa1 = scalar.addf %aa0, %ta1 : f32
+          %ab1 = scalar.addf %ab0, %tb1 : f32
+          %qai2 = index.add %qa_word, %c2 : index
+          %qbi2 = index.add %qb_word, %c2 : index
+          %xi2 = index.add %x_word, %c2 : index
+          %qa8_2 = view.load %qa[%qai2] : view<32768xi8> -> i8
+          %qb8_2 = view.load %qb[%qbi2] : view<32768xi8> -> i8
+          %qas_2 = scalar.extsi %qa8_2 : i8 to i32
+          %qbs_2 = scalar.extsi %qb8_2 : i8 to i32
+          %qaf_2 = scalar.sitofp %qas_2 : i32 to f32
+          %qbf_2 = scalar.sitofp %qbs_2 : i32 to f32
+          %qad_2 = scalar.mulf %qaf_2, %d : f32
+          %qbd_2 = scalar.mulf %qbf_2, %d : f32
+          %xv2 = view.load %xv[%xi2] : view<4096xf32> -> f32
+          %ta2 = scalar.mulf %qad_2, %xv2 : f32
+          %tb2 = scalar.mulf %qbd_2, %xv2 : f32
+          %aa2 = scalar.addf %aa1, %ta2 : f32
+          %ab2 = scalar.addf %ab1, %tb2 : f32
+          %qai3 = index.add %qa_word, %c3 : index
+          %qbi3 = index.add %qb_word, %c3 : index
+          %xi3 = index.add %x_word, %c3 : index
+          %qa8_3 = view.load %qa[%qai3] : view<32768xi8> -> i8
+          %qb8_3 = view.load %qb[%qbi3] : view<32768xi8> -> i8
+          %qas_3 = scalar.extsi %qa8_3 : i8 to i32
+          %qbs_3 = scalar.extsi %qb8_3 : i8 to i32
+          %qaf_3 = scalar.sitofp %qas_3 : i32 to f32
+          %qbf_3 = scalar.sitofp %qbs_3 : i32 to f32
+          %qad_3 = scalar.mulf %qaf_3, %d : f32
+          %qbd_3 = scalar.mulf %qbf_3, %d : f32
+          %xv3 = view.load %xv[%xi3] : view<4096xf32> -> f32
+          %ta3 = scalar.mulf %qad_3, %xv3 : f32
+          %tb3 = scalar.mulf %qbd_3, %xv3 : f32
+          %aa3 = scalar.addf %aa2, %ta3 : f32
+          %ab3 = scalar.addf %ab2, %tb3 : f32
+          scf.yield %aa3, %ab3 : f32, f32
+        }
+        scf.yield %acc0_word, %acc1_word : f32, f32
+      }
+      %yi = index.add %y_col, %row : index
+      view.store %acc0_row, %yav[%yi] : f32, view<512xf32>
+      view.store %acc1_row, %ybv[%yi] : f32, view<512xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @cooperative_gemv_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %wa = check.generate.iota offset(-2) step(1) period(5) : tensor<32768xi8>
+    %wb = check.generate.iota offset(-1) step(1) period(7) : tensor<32768xi8>
+    %scales = check.generate.fill value(1.0) : tensor<1024xf16>
+    %x = check.generate.iota offset(-2.0) step(1.0) period(5) : tensor<4096xf32>
+    %ya = check.generate.fill value(-1.0) : tensor<512xf32>
+    %yb = check.generate.fill value(-2.0) : tensor<512xf32>
+    check.compare<@cooperative_gemv_pair, @expected_cooperative_gemv_pair>(%wa, %wb, %scales, %x, %ya, %yb) : (tensor<32768xi8>, tensor<32768xi8>, tensor<1024xf16>, tensor<4096xf32>, tensor<512xf32>, tensor<512xf32>) -> () {
+      check.expect.bitwise actual(%ya) expected(%ya) : tensor<512xf32>
+      check.expect.bitwise actual(%yb) expected(%yb) : tensor<512xf32>
+    }
+  }
+  check.return
+}
+
+// The constant-bound pair on a combined grid.
+kernel.def @strided_gemv_a() {
+  %one = index.constant 1 : index
+  %rows = index.constant 64 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %four = index.constant 4 : index
+  %thirtytwo = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %slot = index.div %lane, %eight : index
+  %block_lane = index.rem %lane, %eight : index
+  %scales_view = buffer.view %scales[%zero] : buffer -> view<1024xf16>
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %dst_view = buffer.view %dst[%zero] : buffer -> view<64xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %sum = scf.for %i = [%c0 to %c2 step %c1](%acc = %zero_f : f32) -> (f32) {
+    %stride = index.mul %i, %eight : index
+    %block = index.add %slot, %stride : index
+    %row_blocks = index.mul %row, %sixteen : index
+    %linear = index.add %row_blocks, %block : index
+    %base32 = index.mul %linear, %thirtytwo : index
+    %lane4 = index.mul %block_lane, %four : index
+    %byte_base = index.add %base32, %lane4 : index
+    %word_view = buffer.view %packed[%byte_base] : buffer -> view<1xi32>
+    %word = vector.load %word_view[%c0] : view<1xi32> -> vector<1xi32>
+    %bytes = vector.bitunpacks<8> %word : vector<1xi32> -> vector<4xi32>
+    %qf = vector.sitofp %bytes : vector<4xi32> to vector<4xf32>
+    %d16 = view.load %scales_view[%linear] : view<1024xf16> -> f16
+    %d = scalar.extf %d16 : f16 to f32
+    %dv = vector.splat %d : vector<4xf32>
+    %qs = vector.mulf %qf, %dv : vector<4xf32>
+    %block_base = index.mul %block, %thirtytwo : index
+    %element_base = index.add %block_base, %lane4 : index
+    %rhs = vector.load %x_view[%element_base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %qs, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  %dot = kernel.workgroup.reduce<addf> %sum : f32
+  view.store %dot, %dst_view[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @strided_gemv_b() {
+  %one = index.constant 1 : index
+  %rows = index.constant 64 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %eight = index.constant 8 : index
+  %four = index.constant 4 : index
+  %thirtytwo = index.constant 32 : index
+  %sixteen = index.constant 16 : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %slot = index.div %lane, %eight : index
+  %block_lane = index.rem %lane, %eight : index
+  %scales_view = buffer.view %scales[%zero] : buffer -> view<1024xf16>
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %dst_view = buffer.view %dst[%zero] : buffer -> view<64xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %sum = scf.for %i = [%c0 to %c2 step %c1](%acc = %zero_f : f32) -> (f32) {
+    %stride = index.mul %i, %eight : index
+    %block = index.add %slot, %stride : index
+    %row_blocks = index.mul %row, %sixteen : index
+    %linear = index.add %row_blocks, %block : index
+    %base32 = index.mul %linear, %thirtytwo : index
+    %lane4 = index.mul %block_lane, %four : index
+    %byte_base = index.add %base32, %lane4 : index
+    %word_view = buffer.view %packed[%byte_base] : buffer -> view<1xi32>
+    %word = vector.load %word_view[%c0] : view<1xi32> -> vector<1xi32>
+    %bytes = vector.bitunpacks<8> %word : vector<1xi32> -> vector<4xi32>
+    %qf = vector.sitofp %bytes : vector<4xi32> to vector<4xf32>
+    %d16 = view.load %scales_view[%linear] : view<1024xf16> -> f16
+    %d = scalar.extf %d16 : f16 to f32
+    %dv = vector.splat %d : vector<4xf32>
+    %qs = vector.mulf %qf, %dv : vector<4xf32>
+    %block_base = index.mul %block, %thirtytwo : index
+    %element_base = index.add %block_base, %lane4 : index
+    %rhs = vector.load %x_view[%element_base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %qs, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  %dot = kernel.workgroup.reduce<addf> %sum : f32
+  view.store %dot, %dst_view[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @strided_gemv_pair() launch(%w0: buffer, %w1: buffer, %s: buffer, %x: buffer, %y0: buffer, %y1: buffer) {
+  %nw0, %nw1, %ns, %nx, %ny0, %ny1 = buffer.assume.noalias %w0, %w1, %s, %x, %y0, %y1 : buffer, buffer, buffer, buffer, buffer, buffer
+  kernel.launch @strided_gemv_a(%nw0, %ns, %nx, %ny0) : (buffer, buffer, buffer, buffer)
+  kernel.launch @strided_gemv_b(%nw1, %ns, %nx, %ny1) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The reference for the constant-bound pair: one row per workgroup over
+// one activation shared by every row.
+func.def @expected_strided_gemv_pair(%wa: buffer, %wb: buffer, %scales: buffer, %x: buffer, %ya: buffer, %yb: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c512 = index.constant 512 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %qa = buffer.view %wa[%zero] : buffer -> view<32768xi8>
+  %qb = buffer.view %wb[%zero] : buffer -> view<32768xi8>
+  %sv = buffer.view %scales[%zero] : buffer -> view<1024xf16>
+  %xv = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %yav = buffer.view %ya[%zero] : buffer -> view<64xf32>
+  %ybv = buffer.view %yb[%zero] : buffer -> view<64xf32>
+  scf.for %row = [%c0 to %c64 step %c1] {
+    %row_blocks = index.mul %row, %c16 : index
+    %acc0_row, %acc1_row = scf.for %block = [%c0 to %c16 step %c1](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32) -> (f32, f32) {
+      %linear0 = index.add %row_blocks, %block : index
+      %d16 = view.load %sv[%linear0] : view<1024xf16> -> f16
+      %d = scalar.extf %d16 : f16 to f32
+      %block_x = index.mul %block, %c32 : index
+      %acc0_word, %acc1_word = scf.for %lane = [%c0 to %c8 step %c1](%acc0 = %acc0 : f32, %acc1 = %acc1 : f32) -> (f32, f32) {
+        %lane4 = index.mul %lane, %c4 : index
+        %linear32 = index.mul %linear0, %c32 : index
+        %qa_word = index.add %linear32, %lane4 : index
+        %qb_word = index.add %linear32, %lane4 : index
+        %x_word = index.add %block_x, %lane4 : index
+        %qai0 = index.add %qa_word, %c0 : index
+        %qbi0 = index.add %qb_word, %c0 : index
+        %xi0 = index.add %x_word, %c0 : index
+        %qa8_0 = view.load %qa[%qai0] : view<32768xi8> -> i8
+        %qb8_0 = view.load %qb[%qbi0] : view<32768xi8> -> i8
+        %qas_0 = scalar.extsi %qa8_0 : i8 to i32
+        %qbs_0 = scalar.extsi %qb8_0 : i8 to i32
+        %qaf_0 = scalar.sitofp %qas_0 : i32 to f32
+        %qbf_0 = scalar.sitofp %qbs_0 : i32 to f32
+        %qad_0 = scalar.mulf %qaf_0, %d : f32
+        %qbd_0 = scalar.mulf %qbf_0, %d : f32
+        %xv0 = view.load %xv[%xi0] : view<512xf32> -> f32
+        %ta0 = scalar.mulf %qad_0, %xv0 : f32
+        %tb0 = scalar.mulf %qbd_0, %xv0 : f32
+        %aa0 = scalar.addf %acc0, %ta0 : f32
+        %ab0 = scalar.addf %acc1, %tb0 : f32
+        %qai1 = index.add %qa_word, %c1 : index
+        %qbi1 = index.add %qb_word, %c1 : index
+        %xi1 = index.add %x_word, %c1 : index
+        %qa8_1 = view.load %qa[%qai1] : view<32768xi8> -> i8
+        %qb8_1 = view.load %qb[%qbi1] : view<32768xi8> -> i8
+        %qas_1 = scalar.extsi %qa8_1 : i8 to i32
+        %qbs_1 = scalar.extsi %qb8_1 : i8 to i32
+        %qaf_1 = scalar.sitofp %qas_1 : i32 to f32
+        %qbf_1 = scalar.sitofp %qbs_1 : i32 to f32
+        %qad_1 = scalar.mulf %qaf_1, %d : f32
+        %qbd_1 = scalar.mulf %qbf_1, %d : f32
+        %xv1 = view.load %xv[%xi1] : view<512xf32> -> f32
+        %ta1 = scalar.mulf %qad_1, %xv1 : f32
+        %tb1 = scalar.mulf %qbd_1, %xv1 : f32
+        %aa1 = scalar.addf %aa0, %ta1 : f32
+        %ab1 = scalar.addf %ab0, %tb1 : f32
+        %qai2 = index.add %qa_word, %c2 : index
+        %qbi2 = index.add %qb_word, %c2 : index
+        %xi2 = index.add %x_word, %c2 : index
+        %qa8_2 = view.load %qa[%qai2] : view<32768xi8> -> i8
+        %qb8_2 = view.load %qb[%qbi2] : view<32768xi8> -> i8
+        %qas_2 = scalar.extsi %qa8_2 : i8 to i32
+        %qbs_2 = scalar.extsi %qb8_2 : i8 to i32
+        %qaf_2 = scalar.sitofp %qas_2 : i32 to f32
+        %qbf_2 = scalar.sitofp %qbs_2 : i32 to f32
+        %qad_2 = scalar.mulf %qaf_2, %d : f32
+        %qbd_2 = scalar.mulf %qbf_2, %d : f32
+        %xv2 = view.load %xv[%xi2] : view<512xf32> -> f32
+        %ta2 = scalar.mulf %qad_2, %xv2 : f32
+        %tb2 = scalar.mulf %qbd_2, %xv2 : f32
+        %aa2 = scalar.addf %aa1, %ta2 : f32
+        %ab2 = scalar.addf %ab1, %tb2 : f32
+        %qai3 = index.add %qa_word, %c3 : index
+        %qbi3 = index.add %qb_word, %c3 : index
+        %xi3 = index.add %x_word, %c3 : index
+        %qa8_3 = view.load %qa[%qai3] : view<32768xi8> -> i8
+        %qb8_3 = view.load %qb[%qbi3] : view<32768xi8> -> i8
+        %qas_3 = scalar.extsi %qa8_3 : i8 to i32
+        %qbs_3 = scalar.extsi %qb8_3 : i8 to i32
+        %qaf_3 = scalar.sitofp %qas_3 : i32 to f32
+        %qbf_3 = scalar.sitofp %qbs_3 : i32 to f32
+        %qad_3 = scalar.mulf %qaf_3, %d : f32
+        %qbd_3 = scalar.mulf %qbf_3, %d : f32
+        %xv3 = view.load %xv[%xi3] : view<512xf32> -> f32
+        %ta3 = scalar.mulf %qad_3, %xv3 : f32
+        %tb3 = scalar.mulf %qbd_3, %xv3 : f32
+        %aa3 = scalar.addf %aa2, %ta3 : f32
+        %ab3 = scalar.addf %ab2, %tb3 : f32
+        scf.yield %aa3, %ab3 : f32, f32
+      }
+      scf.yield %acc0_word, %acc1_word : f32, f32
+    }
+    view.store %acc0_row, %yav[%row] : f32, view<64xf32>
+    view.store %acc1_row, %ybv[%row] : f32, view<64xf32>
+  }
+  func.return
+}
+
+check.scenario @strided_gemv_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %wa = check.generate.iota offset(-2) step(1) period(5) : tensor<32768xi8>
+    %wb = check.generate.iota offset(-1) step(1) period(7) : tensor<32768xi8>
+    %scales = check.generate.fill value(1.0) : tensor<1024xf16>
+    %x = check.generate.iota offset(-2.0) step(1.0) period(5) : tensor<512xf32>
+    %ya = check.generate.fill value(-1.0) : tensor<64xf32>
+    %yb = check.generate.fill value(-2.0) : tensor<64xf32>
+    check.compare<@strided_gemv_pair, @expected_strided_gemv_pair>(%wa, %wb, %scales, %x, %ya, %yb) : (tensor<32768xi8>, tensor<32768xi8>, tensor<1024xf16>, tensor<512xf32>, tensor<64xf32>, tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%ya) expected(%ya) : tensor<64xf32>
+      check.expect.bitwise actual(%yb) expected(%yb) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
+// The straight-line pair as one loop: the activation loaded once per
+// iteration for both accumulators.
+kernel.def @dot_projection_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c64 = index.constant 64 : index
+  %c1 = index.constant 1 : index
+  %four = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %packed_view = buffer.view %packed[%zero] : buffer -> view<16384xi32>
+  %scales_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %x_view = buffer.view %x[%zero] : buffer -> view<4096xf32>
+  %dst_view = buffer.view %dst[%zero] : buffer -> view<64xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %d16 = view.load %scales_view[%lane] : view<64xf16> -> f16
+  %d = scalar.extf %d16 : f16 to f32
+  %dv = vector.splat %d : vector<4xf32>
+  %row_base = index.mul %lane, %c64 : index
+  %sum = scf.for %k = [%c0 to %c64 step %c1](%acc = %zero_f : f32) -> (f32) {
+    %widx = index.add %row_base, %k : index
+    %word = vector.load %packed_view[%widx] : view<16384xi32> -> vector<1xi32>
+    %bytes = vector.bitunpacks<8> %word : vector<1xi32> -> vector<4xi32>
+    %qf = vector.sitofp %bytes : vector<4xi32> to vector<4xf32>
+    %qs = vector.mulf %qf, %dv : vector<4xf32>
+    %x_index = index.mul %k, %four : index
+    %rhs = vector.load %x_view[%x_index] : view<4096xf32> -> vector<4xf32>
+    %next = vector.dotf %qs, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %sum, %dst_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @dot_projection_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%packed: buffer, %scales: buffer, %x: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c64 = index.constant 64 : index
+  %c1 = index.constant 1 : index
+  %four = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %packed_view = buffer.view %packed[%zero] : buffer -> view<16384xi32>
+  %scales_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %x_view = buffer.view %x[%zero] : buffer -> view<4096xf32>
+  %dst_view = buffer.view %dst[%zero] : buffer -> view<64xf32>
+  %zero_f = scalar.constant 0.0 : f32
+  %d16 = view.load %scales_view[%lane] : view<64xf16> -> f16
+  %d = scalar.extf %d16 : f16 to f32
+  %dv = vector.splat %d : vector<4xf32>
+  %row_base = index.mul %lane, %c64 : index
+  %sum = scf.for %k = [%c0 to %c64 step %c1](%acc = %zero_f : f32) -> (f32) {
+    %widx = index.add %row_base, %k : index
+    %word = vector.load %packed_view[%widx] : view<16384xi32> -> vector<1xi32>
+    %bytes = vector.bitunpacks<8> %word : vector<1xi32> -> vector<4xi32>
+    %qf = vector.sitofp %bytes : vector<4xi32> to vector<4xf32>
+    %qs = vector.mulf %qf, %dv : vector<4xf32>
+    %x_index = index.mul %k, %four : index
+    %rhs = vector.load %x_view[%x_index] : view<4096xf32> -> vector<4xf32>
+    %next = vector.dotf %qs, %rhs, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %sum, %dst_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @dot_projection_pair() launch(%w0: buffer, %w1: buffer, %s: buffer, %x: buffer, %y0: buffer, %y1: buffer) {
+  %nw0, %nw1, %ns, %nx, %ny0, %ny1 = buffer.assume.noalias %w0, %w1, %s, %x, %y0, %y1 : buffer, buffer, buffer, buffer, buffer, buffer
+  kernel.launch @dot_projection_a(%nw0, %ns, %nx, %ny0) : (buffer, buffer, buffer, buffer)
+  kernel.launch @dot_projection_b(%nw1, %ns, %nx, %ny1) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The reference for the straight-line pair: each lane one row, the
+// activation read by the word index alone.
+func.def @expected_dot_projection_pair(%wa: buffer, %wb: buffer, %scales: buffer, %x: buffer, %ya: buffer, %yb: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %c64 = index.constant 64 : index
+  %c512 = index.constant 512 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %qa = buffer.view %wa[%zero] : buffer -> view<65536xi8>
+  %qb = buffer.view %wb[%zero] : buffer -> view<65536xi8>
+  %sv = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %xv = buffer.view %x[%zero] : buffer -> view<4096xf32>
+  %yav = buffer.view %ya[%zero] : buffer -> view<64xf32>
+  %ybv = buffer.view %yb[%zero] : buffer -> view<64xf32>
+  scf.for %lane = [%c0 to %c64 step %c1] {
+    %row_words = index.mul %lane, %c64 : index
+    %d16 = view.load %sv[%lane] : view<64xf16> -> f16
+    %d = scalar.extf %d16 : f16 to f32
+    %acc0_row, %acc1_row = scf.for %k = [%c0 to %c64 step %c1](%acc0 = %zero_f : f32, %acc1 = %zero_f : f32) -> (f32, f32) {
+      %word = index.add %row_words, %k : index
+      %qa_word = index.mul %word, %c4 : index
+      %qb_word = index.mul %word, %c4 : index
+      %x_word = index.mul %k, %c4 : index
+      %qai0 = index.add %qa_word, %c0 : index
+      %qbi0 = index.add %qb_word, %c0 : index
+      %xi0 = index.add %x_word, %c0 : index
+      %qa8_0 = view.load %qa[%qai0] : view<65536xi8> -> i8
+      %qb8_0 = view.load %qb[%qbi0] : view<65536xi8> -> i8
+      %qas_0 = scalar.extsi %qa8_0 : i8 to i32
+      %qbs_0 = scalar.extsi %qb8_0 : i8 to i32
+      %qaf_0 = scalar.sitofp %qas_0 : i32 to f32
+      %qbf_0 = scalar.sitofp %qbs_0 : i32 to f32
+      %qad_0 = scalar.mulf %qaf_0, %d : f32
+      %qbd_0 = scalar.mulf %qbf_0, %d : f32
+      %xv0 = view.load %xv[%xi0] : view<4096xf32> -> f32
+      %ta0 = scalar.mulf %qad_0, %xv0 : f32
+      %tb0 = scalar.mulf %qbd_0, %xv0 : f32
+      %aa0 = scalar.addf %acc0, %ta0 : f32
+      %ab0 = scalar.addf %acc1, %tb0 : f32
+      %qai1 = index.add %qa_word, %c1 : index
+      %qbi1 = index.add %qb_word, %c1 : index
+      %xi1 = index.add %x_word, %c1 : index
+      %qa8_1 = view.load %qa[%qai1] : view<65536xi8> -> i8
+      %qb8_1 = view.load %qb[%qbi1] : view<65536xi8> -> i8
+      %qas_1 = scalar.extsi %qa8_1 : i8 to i32
+      %qbs_1 = scalar.extsi %qb8_1 : i8 to i32
+      %qaf_1 = scalar.sitofp %qas_1 : i32 to f32
+      %qbf_1 = scalar.sitofp %qbs_1 : i32 to f32
+      %qad_1 = scalar.mulf %qaf_1, %d : f32
+      %qbd_1 = scalar.mulf %qbf_1, %d : f32
+      %xv1 = view.load %xv[%xi1] : view<4096xf32> -> f32
+      %ta1 = scalar.mulf %qad_1, %xv1 : f32
+      %tb1 = scalar.mulf %qbd_1, %xv1 : f32
+      %aa1 = scalar.addf %aa0, %ta1 : f32
+      %ab1 = scalar.addf %ab0, %tb1 : f32
+      %qai2 = index.add %qa_word, %c2 : index
+      %qbi2 = index.add %qb_word, %c2 : index
+      %xi2 = index.add %x_word, %c2 : index
+      %qa8_2 = view.load %qa[%qai2] : view<65536xi8> -> i8
+      %qb8_2 = view.load %qb[%qbi2] : view<65536xi8> -> i8
+      %qas_2 = scalar.extsi %qa8_2 : i8 to i32
+      %qbs_2 = scalar.extsi %qb8_2 : i8 to i32
+      %qaf_2 = scalar.sitofp %qas_2 : i32 to f32
+      %qbf_2 = scalar.sitofp %qbs_2 : i32 to f32
+      %qad_2 = scalar.mulf %qaf_2, %d : f32
+      %qbd_2 = scalar.mulf %qbf_2, %d : f32
+      %xv2 = view.load %xv[%xi2] : view<4096xf32> -> f32
+      %ta2 = scalar.mulf %qad_2, %xv2 : f32
+      %tb2 = scalar.mulf %qbd_2, %xv2 : f32
+      %aa2 = scalar.addf %aa1, %ta2 : f32
+      %ab2 = scalar.addf %ab1, %tb2 : f32
+      %qai3 = index.add %qa_word, %c3 : index
+      %qbi3 = index.add %qb_word, %c3 : index
+      %xi3 = index.add %x_word, %c3 : index
+      %qa8_3 = view.load %qa[%qai3] : view<65536xi8> -> i8
+      %qb8_3 = view.load %qb[%qbi3] : view<65536xi8> -> i8
+      %qas_3 = scalar.extsi %qa8_3 : i8 to i32
+      %qbs_3 = scalar.extsi %qb8_3 : i8 to i32
+      %qaf_3 = scalar.sitofp %qas_3 : i32 to f32
+      %qbf_3 = scalar.sitofp %qbs_3 : i32 to f32
+      %qad_3 = scalar.mulf %qaf_3, %d : f32
+      %qbd_3 = scalar.mulf %qbf_3, %d : f32
+      %xv3 = view.load %xv[%xi3] : view<4096xf32> -> f32
+      %ta3 = scalar.mulf %qad_3, %xv3 : f32
+      %tb3 = scalar.mulf %qbd_3, %xv3 : f32
+      %aa3 = scalar.addf %aa2, %ta3 : f32
+      %ab3 = scalar.addf %ab2, %tb3 : f32
+      scf.yield %aa3, %ab3 : f32, f32
+    }
+    view.store %acc0_row, %yav[%lane] : f32, view<64xf32>
+    view.store %acc1_row, %ybv[%lane] : f32, view<64xf32>
+  }
+  func.return
+}
+
+check.scenario @dot_projection_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %wa = check.generate.iota offset(-2) step(1) period(5) : tensor<16384xi32>
+    %wb = check.generate.iota offset(-1) step(1) period(7) : tensor<16384xi32>
+    %scales = check.generate.fill value(1.0) : tensor<64xf16>
+    %x = check.generate.iota offset(-2.0) step(1.0) period(5) : tensor<4096xf32>
+    %ya = check.generate.fill value(-1.0) : tensor<64xf32>
+    %yb = check.generate.fill value(-2.0) : tensor<64xf32>
+    check.compare<@dot_projection_pair, @expected_dot_projection_pair>(%wa, %wb, %scales, %x, %ya, %yb) : (tensor<16384xi32>, tensor<16384xi32>, tensor<64xf16>, tensor<4096xf32>, tensor<64xf32>, tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%ya) expected(%ya) : tensor<64xf32>
+      check.expect.bitwise actual(%yb) expected(%yb) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

@@ -729,22 +729,35 @@ typedef struct loom_launch_contraction_load_t {
   uint16_t parameter;
 } loom_launch_contraction_load_t;
 
+// True when a load reads the element |followed| selects, or, with |thread|,
+// any launch coordinate: through its indices, or through the byte offset of
+// the view it reads, as a load of one word at a computed address does.
 static bool loom_launch_load_indices_follow(const loom_module_t* module,
-                                           const loom_op_t* load,
-                                           loom_value_id_t followed,
-                                           bool thread) {
+                                            const loom_op_t* load,
+                                            loom_value_id_t followed,
+                                            bool thread) {
   const loom_value_slice_t indices = loom_view_load_isa(load)
                                          ? loom_view_load_indices(load)
                                          : loom_vector_load_indices(load);
+  const uint8_t depth = LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH;
   for (iree_host_size_t i = 0; i < indices.count; ++i) {
-    const uint8_t depth = LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH;
     if (thread ? loom_launch_follows_thread(module, indices.values[i], depth)
                : loom_launch_follows_value(module, indices.values[i], followed,
                                            depth)) {
       return true;
     }
   }
-  return false;
+  const loom_value_id_t view = loom_view_load_isa(load)
+                                   ? loom_view_load_view(load)
+                                   : loom_vector_load_view(load);
+  const loom_op_t* view_def =
+      loom_launch_defining_op(loom_module_value(module, view));
+  if (!loom_buffer_view_isa(view_def)) {
+    return false;
+  }
+  const loom_value_id_t offset = loom_buffer_view_byte_offset(view_def);
+  return thread ? loom_launch_follows_thread(module, offset, depth)
+                : loom_launch_follows_value(module, offset, followed, depth);
 }
 
 // True when |value| is, through pure ops such as the decoding of a
@@ -805,7 +818,10 @@ static bool loom_launch_accumulated_product(
     return false;
   }
   const loom_value_id_t* operands = loom_op_const_operands(def);
-  if (loom_scalar_fmaf_isa(def)) {
+  if (loom_scalar_fmaf_isa(def) || loom_vector_dotf_isa(def) ||
+      loom_vector_dot2f_isa(def)) {
+    // A fused multiply-add, or a dot product accumulating into the carried
+    // value, which is the addend in both.
     if (def->operand_count != 3 || operands[2] != carry) {
       return false;
     }
@@ -836,10 +852,12 @@ static bool loom_launch_accumulated_product(
 
 // True when |value|, or a short chain of pure single-result ops from it, is
 // the value a store writes to a kernel parameter. The epilogue between a
-// contraction and its store is such a chain.
+// contraction and its store is such a chain. A workgroup or subgroup
+// reduction may stand on the way: the lanes then split the sequence, and
+// the store, which may sit under a lane guard, writes the reduced value.
 static bool loom_launch_reaches_parameter_store(
     const loom_module_t* module, const loom_block_t* body_block,
-    loom_value_id_t value, uint8_t depth) {
+    loom_value_id_t value, uint8_t depth, bool* out_cooperative) {
   const loom_value_t* definition = loom_module_value(module, value);
   if (!definition) {
     return false;
@@ -865,6 +883,23 @@ static bool loom_launch_reaches_parameter_store(
       }
       continue;
     }
+    if (loom_kernel_workgroup_reduce_isa(user) ||
+        loom_kernel_subgroup_reduce_isa(user)) {
+      // The reduction of |value| is the result at the same position.
+      const loom_value_id_t* reduced = loom_op_const_operands(user);
+      for (uint16_t i = 0; i < user->operand_count; ++i) {
+        if (reduced[i] != value || i >= user->result_count || depth == 0) {
+          continue;
+        }
+        if (loom_launch_reaches_parameter_store(
+                module, body_block, loom_op_const_results(user)[i],
+                (uint8_t)(depth - 1), out_cooperative)) {
+          *out_cooperative = true;
+          return true;
+        }
+      }
+      continue;
+    }
     if (depth == 0 || user->region_count != 0 || user->result_count != 1 ||
         !iree_all_bits_set(loom_op_effective_traits(module, user),
                            LOOM_TRAIT_PURE)) {
@@ -872,7 +907,50 @@ static bool loom_launch_reaches_parameter_store(
     }
     if (loom_launch_reaches_parameter_store(module, body_block,
                                             loom_op_const_results(user)[0],
-                                            (uint8_t)(depth - 1))) {
+                                            (uint8_t)(depth - 1),
+                                            out_cooperative)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when the loaded value passes through the extraction of a packed field
+// on its way to a product: a weight decoded where it is read.
+static bool loom_launch_load_is_decoded(const loom_module_t* module,
+                                        const loom_op_t* load,
+                                        uint8_t depth) {
+  if (load->result_count == 0) {
+    return false;
+  }
+  const loom_value_t* result =
+      loom_module_value(module, loom_op_const_results(load)[0]);
+  if (!result) {
+    return false;
+  }
+  for (uint32_t use_index = 0; use_index < result->use_count; ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(result)[use_index]);
+    if (!user) {
+      continue;
+    }
+    switch (user->kind) {
+      case LOOM_OP_VECTOR_BITUNPACKU:
+      case LOOM_OP_VECTOR_BITUNPACKS:
+      case LOOM_OP_VECTOR_DECODE:
+      case LOOM_OP_VECTOR_TABLE_LOOKUP:
+      case LOOM_OP_SCALAR_BITFIELD_EXTRACTU:
+      case LOOM_OP_SCALAR_BITFIELD_EXTRACTS:
+        return true;
+      default:
+        break;
+    }
+    if (depth == 0 || user->region_count != 0 || user->result_count != 1 ||
+        !iree_all_bits_set(loom_op_effective_traits(module, user),
+                           LOOM_TRAIT_PURE)) {
+      continue;
+    }
+    if (loom_launch_load_is_decoded(module, user, (uint8_t)(depth - 1))) {
       return true;
     }
   }
@@ -880,12 +958,16 @@ static bool loom_launch_reaches_parameter_store(
 }
 
 // Recognizes a loop that contracts two loaded sequences: every value it
-// carries forward accumulates the products of two loads whose indices follow
-// the induction variable, and the loop's results reach stores. One load's
-// index may also follow the lane, which makes the sequence a weight row and
-// the loop one row of a matrix-vector product. A load from private staging
-// does not count, so a kernel that stages a tile before contracting stays
-// unrecognized.
+// carries forward accumulates the products of two loads that follow the
+// induction variable, as a product added to it, a fused multiply-add or a
+// dot product, and the loop's results reach stores, possibly reduced across
+// the workgroup or a subgroup on the way. A load follows the induction
+// through its indices or through the byte offset of the view it reads. One
+// load may also follow a launch coordinate, which makes the sequence a
+// weight row and the loop one row of a matrix-vector product; when the lanes
+// split the sequence, the operand decoded from a packed field is the weight.
+// A load from private staging does not count, so a kernel that stages a tile
+// before contracting stays unrecognized.
 static void loom_launch_recognize_loop_contraction(
     const loom_module_t* module, const loom_block_t* body_block,
     const loom_op_t* loop_op, loom_kernel_body_summary_t* summary) {
@@ -913,6 +995,8 @@ static void loom_launch_recognize_loop_contraction(
   uint16_t activation = UINT16_MAX;
   uint16_t weights = UINT16_MAX;
   bool row_varying = false;
+  bool cooperative = false;
+  bool activation_lane_indexed = false;
   uint32_t activation_load_ordinal = 0;
   const loom_op_t* activation_load = NULL;
   for (uint16_t i = 0; i < carries; ++i) {
@@ -931,9 +1015,21 @@ static void loom_launch_recognize_loop_contraction(
         loom_launch_load_indices_follow(module, first.op, induction, true);
     const bool second_row =
         loom_launch_load_indices_follow(module, second.op, induction, true);
-    // The weights are the operand whose index follows the lane; when neither
-    // does, the two sequences are a plain dot product and keep their order.
-    const bool weights_second = !first_row || second_row;
+    // The weights are the operand whose index follows a launch coordinate;
+    // when neither does, the two sequences are a plain dot product and keep
+    // their order. When both do, the lanes split one row's sequence between
+    // them and the activation is strided by the lane as well, so the operand
+    // decoded from a packed field is the weight.
+    bool weights_second = !first_row || second_row;
+    if (first_row && second_row) {
+      const bool first_decoded = loom_launch_load_is_decoded(
+          module, first.op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      const bool second_decoded = loom_launch_load_is_decoded(
+          module, second.op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      if (first_decoded != second_decoded) {
+        weights_second = second_decoded;
+      }
+    }
     const loom_launch_contraction_load_t* sequence =
         weights_second ? &first : &second;
     const loom_launch_contraction_load_t* rows =
@@ -951,8 +1047,13 @@ static void loom_launch_recognize_loop_contraction(
     } else if (sequence->parameter != activation) {
       return;
     }
+    if (i == 0) {
+      activation_lane_indexed = loom_launch_load_indices_follow(
+          module, sequence->op, induction, true);
+    }
     if (!loom_launch_reaches_parameter_store(module, body_block,
-                                             results.values[i], 8)) {
+                                             results.values[i], 8,
+                                             &cooperative)) {
       return;
     }
   }
@@ -984,6 +1085,8 @@ static void loom_launch_recognize_loop_contraction(
                          : 0;
   summary->has_loop_contraction = true;
   summary->contraction_row_varying = row_varying;
+  summary->contraction_cooperative = cooperative;
+  summary->contraction_activation_lane_indexed = activation_lane_indexed;
   summary->contraction_left_parameter = activation;
   summary->contraction_right_parameter = weights;
   summary->contraction_loop_ordinal =
@@ -3252,10 +3355,16 @@ static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
   // The loops may carry different numbers of values, as a loop that already
   // fused two projections carries two accumulators; the fused loop carries
   // them all, within what a candidate can bind.
+  // The fused loop hands the first body's activation load to the second,
+  // which reads the same element only when the induction variable alone
+  // selects it; a lane-strided activation may stride differently in the
+  // two bodies.
   return p->contraction_count_known && q->contraction_count_known &&
          p->contraction_count == q->contraction_count &&
          p->contraction_lower == q->contraction_lower &&
          p->contraction_step == q->contraction_step &&
+         !p->contraction_activation_lane_indexed &&
+         !q->contraction_activation_lane_indexed &&
          (uint32_t)p->contraction_carries + q->contraction_carries <=
              LOOM_KERNEL_FUSION_MAX_FORWARDS &&
          p->contraction_body_straight && q->contraction_body_straight &&
