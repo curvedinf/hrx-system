@@ -309,10 +309,6 @@ class DeltaTest(unittest.TestCase):
             compare({1: [[self.a]]}, {2: [[self.a]]})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class GeometryAttributionTest(unittest.TestCase):
     def _report(self):
         workload = {
@@ -424,10 +420,18 @@ class GeometryAttributionTest(unittest.TestCase):
             {"grid": {"static": [2, 1, 1], "observed": [4, 1, 1]}},
         )
         self.assertEqual(grid_mismatch["static"]["entry"], "kernel")
-        size_mismatch = attribution["mismatches"][2]
+        # Mismatches keep event order: the grid, size and command mismatches.
+        size_mismatch = attribution["mismatches"][1]
         self.assertEqual(size_mismatch["name"], "sym")
+        self.assertEqual(size_mismatch["static"]["entry"], "kernel")
         self.assertEqual(size_mismatch["mismatches"]["size"]["static"], [64, 1, 1])
-        self.assertEqual(attribution["mismatches"][1]["static"]["entry"], "kernel")
+        command_mismatch = attribution["mismatches"][2]
+        self.assertEqual(command_mismatch["name"], "command_entry")
+        self.assertEqual(command_mismatch["static"]["entry"], "command_entry")
+        self.assertEqual(
+            command_mismatch["mismatches"],
+            {"grid": {"static": [4, 1, 1], "observed": [8, 1, 1]}},
+        )
         rows = {(row["name"], row["status"]): row for row in attribution["rows"]}
         kernel_row = rows[("kernel", "exact")]
         self.assertEqual(kernel_row["calls"], 1)
@@ -525,3 +529,7 @@ class GeometryAttributionTest(unittest.TestCase):
         self.assertEqual(
             summarize(rows, 1)["graphs"][0].get("geometry_attribution"), None
         )
+
+
+if __name__ == "__main__":
+    unittest.main()

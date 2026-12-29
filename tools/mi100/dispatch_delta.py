@@ -343,11 +343,13 @@ def _classify_event_geometry(event, index):
             static=candidate,
             mismatches=mismatches,
         )
-    if candidate.get("grid") is not None and candidate.get("size") is not None:
+    # A command program is authoritative on the grid alone; its records carry
+    # no workgroup size, which comes from the entry instead.
+    has_grid = candidate.get("grid") is not None
+    has_size = candidate.get("size") is not None
+    if has_grid and (source == "command" or has_size):
         status = "exact" if source == "entry" else "command-direct-exact"
-    elif candidate.get("grid") is not None:
-        status = "partial-static"
-    elif candidate.get("size") is not None:
+    elif has_grid or has_size:
         status = "partial-static"
     else:
         status = "static-geometry-unavailable"

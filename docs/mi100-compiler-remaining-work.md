@@ -238,6 +238,16 @@ test. No end-to-end performance claim is made in this revision.
   three memory-hierarchy cost tests execute for the first time and exposed a
   grid lookup that ignored report-level workloads. Test:
   `//tools/mi100:cost_model_test`.
+- **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
+  exactly matching command-program dispatch `partial-static` and could never
+  emit `command-direct-exact`, because command records carry no workgroup
+  size and the exact branch required both grid and size. A command program is
+  authoritative on the grid alone, so exactness now depends on the grid for
+  command source. The three `GeometryAttributionTest` tests had never executed
+  under Bazel because the module's `unittest.main()` block sat before the
+  class; the block now ends the file, one self-inconsistent ordering assertion
+  was corrected to the event-order contract, and the target runs 19 tests
+  instead of 16. Test: `//tools/mi100:dispatch_delta_test`.
 - **Phase 22 fallback explanations:** the compile-report show view aggregates
   fallback and rejection reasons across fusion, boundary projection, memory,
   residency, scalarization, economics, suggestions, subgroup access, bank
