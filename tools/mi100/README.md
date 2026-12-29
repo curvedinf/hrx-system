@@ -135,6 +135,15 @@ by 1.83%, but prefill fell by 0.45% and prefix prefill by 0.47%. It compiled
 multi-dimensional reduction epilogues but did not make fusion profitable on
 prefill; the tuner correctly retained `off`.
 
+### Concurrent dispatch recheck
+
+A fresh `tune_fusion.py --modes overlap` crossover on the same package and
+compiler selected `off`. Concurrent dispatch grouping reduced every rate:
+decode 0.9945, prefill 0.9930, warmed decode 0.9989, prefix prefill 0.9926
+and prefix decode 0.9968. It compiled the same 2,153 kernels as the control.
+The overlap mode remains opt-in and is not profitable for this workload; the
+demonstrably-profitable-concurrent-dispatch item stays open.
+
 ## Regression checks
 
 Provide one or more historical `results.json` files from the same package.

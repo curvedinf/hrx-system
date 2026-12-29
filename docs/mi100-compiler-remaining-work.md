@@ -194,6 +194,12 @@ test. No end-to-end performance claim is made in this revision.
   profile and crossover evidence are in
   `tools/mi100/README.md#prefill-fusion-profile`. Test:
   `//loom/src/loom/analysis:kernel_fusion_policy_test`.
+- **Phase 18 overlap recheck:** a fresh `tune_fusion.py --modes overlap`
+  crossover on `ep4r46` selected `off`. Concurrent dispatch grouping reduced
+  every rate: decode 0.9945, prefill 0.9930, warmed decode 0.9989, prefix
+  prefill 0.9926 and prefix decode 0.9968. The overlap mode remains opt-in and
+  is not profitable for this workload; the concurrent-dispatch item stays
+  open. Evidence: `tools/mi100/README.md#concurrent-dispatch-recheck`.
 
 - **Phase 2 pass controls:** every pass in a target pipeline can be omitted by
   key through the pipeline options, the `loomc_disabled_pass_options_t`
