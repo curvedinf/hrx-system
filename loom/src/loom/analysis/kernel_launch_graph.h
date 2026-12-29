@@ -117,6 +117,38 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
 // all multidimensional index expressions, and access kind. Equal keys across
 // two kernels refer to the same logical element footprint for the same actual
 // launch argument, independent of authored SSA value numbering.
+// An index expression as a linear form over its leaves: the constant, and
+// terms over kernel entry arguments (by ordinal), launch coordinates and the
+// induction variable of a loop. Two forms are equal when their constants are
+// and every term has a partner with the same coefficient over the same leaf;
+// two arguments are the same leaf when the launches pass the same value.
+#define LOOM_LAUNCH_AFFINE_MAX_TERMS 6
+struct loom_kernel_launch_site_t;
+typedef enum loom_launch_affine_leaf_e {
+  LOOM_LAUNCH_AFFINE_ARGUMENT = 0,
+  LOOM_LAUNCH_AFFINE_COORDINATE = 1,
+  LOOM_LAUNCH_AFFINE_INDUCTION = 2,
+} loom_launch_affine_leaf_t;
+typedef struct loom_launch_affine_term_t {
+  uint8_t leaf;
+  // Entry argument ordinal, or the coordinate operation and dimension.
+  uint32_t id;
+  int64_t coefficient;
+} loom_launch_affine_term_t;
+typedef struct loom_launch_affine_form_t {
+  int64_t constant;
+  uint8_t term_count;
+  loom_launch_affine_term_t terms[LOOM_LAUNCH_AFFINE_MAX_TERMS];
+} loom_launch_affine_form_t;
+
+// True when two linear forms over the two launches' arguments name the same
+// element: the constants agree and so does every coefficient.
+bool loom_launch_affine_forms_equal(
+    const struct loom_kernel_launch_site_t* first,
+    const loom_launch_affine_form_t* a,
+    const struct loom_kernel_launch_site_t* second,
+    const loom_launch_affine_form_t* b);
+
 typedef struct loom_kernel_memory_endpoint_t {
   // Canonical key over parameter, view type, indices, and access shape.
   uint64_t key_hash;
@@ -124,6 +156,14 @@ typedef struct loom_kernel_memory_endpoint_t {
   uint64_t layout_hash;
   // Canonical key over multidimensional index expressions only.
   uint64_t index_hash;
+  // The linear form of each index and of the view's byte offset, over the
+  // kernel's arguments and launch coordinates, when every one of them is a
+  // linear expression; |affine_known| says so. Two accesses whose forms
+  // agree address the same element however differently they were spelled.
+  bool affine_known;
+  uint8_t affine_index_count;
+  loom_launch_affine_form_t affine_offset;
+  loom_launch_affine_form_t affine_indices[4];
   // Number of statically addressed elements, or zero when dynamic.
   uint32_t element_count;
   // Accessed element type.
@@ -324,6 +364,15 @@ typedef struct loom_kernel_body_summary_t {
   // The entry arguments the weight index depends on, one bit each, so that
   // a caller can tell whether it passes a launch coordinate there.
   uint32_t contraction_coordinate_args;
+  // The linear form of the activation load's indices and view offset over
+  // the kernel's arguments, the launch coordinates and the loop's induction
+  // variable, when all are linear; |contraction_activation_affine_known|
+  // says so. Two loops whose forms agree read the same activation elements
+  // in every iteration and may run as one.
+  bool contraction_activation_affine_known;
+  uint8_t contraction_activation_index_count;
+  loom_launch_affine_form_t contraction_activation_offset;
+  loom_launch_affine_form_t contraction_activation_indices[4];
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;

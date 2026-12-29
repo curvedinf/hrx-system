@@ -1,0 +1,641 @@
+// RUN: with-checks pass-report launch-fusion
+
+// Two projections whose loops read an activation strided by the lane, each
+// spelling its index its own way: 8 lane + 4 k against 4 k + (4 lane) 2.
+// The fused-loop gate required the induction variable alone to select the
+// activation, since the first body's load stands in for the second's. The
+// index expressions are now read as linear forms over the loop's induction,
+// the launch coordinates and the arguments the launches share, and two
+// forms that agree name the same element in every iteration.
+
+kernel.def @strided_dot_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice = index.mul %lane, %c8 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %slice, %k4 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @strided_dot_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice4 = index.mul %lane, %c4 : index
+    %slice8 = index.mul %slice4, %c2 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %k4, %slice8 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @strided_pair() launch(%x: buffer, %w0: buffer, %w1: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %n0, %n1, %p0, %p1 = buffer.assume.noalias %x, %w0, %w1, %o0, %o1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @strided_dot_a(%nx, %n0, %p0) : (buffer, buffer, buffer)
+  kernel.launch @strided_dot_b(%nx, %n1, %p1) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"dot","second_idiom":"dot","match":"dot-chain"*
+CHECK: *"first_contraction":"k=2 activation=0 weights=1 rows=lane lane-strided"*
+CHECK: *"shared_projection":"true"*
+CHECK: *"outcome":"fused"*
+
+// ====
+// RUN: with-checks emit command-program @strided_pair report
+
+// The loops run as one, the activation loaded once per iteration for both
+// accumulators.
+
+kernel.def @strided_dot_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice = index.mul %lane, %c8 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %slice, %k4 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @strided_dot_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice4 = index.mul %lane, %c4 : index
+    %slice8 = index.mul %slice4, %c2 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %k4, %slice8 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @strided_pair() launch(%x: buffer, %w0: buffer, %w1: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %n0, %n1, %p0, %p1 = buffer.assume.noalias %x, %w0, %w1, %o0, %o1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @strided_dot_a(%nx, %n0, %p0) : (buffer, buffer, buffer)
+  kernel.launch @strided_dot_b(%nx, %n1, %p1) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=dot second_idiom=dot match=dot-chain * fused=true * exchange=7 * potential_load_bytes_saved=2048 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The fused loop: one activation load, two weight loads, two dots.
+
+kernel.def @strided_dot_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice = index.mul %lane, %c8 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %slice, %k4 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @strided_dot_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice4 = index.mul %lane, %c4 : index
+    %slice8 = index.mul %slice4, %c2 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %k4, %slice8 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @strided_pair() launch(%x: buffer, %w0: buffer, %w1: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %n0, %n1, %p0, %p1 = buffer.assume.noalias %x, %w0, %w1, %o0, %o1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @strided_dot_a(%nx, %n0, %p0) : (buffer, buffer, buffer)
+  kernel.launch @strided_dot_b(%nx, %n1, %p1) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @strided_dot_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice = index.mul %lane, %c8 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %slice, %k4 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @strided_dot_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %w: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<512xf32>
+  %w_view = buffer.view %w[%zero] : buffer -> view<512xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %acc = scf.for %k = [%c0 to %c2 step %c1](%carry = %zero_f : f32) -> (f32) {
+    %slice4 = index.mul %lane, %c4 : index
+    %slice8 = index.mul %slice4, %c2 : index
+    %k4 = index.mul %k, %c4 : index
+    %base = index.add %k4, %slice8 : index
+    %xv = vector.load %x_view[%base] : view<512xf32> -> vector<4xf32>
+    %wv = vector.load %w_view[%base] : view<512xf32> -> vector<4xf32>
+    %next = vector.dotf %xv, %wv, %carry : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @strided_pair() launch(%x: buffer, %w0: buffer, %w1: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %n0, %n1, %p0, %p1 = buffer.assume.noalias %x, %w0, %w1, %o0, %o1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%nx, %n0, %p0, %n1, %p1) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %67 = index.constant 1 : index
+  %68 = index.constant 1 : index
+  %69 = index.constant 1 : index
+  %70 = index.constant 64 : index
+  %71 = index.constant 1 : index
+  %72 = index.constant 1 : index
+  kernel.launch.config workgroups(%67, %68, %69) workgroup_size(%70, %71, %72) : index
+} launch(%61: buffer, %62: buffer, %63: buffer, %65: buffer, %66: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %61[%zero] : buffer -> view<512xf32>
+  %w_view$82 = buffer.view %62[%zero] : buffer -> view<512xf32>
+  %o_view$83 = buffer.view %63[%zero] : buffer -> view<64xf32>
+  %w_view$85 = buffer.view %65[%zero] : buffer -> view<512xf32>
+  %o_view$86 = buffer.view %66[%zero] : buffer -> view<64xf32>
+  %90, %91 = scf.for %87 = [%c0 to %c2 step %c1](%88 = %zero_f : f32, %89 = %zero_f : f32) -> (f32, f32) {
+    %slice = index.mul %lane, %c8 : index
+    %k4 = index.mul %87, %c4 : index
+    %base$94 = index.add %slice, %k4 : index
+    %xv = vector.load %x_view[%base$94] : view<512xf32> -> vector<4xf32>
+    %wv$96 = vector.load %w_view$82[%base$94] : view<512xf32> -> vector<4xf32>
+    %next$97 = vector.dotf %xv, %wv$96, %88 : vector<4xf32>, vector<4xf32>, f32
+    %slice4 = index.mul %lane, %c4 : index
+    %slice8 = index.mul %slice4, %c2 : index
+    %base$100 = index.add %k4, %slice8 : index
+    %wv$101 = vector.load %w_view$85[%base$100] : view<512xf32> -> vector<4xf32>
+    %next$102 = vector.dotf %xv, %wv$101, %89 : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %next$97, %next$102 : f32, f32
+  }
+  view.store %90, %o_view$83[%lane] : f32, view<64xf32>
+  view.store %91, %o_view$86[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @row_pair report
+
+// Two kernels whose load index is 4 lane + 2 in one and (lane + 1) 4 - 2 in
+// the other read the same element. The access proofs compared the canonical
+// layout hash, which spells the two differently; they now also compare the
+// linear forms, so the pair shares its load.
+
+kernel.def @row_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @row_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %plus = index.add %lane, %c1 : index
+  %times = index.mul %plus, %c4 : index
+  %idx = index.sub %times, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @row_pair() launch(%x: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %p0, %p1 = buffer.assume.noalias %x, %o0, %o1 : buffer, buffer, buffer
+  kernel.launch @row_a(%nx, %p0) : (buffer, buffer)
+  kernel.launch @row_b(%nx, %p1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=row-elementwise second_idiom=row-elementwise match=row-elementwise-chain * fused=true * exchange=4 * potential_load_bytes_saved=256 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The shared body: one load, the one sum the two bodies agree on, two
+// stores.
+
+kernel.def @row_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @row_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %plus = index.add %lane, %c1 : index
+  %times = index.mul %plus, %c4 : index
+  %idx = index.sub %times, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @row_pair() launch(%x: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %p0, %p1 = buffer.assume.noalias %x, %o0, %o1 : buffer, buffer, buffer
+  kernel.launch @row_a(%nx, %p0) : (buffer, buffer)
+  kernel.launch @row_b(%nx, %p1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @row_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @row_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %plus = index.add %lane, %c1 : index
+  %times = index.mul %plus, %c4 : index
+  %idx = index.sub %times, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @row_pair() launch(%x: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %p0, %p1 = buffer.assume.noalias %x, %o0, %o1 : buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%nx, %p0, %p1) : (buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %41 = index.constant 1 : index
+  %42 = index.constant 1 : index
+  %43 = index.constant 1 : index
+  %44 = index.constant 64 : index
+  %45 = index.constant 1 : index
+  %46 = index.constant 1 : index
+  kernel.launch.config workgroups(%41, %42, %43) workgroup_size(%44, %45, %46) : index
+} launch(%37: buffer, %38: buffer, %40: buffer) {
+  %zero = index.constant 0 : offset
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %37[%zero] : buffer -> view<256xf32>
+  %o_view$53 = buffer.view %38[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view$53[%lane] : f32, view<64xf32>
+  %o_view$59 = buffer.view %40[%zero] : buffer -> view<64xf32>
+  view.store %s, %o_view$59[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @row_pair report
+
+// Control: 4 lane + 1 is another element, and the pair keeps its launches
+// apart on a combined grid.
+
+kernel.def @row_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @row_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %plus = index.add %lane, %c1 : index
+  %times = index.mul %plus, %c4 : index
+  %idx = index.sub %times, %c1 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @row_pair() launch(%x: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %p0, %p1 = buffer.assume.noalias %x, %o0, %o1 : buffer, buffer, buffer
+  kernel.launch @row_a(%nx, %p0) : (buffer, buffer)
+  kernel.launch @row_b(%nx, %p1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @row_pair report
+
+// Control: a minimum is outside the linear fragment, and nothing is proved
+// of it.
+
+kernel.def @row_a() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %four_lane = index.mul %lane, %c4 : index
+  %idx = index.add %four_lane, %c2 : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @row_b() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %lane = kernel.workitem.id<x> : index
+  %x_view = buffer.view %x[%zero] : buffer -> view<256xf32>
+  %o_view = buffer.view %o[%zero] : buffer -> view<64xf32>
+  %plus = index.add %lane, %c1 : index
+  %times = index.mul %plus, %c4 : index
+  %cap = index.constant 100 : index
+  %idx = index.min %times, %cap : index
+  %v = view.load %x_view[%idx] : view<256xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %o_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @row_pair() launch(%x: buffer, %o0: buffer, %o1: buffer) {
+  %nx, %p0, %p1 = buffer.assume.noalias %x, %o0, %o1 : buffer, buffer, buffer
+  kernel.launch @row_a(%nx, %p0) : (buffer, buffer)
+  kernel.launch @row_b(%nx, %p1) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]

@@ -854,6 +854,294 @@ static uint32_t loom_launch_argument_dependencies(
     const loom_module_t* module, const loom_block_t* body_block,
     loom_value_id_t value, uint8_t depth);
 
+// Adds |coefficient| times a leaf to |form|, merging with a term over the
+// same leaf.
+static bool loom_launch_affine_add_term(loom_launch_affine_form_t* form,
+                                        uint8_t leaf, uint32_t id,
+                                        int64_t coefficient) {
+  for (uint8_t i = 0; i < form->term_count; ++i) {
+    if (form->terms[i].leaf == leaf && form->terms[i].id == id) {
+      const int64_t sum = form->terms[i].coefficient + coefficient;
+      if ((sum > 0) != (form->terms[i].coefficient > 0 || coefficient > 0) ||
+          (form->terms[i].coefficient > 0 && coefficient > 0 && sum < 0)) {
+        return false;
+      }
+      form->terms[i].coefficient = sum;
+      return true;
+    }
+  }
+  if (form->term_count == LOOM_LAUNCH_AFFINE_MAX_TERMS) {
+    return false;
+  }
+  form->terms[form->term_count++] =
+      (loom_launch_affine_term_t){.leaf = leaf, .id = id,
+                                  .coefficient = coefficient};
+  return true;
+}
+
+// Scales |form| by |factor|, refusing an overflow.
+static bool loom_launch_affine_scale(loom_launch_affine_form_t* form,
+                                     int64_t factor) {
+  if (factor == 0) {
+    form->constant = 0;
+    form->term_count = 0;
+    return true;
+  }
+  const int64_t constant = form->constant * factor;
+  if (constant / factor != form->constant) {
+    return false;
+  }
+  form->constant = constant;
+  for (uint8_t i = 0; i < form->term_count; ++i) {
+    const int64_t scaled = form->terms[i].coefficient * factor;
+    if (scaled / factor != form->terms[i].coefficient) {
+      return false;
+    }
+    form->terms[i].coefficient = scaled;
+  }
+  return true;
+}
+
+// The coordinate a launch coordinate operation names: its kind and
+// dimension in one identifier.
+static bool loom_launch_coordinate_leaf(const loom_op_t* def,
+                                        uint32_t* out_id) {
+  if (loom_kernel_workitem_id_isa(def) ||
+      loom_kernel_workitem_dispatch_id_isa(def) ||
+      loom_kernel_workgroup_id_isa(def)) {
+    loom_kernel_dimension_t dimension = 0;
+    if (loom_kernel_workitem_id_isa(def)) {
+      dimension = loom_kernel_workitem_id_dimension(def);
+    } else if (loom_kernel_workitem_dispatch_id_isa(def)) {
+      dimension = loom_kernel_workitem_dispatch_id_dimension(def);
+    } else {
+      dimension = loom_kernel_workgroup_id_dimension(def);
+    }
+    *out_id = (uint32_t)def->kind << 3 | (uint32_t)dimension;
+    return true;
+  }
+  if (loom_kernel_subgroup_lane_id_isa(def) ||
+      loom_kernel_subgroup_id_isa(def)) {
+    *out_id = (uint32_t)def->kind << 3;
+    return true;
+  }
+  return false;
+}
+
+// The linear form of |value| over the entry arguments of |body_block|, the
+// launch coordinates and the induction variable of |loop_entry|, the first
+// argument of that block. False when the expression leaves the linear
+// fragment: a division or remainder, a minimum or maximum, a bit operation,
+// a value another block argument carries, a load or a call.
+static bool loom_launch_affine_form(const loom_module_t* module,
+                                    const loom_block_t* body_block,
+                                    const loom_block_t* loop_entry,
+                                    loom_value_id_t value, uint8_t depth,
+                                    loom_launch_affine_form_t* out) {
+  *out = (loom_launch_affine_form_t){0};
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  uint16_t argument = UINT16_MAX;
+  if (loom_kernel_launch_graph_value_in_block(body_block, value, &argument)) {
+    return argument < 64 &&
+           loom_launch_affine_add_term(out, LOOM_LAUNCH_AFFINE_ARGUMENT,
+                                       argument, 1);
+  }
+  if (loop_entry != NULL && loop_entry->arg_count != 0 &&
+      loop_entry->arg_ids[0] == value) {
+    return loom_launch_affine_add_term(out, LOOM_LAUNCH_AFFINE_INDUCTION, 0,
+                                       1);
+  }
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (!def) {
+    return false;
+  }
+  uint32_t coordinate = 0;
+  if (loom_launch_coordinate_leaf(def, &coordinate)) {
+    return loom_launch_affine_add_term(out, LOOM_LAUNCH_AFFINE_COORDINATE,
+                                       coordinate, 1);
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  loom_launch_affine_form_t left = {0}, right = {0};
+  switch (def->kind) {
+    case LOOM_OP_INDEX_CONSTANT:
+      out->constant = loom_attr_as_i64(loom_index_constant_value(def));
+      return true;
+    case LOOM_OP_INDEX_CAST:
+    case LOOM_OP_INDEX_ASSUME:
+      return def->operand_count == 1 &&
+             loom_launch_affine_form(module, body_block, loop_entry,
+                                     operands[0], (uint8_t)(depth - 1), out);
+    case LOOM_OP_INDEX_ADD:
+    case LOOM_OP_INDEX_SUB: {
+      if (def->operand_count != 2 ||
+          !loom_launch_affine_form(module, body_block, loop_entry, operands[0],
+                                   (uint8_t)(depth - 1), &left) ||
+          !loom_launch_affine_form(module, body_block, loop_entry, operands[1],
+                                   (uint8_t)(depth - 1), &right)) {
+        return false;
+      }
+      const int64_t sign = def->kind == LOOM_OP_INDEX_ADD ? 1 : -1;
+      const int64_t constant = left.constant + sign * right.constant;
+      if ((constant - left.constant) != sign * right.constant) {
+        return false;
+      }
+      *out = left;
+      out->constant = constant;
+      for (uint8_t i = 0; i < right.term_count; ++i) {
+        if (!loom_launch_affine_add_term(out, right.terms[i].leaf,
+                                         right.terms[i].id,
+                                         sign * right.terms[i].coefficient)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case LOOM_OP_INDEX_MUL:
+    case LOOM_OP_INDEX_SCALE: {
+      // A product with a constant, or an index scaled by a constant stride.
+      uint8_t constant_operand = 1, value_operand = 0;
+      const loom_op_t* factor_def =
+          loom_launch_defining_op(loom_module_value(module, operands[1]));
+      bool constant = factor_def && loom_index_constant_isa(factor_def);
+      if (!constant && def->kind == LOOM_OP_INDEX_MUL) {
+        factor_def =
+            loom_launch_defining_op(loom_module_value(module, operands[0]));
+        constant = factor_def && loom_index_constant_isa(factor_def);
+        constant_operand = 0;
+        value_operand = 1;
+      }
+      if (def->operand_count != 2 || !constant ||
+          !loom_launch_affine_form(module, body_block, loop_entry,
+                                   operands[value_operand],
+                                   (uint8_t)(depth - 1), out)) {
+        return false;
+      }
+      return loom_launch_affine_scale(
+          out, loom_attr_as_i64(loom_index_constant_value(factor_def)));
+    }
+    case LOOM_OP_INDEX_MADD: {
+      // a * b + c with a constant b.
+      const loom_op_t* factor_def =
+          loom_launch_defining_op(loom_module_value(module, operands[1]));
+      if (def->operand_count != 3 || !factor_def ||
+          !loom_index_constant_isa(factor_def) ||
+          !loom_launch_affine_form(module, body_block, loop_entry, operands[0],
+                                   (uint8_t)(depth - 1), out) ||
+          !loom_launch_affine_scale(
+              out, loom_attr_as_i64(loom_index_constant_value(factor_def)))) {
+        return false;
+      }
+      if (!loom_launch_affine_form(module, body_block, loop_entry, operands[2],
+                                   (uint8_t)(depth - 1), &right)) {
+        return false;
+      }
+      const int64_t constant = out->constant + right.constant;
+      if ((constant - out->constant) != right.constant) {
+        return false;
+      }
+      out->constant = constant;
+      for (uint8_t i = 0; i < right.term_count; ++i) {
+        if (!loom_launch_affine_add_term(out, right.terms[i].leaf,
+                                         right.terms[i].id,
+                                         right.terms[i].coefficient)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+// The linear forms of an access: its indices and its view's byte offset,
+// over the kernel's arguments and launch coordinates. True when every one
+// of them is linear.
+static bool loom_launch_access_affine_forms(
+    const loom_module_t* module, const loom_block_t* body_block,
+    const loom_block_t* loop_entry, const loom_op_t* access,
+    loom_launch_affine_form_t* out_offset,
+    loom_launch_affine_form_t* out_indices, uint8_t* out_count) {
+  const bool view_op = loom_view_load_isa(access) ||
+                       loom_view_store_isa(access);
+  const bool store_op = loom_view_store_isa(access) ||
+                        loom_vector_store_isa(access);
+  const loom_value_slice_t indices =
+      view_op ? (store_op ? loom_view_store_indices(access)
+                          : loom_view_load_indices(access))
+              : (store_op ? loom_vector_store_indices(access)
+                          : loom_vector_load_indices(access));
+  if (indices.count > 4) {
+    return false;
+  }
+  *out_count = (uint8_t)indices.count;
+  for (iree_host_size_t i = 0; i < indices.count; ++i) {
+    if (!loom_launch_affine_form(module, body_block, loop_entry,
+                                 indices.values[i],
+                                 LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH,
+                                 &out_indices[i])) {
+      return false;
+    }
+  }
+  const loom_value_id_t view =
+      view_op ? (store_op ? loom_view_store_view(access)
+                          : loom_view_load_view(access))
+              : (store_op ? loom_vector_store_view(access)
+                          : loom_vector_load_view(access));
+  const loom_op_t* view_def =
+      loom_launch_defining_op(loom_module_value(module, view));
+  if (view_def && loom_buffer_view_isa(view_def)) {
+    return loom_launch_affine_form(
+        module, body_block, loop_entry, loom_buffer_view_byte_offset(view_def),
+        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, out_offset);
+  }
+  *out_offset = (loom_launch_affine_form_t){0};
+  return true;
+}
+
+bool loom_launch_affine_forms_equal(const loom_kernel_launch_site_t* first,
+                                    const loom_launch_affine_form_t* a,
+                                    const loom_kernel_launch_site_t* second,
+                                    const loom_launch_affine_form_t* b) {
+  if (a->constant != b->constant || a->term_count != b->term_count) {
+    return false;
+  }
+  for (uint8_t i = 0; i < a->term_count; ++i) {
+    const loom_launch_affine_term_t* term = &a->terms[i];
+    bool matched = false;
+    for (uint8_t j = 0; j < b->term_count && !matched; ++j) {
+      const loom_launch_affine_term_t* other = &b->terms[j];
+      if (term->coefficient != other->coefficient ||
+          term->leaf != other->leaf) {
+        continue;
+      }
+      switch (term->leaf) {
+        case LOOM_LAUNCH_AFFINE_COORDINATE:
+          matched = term->id == other->id;
+          break;
+        case LOOM_LAUNCH_AFFINE_INDUCTION:
+          matched = true;
+          break;
+        case LOOM_LAUNCH_AFFINE_ARGUMENT:
+          matched = term->id < first->arguments.count &&
+                    other->id < second->arguments.count &&
+                    first->arguments.values[term->id] ==
+                        second->arguments.values[other->id];
+          break;
+        default:
+          break;
+      }
+    }
+    if (!matched) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Collects the entry arguments a load's placement depends on: through its
 // indices and its view's byte offset, each block argument of the function
 // body sets its bit.
@@ -1239,6 +1527,12 @@ static void loom_launch_recognize_loop_contraction(
     if (i == 0) {
       activation_lane_indexed = loom_launch_load_indices_follow(
           module, sequence->op, induction, true);
+      summary->contraction_activation_affine_known =
+          loom_launch_access_affine_forms(
+              module, body_block, loop_entry, sequence->op,
+              &summary->contraction_activation_offset,
+              summary->contraction_activation_indices,
+              &summary->contraction_activation_index_count);
     }
     if (!loom_launch_reaches_parameter_store(module, body_block,
                                              results.values[i], 8,
@@ -2798,9 +3092,25 @@ static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
         context->module, context->body_block, indices.values[i],
         LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &index_argument_mask);
   }
+  // The linear forms of the access over the arguments and coordinates, for
+  // accesses outside any loop; inside one, the induction variable has no
+  // partner in another body's loop to be compared against here.
+  loom_launch_affine_form_t affine_offset = {0};
+  loom_launch_affine_form_t affine_indices[4] = {{0}, {0}, {0}, {0}};
+  uint8_t affine_index_count = 0;
+  const bool affine_known =
+      context->loop_depth == 0 &&
+      loom_launch_access_affine_forms(context->module, context->body_block,
+                                      NULL, op, &affine_offset,
+                                      affine_indices, &affine_index_count);
   ((loom_kernel_memory_endpoint_t*)
        summary->memory_endpoints)[summary->memory_endpoint_count++] =
       (loom_kernel_memory_endpoint_t){
+          .affine_known = affine_known,
+          .affine_index_count = affine_index_count,
+          .affine_offset = affine_offset,
+          .affine_indices = {affine_indices[0], affine_indices[1],
+                             affine_indices[2], affine_indices[3]},
           .lane_varying_index = lane_varying,
           .uniform_value = uniform_value,
           .key_hash = key_hash,
@@ -4291,6 +4601,39 @@ static bool loom_launch_endpoint_argument_equal(
              second->arguments.values[consumer->parameter];
 }
 
+// True when the two bodies read the same activation elements in every
+// iteration of their loops: an activation the induction alone selects in
+// both, or one whose linear forms agree.
+static bool loom_launch_activation_forms_agree(
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second) {
+  const loom_kernel_body_summary_t* p = &first->body;
+  const loom_kernel_body_summary_t* q = &second->body;
+  if (!p->contraction_activation_lane_indexed &&
+      !q->contraction_activation_lane_indexed) {
+    return true;
+  }
+  if (!p->contraction_activation_affine_known ||
+      !q->contraction_activation_affine_known ||
+      p->contraction_activation_index_count !=
+          q->contraction_activation_index_count) {
+    return false;
+  }
+  if (!loom_launch_affine_forms_equal(
+          first, &p->contraction_activation_offset, second,
+          &q->contraction_activation_offset)) {
+    return false;
+  }
+  for (uint8_t i = 0; i < p->contraction_activation_index_count; ++i) {
+    if (!loom_launch_affine_forms_equal(
+            first, &p->contraction_activation_indices[i], second,
+            &q->contraction_activation_indices[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // True when the two contractions of a shared projection may run as one loop:
 // the same workgroup size, so a lane computes the same row of both, loops
 // of the same constant bounds and step whose bodies are straight-line and
@@ -4312,10 +4655,13 @@ static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
   // The loops may carry different numbers of values, as a loop that already
   // fused two projections carries two accumulators; the fused loop carries
   // them all, within what a candidate can bind.
-  // The fused loop hands the first body's activation load to the second,
-  // which reads the same element only when the induction variable alone
-  // selects it; a lane-strided activation may stride differently in the
-  // two bodies.
+  // The fused loop hands the first body's activation load to the second.
+  // The second reads the same element when the induction variable alone
+  // selects it, or, for an activation strided by a launch coordinate, when
+  // the two loads name the same linear form over the induction, the
+  // coordinates and the arguments the launches share.
+  const bool activation_agrees =
+      loom_launch_activation_forms_agree(first, second);
   return p->calls == 0 && q->calls == 0 &&
          p->contraction_loop_ordinal != UINT32_MAX &&
          q->contraction_loop_ordinal != UINT32_MAX &&
@@ -4323,8 +4669,7 @@ static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
          p->contraction_count == q->contraction_count &&
          p->contraction_lower == q->contraction_lower &&
          p->contraction_step == q->contraction_step &&
-         !p->contraction_activation_lane_indexed &&
-         !q->contraction_activation_lane_indexed &&
+         activation_agrees &&
          (uint32_t)p->contraction_carries + q->contraction_carries <=
              LOOM_KERNEL_FUSION_MAX_FORWARDS &&
          p->contraction_body_straight && q->contraction_body_straight &&
@@ -4369,15 +4714,35 @@ static bool loom_launch_endpoints_agree(
     const loom_kernel_launch_site_t* second,
     const loom_kernel_memory_endpoint_t* producer,
     const loom_kernel_memory_endpoint_t* consumer) {
-  if (producer->layout_hash != consumer->layout_hash ||
-      producer->element != consumer->element ||
+  if (producer->element != consumer->element ||
       producer->element_count != consumer->element_count ||
       producer->vector != consumer->vector || producer->masked ||
-      consumer->masked || !producer->index_arguments_known ||
-      !consumer->index_arguments_known ||
-      producer->index_argument_mask != consumer->index_argument_mask ||
+      consumer->masked ||
       !loom_launch_endpoint_argument_equal(first, second, producer,
                                             consumer)) {
+    return false;
+  }
+  // The same footprint: the same canonical layout with the same actual
+  // argument behind every index argument, or the same linear form, which
+  // spells the equality of differently written index expressions.
+  if (producer->affine_known && consumer->affine_known &&
+      producer->affine_index_count == consumer->affine_index_count) {
+    if (!loom_launch_affine_forms_equal(first, &producer->affine_offset,
+                                        second, &consumer->affine_offset)) {
+      return false;
+    }
+    for (uint8_t i = 0; i < producer->affine_index_count; ++i) {
+      if (!loom_launch_affine_forms_equal(
+              first, &producer->affine_indices[i], second,
+              &consumer->affine_indices[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (producer->layout_hash != consumer->layout_hash ||
+      !producer->index_arguments_known || !consumer->index_arguments_known ||
+      producer->index_argument_mask != consumer->index_argument_mask) {
     return false;
   }
   for (uint64_t mask = producer->index_argument_mask, ordinal = 0;
@@ -4387,8 +4752,7 @@ static bool loom_launch_endpoints_agree(
     }
     if (ordinal >= first->arguments.count ||
         ordinal >= second->arguments.count ||
-        first->arguments.values[ordinal] !=
-            second->arguments.values[ordinal]) {
+        first->arguments.values[ordinal] != second->arguments.values[ordinal]) {
       return false;
     }
   }

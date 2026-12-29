@@ -31,6 +31,7 @@ loom_check_test_suite(
         "launch_fusion.loom-test",
         "launch_fusion_assumed_buffers.loom-test",
         "launch_fusion_barrier.loom-test",
+        "launch_fusion_affine.loom-test",
         "launch_fusion_broadcast.loom-test",
         "launch_fusion_callees.loom-test",
         "launch_fusion_cache.loom-test",

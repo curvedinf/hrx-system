@@ -95,6 +95,38 @@ test. No end-to-end performance claim is made in this revision.
   source cache, keeps per-plan products, and the cache does not yet evict:
   a full cache stops keeping. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 1 affine and strided memory-access proofs:** two accesses were
+  proved to address the same element only by a canonical hash of their
+  layout, so `4 lane + 2` and `(lane + 1) 4 - 2` were different elements
+  and a shared load or a register forward between them was refused; and the
+  fused-loop gate, which hands the first body's activation load to the
+  second, required the induction variable alone to select the activation,
+  since a lane-strided one might stride differently in the two bodies. An
+  index expression is now read as a linear form over its leaves: the
+  constant, the kernel's entry arguments, the launch coordinates and the
+  induction variable of a loop, through sums, differences, products with
+  constants, scales and multiply-adds with a constant factor. Two forms are
+  equal when their constants agree and every coefficient does over the same
+  leaf, two arguments being the same leaf when the launches pass the same
+  value. The access proofs for shared loads and register forwards compare
+  the forms of two top-level accesses as well as the layout hash, so that
+  differently written but equal indices pair, and the fused-loop gate
+  admits a lane-strided activation whose forms agree in the two bodies,
+  which proves that both stride it alike. A division or remainder, a
+  minimum or maximum, a bit operation, a product of two variables, a value
+  another block argument carries, a load or a call leaves the fragment, and
+  the proof falls back to the layout hash; accesses inside a loop pair only
+  through the fused-loop gate, where the two inductions are one. Two
+  projections whose activation indices are `8 lane + 4 k` and
+  `4 k + (4 lane) 2` now run as one loop with one activation load per
+  iteration, and two kernels whose load indices are the two spellings above
+  share their load, while `4 lane + 1` and an index through a minimum stay
+  apart. On an MI100 the fused loop and the shared load produced
+  bitwise-equal results to references. Disjointness and overlap of views is
+  the open interval item, and equivalence outside the linear fragment the
+  open symbolic item. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_affine`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 1 specialization, predicate and aliasing coverage:** the host
   differential suite also covers command scalar specialization, kernel
   launch-config specialization, `scf.select`/`scf.if` predicates with guarded
@@ -1058,7 +1090,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **77 of 239 task items checked**, 162
+Checklist status after this revision: **78 of 239 task items checked**, 161
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -1099,7 +1131,7 @@ analysis remains conservative on more complicated programs.
 
 - [ ] General multidimensional symbolic index equivalence.
 - [ ] Precise overlapping and disjoint subview interval analysis.
-- [ ] More general affine and strided memory-access proofs.
+- [x] More general affine and strided memory-access proofs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
 - [x] Broader differential coverage of standalone and command-plan equivalence.
