@@ -1211,9 +1211,10 @@ static iree_status_t loom_kernel_fusion_forward(
     const loom_op_t* consumer, const loom_value_id_t* arguments,
     loom_kernel_exchange_t exchange, uint32_t width,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, bool separate_workgroup_storage,
-    uint16_t skip_leading_consumer, const loom_kernel_body_summary_t* bodies,
-    iree_arena_allocator_t* arena) {
+    const loom_kernel_forward_binding_t* shared_loads,
+    uint16_t shared_load_count, bool elide_stores,
+    bool separate_workgroup_storage, uint16_t skip_leading_consumer,
+    const loom_kernel_body_summary_t* bodies, iree_arena_allocator_t* arena) {
   loom_kernel_fusion_leading_skip_t leading_skip = {
       .remaining = skip_leading_consumer, .in_run = skip_leading_consumer != 0};
   loom_kernel_fusion_reuse_t reuse = {0};
@@ -1352,6 +1353,29 @@ static iree_status_t loom_kernel_fusion_forward(
           }
         }
       } else if (i == 1 &&
+                 exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD && access &&
+                 !store) {
+        // The producer already performed this load from the same footprint;
+        // its result stands in for the consumer's.
+        uint16_t binding = shared_load_count;
+        for (uint16_t b = 0; b < shared_load_count; ++b) {
+          if (shared_loads[b].consumer_ordinal == ordinal) {
+            binding = b;
+            break;
+          }
+        }
+        if (binding == shared_load_count || !forwarded_valid[binding]) {
+          return iree_make_status(IREE_STATUS_INTERNAL,
+                                  "shared load without its producer load");
+        }
+        const loom_value_id_t load_result =
+            loom_vector_load_isa(op) ? loom_vector_load_result(op)
+                                     : loom_view_load_result(op);
+        IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+            &remap, load_result, forwarded_values[binding]));
+        forwarded = true;
+        continue;
+      } else if (i == 1 &&
                  (loom_view_load_isa(op) || loom_vector_load_isa(op)) &&
                  loom_kernel_fusion_endpoint_is_parameter(&bodies[1],
                                                          ordinal)) {
@@ -1455,20 +1479,32 @@ static iree_status_t loom_kernel_fusion_forward(
         loom_kernel_fusion_reuse_record(&reuse, op, clone, &remap);
       }
       if (!general && i == 0 &&
-          loom_kernel_fusion_endpoint_is_parameter(&bodies[0], ordinal)) {
+          exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
+        // Each bound load supplies the consumer's load of the same footprint,
+        // so pure ops the producer computes from it are reused there.
+        for (uint16_t b = 0; b < shared_load_count; ++b) {
+          if (shared_loads[b].producer_ordinal != ordinal) {
+            continue;
+          }
+          if (!access || store) {
+            return iree_make_status(IREE_STATUS_INTERNAL,
+                                    "shared load bound to a producer store");
+          }
+          forwarded_values[b] = loom_vector_load_isa(clone)
+                                    ? loom_vector_load_result(clone)
+                                    : loom_view_load_result(clone);
+          forwarded_valid[b] = true;
+          loom_kernel_fusion_reuse_track(&reuse, forwarded_values[b]);
+          forwarded = true;
+        }
+      } else if (!general && i == 0 &&
+                 loom_kernel_fusion_endpoint_is_parameter(&bodies[0],
+                                                         ordinal)) {
         // The stored value comes from the one store that reaches a kernel
         // parameter; a store into kernel-private staging is not it.
-        if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
-            loom_view_load_isa(op)) {
-          value = loom_view_load_result(clone);
-        } else if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
-                   loom_vector_load_isa(op)) {
-          value = loom_vector_load_result(clone);
-        } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
-                   loom_view_store_isa(op)) {
+        if (loom_view_store_isa(op)) {
           value = loom_view_store_value(clone);
-        } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
-                   loom_vector_store_isa(op)) {
+        } else if (loom_vector_store_isa(op)) {
           value = loom_vector_store_value(clone);
         }
         if (value != LOOM_VALUE_ID_INVALID) {
@@ -1489,16 +1525,19 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_module_t* source_module_a, loom_op_t* kernel_op_a,
     loom_module_t* source_module_b, loom_op_t* kernel_op_b,
     loom_op_t* fused_kernel_op, const loom_block_t* fused_entry,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, bool share_workgroup_storage,
-    const loom_kernel_body_summary_t* bodies,
-    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
+    const loom_kernel_fusion_options_t* options,
+    bool share_workgroup_storage, const loom_kernel_body_summary_t* bodies,
     const uint32_t first_counts[3], const uint32_t second_counts[3],
     const loom_target_workgroup_size_t* first_size,
     const loom_target_workgroup_size_t* second_size,
     const loom_target_workgroup_size_t* host_size, loom_module_t* target_module,
     loom_builder_t* builder, iree_arena_allocator_t* arena) {
+  const loom_kernel_launch_fusion_kind_t kind = options->kind;
+  const loom_kernel_exchange_t exchange = options->exchange;
+  const loom_kernel_forward_binding_t* bindings = options->bindings;
+  const uint16_t binding_count = options->binding_count;
+  const loom_kernel_fusion_local_intermediate_t* local_intermediate =
+      options->local_intermediate;
   const loom_block_t* entry_a =
       loom_region_const_entry_block(loom_kernel_def_body(kernel_op_a));
   const uint16_t offset_b = entry_a ? entry_a->arg_count : (uint16_t)0;
@@ -1544,8 +1583,10 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   if (!memory_exchange) {
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
-        exchange, host_size->x, bindings, binding_count, elide_stores,
-        insert_workgroup, skip_leading_consumer, bodies, arena);
+        exchange, host_size->x, bindings, binding_count,
+        options->shared_loads, options->shared_load_count,
+        options->elide_stores, insert_workgroup, skip_leading_consumer, bodies,
+        arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     // A local intermediate is allocated in workgroup storage at the start of
     // the fused body, and both bodies reach it through their intermediate
@@ -1938,24 +1979,7 @@ iree_status_t loom_kernel_fusion_erase_dead_intermediates(
 iree_status_t loom_kernel_fusion_build(
     loom_module_t* module, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, loom_symbol_ref_t fused_ref,
-    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
-    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena) {
-  return loom_kernel_fusion_build_with_local_intermediate(
-      module, first, second, kind, exchange, bindings, binding_count,
-      elide_stores, fused_ref, NULL, prune_unused_arguments,
-      out_used_argument_indices, out_used_argument_count, arena);
-}
-
-iree_status_t loom_kernel_fusion_build_with_local_intermediate(
-    loom_module_t* module, const loom_kernel_launch_site_t* first,
-    const loom_kernel_launch_site_t* second,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, loom_symbol_ref_t fused_ref,
-    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
+    const loom_kernel_fusion_options_t* options, loom_symbol_ref_t fused_ref,
     bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
     uint16_t* out_used_argument_count, iree_arena_allocator_t* arena) {
   if (out_used_argument_indices) {
@@ -2017,8 +2041,8 @@ iree_status_t loom_kernel_fusion_build_with_local_intermediate(
   (void)selected;
   const loom_target_workgroup_size_t host = {size[0], size[1], size[2]};
   uint32_t grid[3] = {ga.x, ga.y, ga.z};
-  if (kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
-      exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
+  if (options->kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
+      options->exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
     grid[0] = ga.x * ga.y * ga.z + gb.x * gb.y * gb.z;
     grid[1] = grid[2] = 1;
   }
@@ -2043,16 +2067,15 @@ iree_status_t loom_kernel_fusion_build_with_local_intermediate(
   // A horizontal fusion runs both bodies at once and keeps the sum.
   const loom_kernel_body_summary_t bodies[2] = {first->body, second->body};
   const bool share_workgroup_storage =
-      kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
+      options->kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
       (first->body.workgroup_storage_bytes != 0 ||
        first->body.has_dynamic_workgroup_storage) &&
       (second->body.workgroup_storage_bytes != 0 ||
        second->body.has_dynamic_workgroup_storage);
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_fused_kernel_body(
-      module, a, module, b, kernel, entry, kind, exchange, bindings,
-      binding_count, elide_stores, share_workgroup_storage, bodies,
-      local_intermediate, grid_a, grid_b, &sa, &sb, &host, module, &builder,
-      arena));
+      module, a, module, b, kernel, entry, options,
+      share_workgroup_storage, bodies, grid_a, grid_b, &sa, &sb, &host, module,
+      &builder, arena));
   if (!prune_unused_arguments || out_used_argument_indices == NULL ||
       out_used_argument_count == NULL) {
     return iree_ok_status();

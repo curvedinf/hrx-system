@@ -522,6 +522,178 @@ check.scenario @shared_scan {
   check.return
 }
 
+// Two kernels dequantize the same packed row with the same scales and reduce
+// the scaled values differently. Fused, the workgroup loads the weight and
+// the scale once and scales once.
+kernel.def target(@execution) @scaled_sum() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%weights: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %w = buffer.view %weights[%zero] : buffer -> view<64xi8>
+  %s = buffer.view %scales[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %w[%lane] : view<64xi8> -> i8
+  %scale = view.load %s[%lane] : view<64xf32> -> f32
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %scaled = scalar.mulf %value, %scale : f32
+  %total = kernel.workgroup.reduce<addf> %scaled : f32
+  view.store %total, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def target(@execution) @scaled_max() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%weights: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %w = buffer.view %weights[%zero] : buffer -> view<64xi8>
+  %s = buffer.view %scales[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %w[%lane] : view<64xi8> -> i8
+  %scale = view.load %s[%lane] : view<64xf32> -> f32
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %scaled = scalar.mulf %value, %scale : f32
+  %largest = kernel.workgroup.reduce<maxnumf> %scaled : f32
+  view.store %largest, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def target(@execution) @scaled_row() launch(%weights: buffer, %scales: buffer, %sum: buffer, %max: buffer) {
+  %a, %b, %c, %d = buffer.assume.noalias %weights, %scales, %sum, %max : buffer, buffer, buffer, buffer
+  kernel.launch @scaled_sum(%a, %b, %c) : (buffer, buffer, buffer)
+  kernel.launch @scaled_max(%a, %b, %d) : (buffer, buffer, buffer)
+  command.return
+}
+
+func.def @expected_scaled_row(%weights: buffer, %scales: buffer, %sum: buffer, %max: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %mask = scalar.constant 15 : i8
+  %zero = scalar.constant 0.0 : f32
+  %w = buffer.view %weights[%offset] : buffer -> view<64xi8>
+  %s = buffer.view %scales[%offset] : buffer -> view<64xf32>
+  %b = buffer.view %sum[%offset] : buffer -> view<1xf32>
+  %c = buffer.view %max[%offset] : buffer -> view<1xf32>
+  %total, %largest = scf.for %i = [%start to %end step %step](%acc = %zero : f32, %peak = %zero : f32) -> (f32, f32) {
+    %packed = view.load %w[%i] : view<64xi8> -> i8
+    %scale = view.load %s[%i] : view<64xf32> -> f32
+    %nibble = scalar.andi %packed, %mask : i8
+    %wide = scalar.extui %nibble : i8 to i32
+    %value = scalar.uitofp %wide : i32 to f32
+    %scaled = scalar.mulf %value, %scale : f32
+    %updated = scalar.addf %acc, %scaled : f32
+    %larger = scalar.maxnumf %peak, %scaled : f32
+    scf.yield %updated, %larger : f32, f32
+  }
+  view.store %total, %b[0] : f32, view<1xf32>
+  view.store %largest, %c[0] : f32, view<1xf32>
+  func.return
+}
+
+check.scenario @shared_scale {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %weights = check.generate.iota offset(-32) step(1) : tensor<64xi8>
+    %scales = check.generate.iota offset(0.5) step(0.25) : tensor<64xf32>
+    %sum = check.generate.fill value(-1.0) : tensor<1xf32>
+    %max = check.generate.fill value(-1.0) : tensor<1xf32>
+    check.compare<@scaled_row, @expected_scaled_row>(%weights, %scales, %sum, %max) : (tensor<64xi8>, tensor<64xf32>, tensor<1xf32>, tensor<1xf32>) -> () {
+      check.expect.bitwise actual(%sum) expected(%sum) : tensor<1xf32>
+      check.expect.bitwise actual(%max) expected(%max) : tensor<1xf32>
+    }
+  }
+  check.return
+}
+
+// Two kernels take an offset through the same parameter and the launches
+// pass different values. The reader must observe the rows the writer never
+// touched, which the intermediate carries from before the pair.
+kernel.def target(@execution) @write_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %src: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %s = buffer.view %src[%zero] : buffer -> view<64xi32>
+  %v = view.load %s[%lane] : view<64xi32> -> i32
+  view.store %v, %b[%idx] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @read_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %b[%idx] : view<256xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %o[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def target(@execution) @offset_pair() launch(%mid: buffer, %src: buffer, %out: buffer) {
+  %a, %b, %c = buffer.assume.noalias %mid, %src, %out : buffer, buffer, buffer
+  %zero = index.constant 0 : index
+  %sixtyfour = index.constant 64 : index
+  kernel.launch @write_at(%a, %zero, %b) : (buffer, index, buffer)
+  kernel.launch @read_at(%a, %sixtyfour, %c) : (buffer, index, buffer)
+  command.return
+}
+
+func.def @expected_offset_pair(%mid: buffer, %src: buffer, %out: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %base = index.constant 64 : index
+  %m = buffer.view %mid[%offset] : buffer -> view<256xi32>
+  %s = buffer.view %src[%offset] : buffer -> view<64xi32>
+  %o = buffer.view %out[%offset] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %v = view.load %s[%i] : view<64xi32> -> i32
+    view.store %v, %m[%i] : i32, view<256xi32>
+  }
+  scf.for %j = [%start to %end step %step] {
+    %row = index.add %base, %j : index
+    %w = view.load %m[%row] : view<256xi32> -> i32
+    %d = scalar.addi %w, %w : i32
+    view.store %d, %o[%j] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @offset_argument {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>
+    %src = check.generate.iota offset(-64) step(2) : tensor<64xi32>
+    %out = check.generate.fill value(-1) : tensor<64xi32>
+    check.compare<@offset_pair, @expected_offset_pair>(%mid, %src, %out) : (tensor<256xi32>, tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
 command.def target(@execution) @across() launch(%input: buffer, %left: buffer, %right: buffer, %extra: buffer, %middle: buffer) {
   %a, %b, %c, %d, %e = buffer.assume.noalias %input, %left, %right, %extra, %middle : buffer, buffer, buffer, buffer, buffer
   kernel.launch @double(%a, %b) : (buffer, buffer)

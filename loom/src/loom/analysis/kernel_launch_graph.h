@@ -119,6 +119,14 @@ typedef struct loom_kernel_memory_endpoint_t {
   uint64_t byte_count;
   // Zero-based position among top-level memory operations in the body block.
   uint16_t ordinal;
+  // Entry arguments the access reads through its index expressions and view
+  // offsets, one bit per argument ordinal. The canonical hashes identify an
+  // entry argument by ordinal alone, so a pair must also pass the same
+  // actual argument for every bit set here; see loom_launch_endpoints_agree.
+  // |index_arguments_known| is false when the footprint depends on a value
+  // the walk could not resolve.
+  uint64_t index_argument_mask;
+  bool index_arguments_known;
   // True when any index of the access derives from a workitem or workgroup
   // id, so different lanes address different elements. False covers both a
   // static literal and an index computed from constants alone.
@@ -319,11 +327,15 @@ static inline uint32_t loom_kernel_launch_window_advance(uint32_t independent,
 // One proven producer-store to consumer-load forwarding edge. The analysis
 // compares the canonical multidimensional footprint keys and the actual
 // launch arguments before retaining a binding.
+// One memory endpoint of a producer body paired with one of a consumer body
+// that addresses the same footprint in every lane for the same actual
+// arguments: a store with the load that replaces it, or two loads the fused
+// workgroup performs once.
 typedef struct loom_kernel_forward_binding_t {
   // Body-local memory-operation ordinals in the producer and consumer.
   uint16_t producer_ordinal;
   uint16_t consumer_ordinal;
-  // Launch argument positions used to establish actual-argument identity.
+  // Launch argument positions of the paired views' roots.
   uint16_t producer_parameter;
   uint16_t consumer_parameter;
   // Canonical footprint key shared by both endpoints.
@@ -375,6 +387,11 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   // Proven store-to-load bindings for multi-value or vector forwarding.
   uint16_t forward_count;
   loom_kernel_forward_binding_t forward[LOOM_KERNEL_FUSION_MAX_FORWARDS];
+  // Loads a horizontal pair's two bodies read from the same actual arguments
+  // with the same footprints. Every parameter load of either body has
+  // exactly one, so the fused workgroup reads exactly what both bodies read.
+  uint16_t shared_load_count;
+  loom_kernel_forward_binding_t shared_load[LOOM_KERNEL_FUSION_MAX_FORWARDS];
 } loom_kernel_launch_fusion_candidate_t;
 
 // Arena-owned inferred launch graph for one module snapshot.

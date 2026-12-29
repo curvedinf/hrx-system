@@ -28,25 +28,33 @@ typedef struct loom_kernel_fusion_local_intermediate_t {
   uint16_t consumer_argument;
 } loom_kernel_fusion_local_intermediate_t;
 
+// How a fused kernel realizes the exchange between its two bodies. Every
+// field records a decision the launch classification and its policy made.
+typedef struct loom_kernel_fusion_options_t {
+  loom_kernel_launch_fusion_kind_t kind;
+  loom_kernel_exchange_t exchange;
+  // Proven store-to-load bindings for multi-value or vector forwarding.
+  const loom_kernel_forward_binding_t* bindings;
+  uint16_t binding_count;
+  // Loads both bodies of a horizontal pair read from the same actual
+  // arguments with the same footprints. The fused workgroup performs the
+  // producer's once and hands its result to the consumer's in place of its
+  // own load.
+  const loom_kernel_forward_binding_t* shared_loads;
+  uint16_t shared_load_count;
+  // The producer's bound stores are unobservable and may be dropped.
+  bool elide_stores;
+  // A private intermediate moved into workgroup storage, or NULL to keep it
+  // in global memory as the bodies' arguments supply it.
+  const loom_kernel_fusion_local_intermediate_t* local_intermediate;
+} loom_kernel_fusion_options_t;
+
+// Builds the fused kernel of |first| and |second| into |module| under
+// |fused_ref|. Both source definitions and the new symbol belong to |module|.
 iree_status_t loom_kernel_fusion_build(
     loom_module_t* module, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, loom_symbol_ref_t fused_ref,
-    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
-    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena);
-
-// Builds a fused kernel as above, with an optional |local_intermediate| for a
-// memory exchange through a private intermediate; NULL keeps it in global
-// memory as the bodies' arguments supply it.
-iree_status_t loom_kernel_fusion_build_with_local_intermediate(
-    loom_module_t* module, const loom_kernel_launch_site_t* first,
-    const loom_kernel_launch_site_t* second,
-    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
-    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, loom_symbol_ref_t fused_ref,
-    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
+    const loom_kernel_fusion_options_t* options, loom_symbol_ref_t fused_ref,
     bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
     uint16_t* out_used_argument_count, iree_arena_allocator_t* arena);
 

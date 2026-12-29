@@ -200,10 +200,19 @@ static iree_status_t loom_launch_fusion_fuse_candidate(
       .producer_argument = candidate->producer_write_argument,
       .consumer_argument = candidate->consumer_read_argument,
   };
-  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_with_local_intermediate(
-      module, first, second, candidate->kind, candidate->exchange,
-      candidate->forward, candidate->forward_count, elide_stores, fused_ref,
-      candidate->local_intermediate ? &local_intermediate : NULL,
+  const loom_kernel_fusion_options_t options = {
+      .kind = candidate->kind,
+      .exchange = candidate->exchange,
+      .bindings = candidate->forward,
+      .binding_count = candidate->forward_count,
+      .shared_loads = candidate->shared_load,
+      .shared_load_count = candidate->shared_load_count,
+      .elide_stores = elide_stores,
+      .local_intermediate =
+          candidate->local_intermediate ? &local_intermediate : NULL,
+  };
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build(
+      module, first, second, &options, fused_ref,
       /*prune_unused_arguments=*/true, &used_argument_indices,
       &used_argument_count, pass->arena));
   loom_value_id_t* unused_values = NULL;

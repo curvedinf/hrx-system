@@ -991,6 +991,54 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
 // the root's launch-argument ordinal. Two endpoints mapping the same actual
 // argument through equivalent projections therefore share a key even when the
 // enclosing kernels list that argument at different positions.
+// For a view that a projection op produced, yields the projected source: the
+// chain of views, subviews, refinements, bitcasts and assumptions that ends
+// at a buffer argument. False for any other producer.
+static bool loom_launch_projection_source(const loom_op_t* def,
+                                           loom_value_id_t value,
+                                           loom_value_id_t* out_source) {
+  *out_source = LOOM_VALUE_ID_INVALID;
+  switch (def->kind) {
+    case LOOM_OP_BUFFER_VIEW:
+      *out_source = loom_buffer_view_buffer(def);
+      break;
+    case LOOM_OP_VIEW_SUBVIEW:
+      *out_source = loom_view_subview_source(def);
+      break;
+    case LOOM_OP_VIEW_REFINE:
+      *out_source = loom_view_refine_source(def);
+      break;
+    case LOOM_OP_VIEW_BITCAST:
+      *out_source = loom_view_bitcast_source(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
+      *out_source = loom_buffer_assume_memory_space_buffer(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
+      *out_source = loom_buffer_assume_same_root_buffer(def);
+      break;
+    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+    case LOOM_OP_VIEW_DUPLICATE: {
+      const loom_value_id_t* operands = loom_op_const_operands(def);
+      const loom_value_id_t* results = loom_op_const_results(def);
+      if (def->result_count == def->operand_count) {
+        for (uint16_t i = 0; i < def->result_count; ++i) {
+          if (results[i] == value) {
+            *out_source = operands[i];
+            break;
+          }
+        }
+      }
+      break;
+    }
+    default:
+      return false;
+  }
+  return true;
+}
+
 static uint64_t loom_launch_view_projection_hash(
     loom_launch_canonical_hash_t* map, loom_value_id_t value_id,
     uint8_t depth) {
@@ -1010,43 +1058,8 @@ static uint64_t loom_launch_view_projection_hash(
     return loom_launch_canonical_value_hash(map, value_id, depth);
   }
   loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-  switch (def->kind) {
-    case LOOM_OP_BUFFER_VIEW:
-      source = loom_buffer_view_buffer(def);
-      break;
-    case LOOM_OP_VIEW_SUBVIEW:
-      source = loom_view_subview_source(def);
-      break;
-    case LOOM_OP_VIEW_REFINE:
-      source = loom_view_refine_source(def);
-      break;
-    case LOOM_OP_VIEW_BITCAST:
-      source = loom_view_bitcast_source(def);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
-      source = loom_buffer_assume_memory_space_buffer(def);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
-      source = loom_buffer_assume_same_root_buffer(def);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
-    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
-    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
-    case LOOM_OP_VIEW_DUPLICATE: {
-      const loom_value_id_t* operands = loom_op_const_operands(def);
-      const loom_value_id_t* results = loom_op_const_results(def);
-      if (def->result_count == def->operand_count) {
-        for (uint16_t i = 0; i < def->result_count; ++i) {
-          if (results[i] == value_id) {
-            source = operands[i];
-            break;
-          }
-        }
-      }
-      break;
-    }
-    default:
-      return loom_launch_canonical_value_hash(map, value_id, depth);
+  if (!loom_launch_projection_source(def, value_id, &source)) {
+    return loom_launch_canonical_value_hash(map, value_id, depth);
   }
   uint64_t hash = UINT64_C(0x3f84d5b5b5470917);
   hash = loom_launch_hash_mix(hash, (uint64_t)def->kind);
@@ -1071,6 +1084,89 @@ static uint64_t loom_launch_view_projection_hash(
   return loom_launch_hash_mix(
       hash, loom_launch_view_projection_hash(
                 map, source, (uint8_t)(depth > 0 ? depth - 1 : 0)));
+}
+
+// Collects the entry arguments a value reads, one bit per argument ordinal,
+// along the operand chains the canonical hash follows. Returns false when the
+// value leaves the proof: another block's argument, a region result, a
+// missing definition, or a chain longer than the hash follows.
+static bool loom_launch_value_argument_mask(const loom_module_t* module,
+                                            const loom_block_t* entry,
+                                            loom_value_id_t value,
+                                            uint8_t depth, uint64_t* mask) {
+  const loom_value_t* definition = loom_module_value(module, value);
+  if (!definition) {
+    return false;
+  }
+  if (loom_value_is_block_arg(definition)) {
+    for (uint16_t i = 0; i < entry->arg_count; ++i) {
+      if (entry->arg_ids[i] == value) {
+        if (i >= 64) {
+          return false;
+        }
+        *mask |= UINT64_C(1) << i;
+        return true;
+      }
+    }
+    return false;
+  }
+  const loom_op_t* def = loom_value_def_op(definition);
+  if (!def || def->region_count != 0 || depth == 0) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (operands[i] != LOOM_VALUE_ID_INVALID &&
+        !loom_launch_value_argument_mask(module, entry, operands[i],
+                                         (uint8_t)(depth - 1), mask)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Collects the entry arguments a view reads through its projection chain:
+// the offsets, lengths and strides beside the root, which is not counted. It
+// follows the operands the projection hash follows.
+static bool loom_launch_view_argument_mask(const loom_module_t* module,
+                                            const loom_block_t* entry,
+                                            loom_value_id_t view,
+                                            uint8_t depth, uint64_t* mask) {
+  if (depth == 0) {
+    return false;
+  }
+  const loom_value_t* value = loom_module_value(module, view);
+  if (!value) {
+    return false;
+  }
+  // The root's identity is the root argument check's to make; its ordinal
+  // differs between the two kernels as readily as anything else.
+  if (loom_value_is_block_arg(value)) {
+    return true;
+  }
+  const loom_op_t* def = loom_value_def_op(value);
+  if (!def) {
+    return false;
+  }
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  if (!loom_launch_projection_source(def, view, &source)) {
+    return loom_launch_value_argument_mask(module, entry, view, depth, mask);
+  }
+  if (source == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (operands[i] == source || operands[i] == LOOM_VALUE_ID_INVALID) {
+      continue;
+    }
+    if (!loom_launch_value_argument_mask(module, entry, operands[i],
+                                         (uint8_t)(depth - 1), mask)) {
+      return false;
+    }
+  }
+  return loom_launch_view_argument_mask(module, entry, source,
+                                        (uint8_t)(depth - 1), mask);
 }
 
 typedef struct loom_launch_summary_context_t {
@@ -1302,6 +1398,16 @@ static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
   const bool uniform_value =
       store && loom_view_store_isa(op) &&
       loom_launch_store_value_workgroup_uniform(context->module, op);
+  uint64_t index_argument_mask = 0;
+  bool index_arguments_known = loom_launch_view_argument_mask(
+      context->module, context->body_block, view,
+      LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &index_argument_mask);
+  for (iree_host_size_t i = 0; index_arguments_known && i < indices.count;
+       ++i) {
+    index_arguments_known = loom_launch_value_argument_mask(
+        context->module, context->body_block, indices.values[i],
+        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &index_argument_mask);
+  }
   ((loom_kernel_memory_endpoint_t*)
        summary->memory_endpoints)[summary->memory_endpoint_count++] =
       (loom_kernel_memory_endpoint_t){
@@ -1317,6 +1423,8 @@ static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
           .vector = vector,
           .masked = masked,
           .byte_count = byte_count,
+          .index_argument_mask = index_argument_mask,
+          .index_arguments_known = index_arguments_known,
           .ordinal = context->next_memory_ordinal > 0
                          ? (uint16_t)(context->next_memory_ordinal - 1)
                          : 0,
@@ -2057,6 +2165,125 @@ static bool loom_launch_endpoint_argument_equal(
              second->arguments.values[consumer->parameter];
 }
 
+// True when |producer| and |consumer| address the same footprint in every
+// lane of a pair. The hashes must agree on the projection, the indices and
+// the element shape, both views must root at the same actual argument, and
+// every scalar argument the indices or the projection read must be the same
+// actual argument in both launches. The canonical hashes identify an entry
+// argument by its ordinal alone, so the last condition is what tells two
+// offsets passed to the same parameter apart.
+static bool loom_launch_endpoints_agree(
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    const loom_kernel_memory_endpoint_t* producer,
+    const loom_kernel_memory_endpoint_t* consumer) {
+  if (producer->layout_hash != consumer->layout_hash ||
+      producer->element != consumer->element ||
+      producer->element_count != consumer->element_count ||
+      producer->vector != consumer->vector || producer->masked ||
+      consumer->masked || !producer->index_arguments_known ||
+      !consumer->index_arguments_known ||
+      producer->index_argument_mask != consumer->index_argument_mask ||
+      !loom_launch_endpoint_argument_equal(first, second, producer,
+                                            consumer)) {
+    return false;
+  }
+  for (uint64_t mask = producer->index_argument_mask, ordinal = 0;
+       mask != 0; ++ordinal, mask >>= 1) {
+    if (!(mask & 1)) {
+      continue;
+    }
+    if (ordinal >= first->arguments.count ||
+        ordinal >= second->arguments.count ||
+        first->arguments.values[ordinal] !=
+            second->arguments.values[ordinal]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Pairs every parameter load of the consumer with a distinct parameter load
+// of the producer that addresses the same footprint, so that the fused
+// workgroup reads each one once. Nothing is paired unless this covers every
+// parameter load of both bodies and none of their buffers is written: a load
+// only one body performs gives the sequential form no proven benefit.
+static bool loom_launch_pair_shared_loads(
+    const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    loom_kernel_launch_fusion_candidate_t* out) {
+  out->shared_load_count = 0;
+  const loom_kernel_launch_site_t* sites[2] = {first, second};
+  uint16_t load_count = 0;
+  for (int k = 0; k < 2; ++k) {
+    const loom_kernel_body_summary_t* body = &sites[k]->body;
+    uint16_t loads = 0;
+    for (uint16_t i = 0; i < body->memory_endpoint_count; ++i) {
+      const loom_kernel_memory_endpoint_t* endpoint =
+          &body->memory_endpoints[i];
+      if (!endpoint->store) {
+        // A masked load runs for some lanes only; its producer twin need
+        // not guard the same ones.
+        if (endpoint->masked) {
+          return false;
+        }
+        ++loads;
+      }
+    }
+    // Every parameter load must be a recorded, unmasked endpoint.
+    if (body->memory_endpoints_overflow || loads != body->loads) {
+      return false;
+    }
+    if (k == 0) {
+      load_count = loads;
+    } else if (loads == 0 || loads != load_count) {
+      return false;
+    }
+  }
+  if (load_count > LOOM_KERNEL_FUSION_MAX_FORWARDS) {
+    return false;
+  }
+  bool used[LOOM_KERNEL_LAUNCH_GRAPH_MAX_ENDPOINTS] = {false};
+  for (uint16_t q = 0; q < second->body.memory_endpoint_count; ++q) {
+    const loom_kernel_memory_endpoint_t* consumer =
+        &second->body.memory_endpoints[q];
+    if (consumer->store) {
+      continue;
+    }
+    const loom_kernel_memory_endpoint_t* producer = NULL;
+    for (uint16_t p = 0; p < first->body.memory_endpoint_count; ++p) {
+      const loom_kernel_memory_endpoint_t* candidate =
+          &first->body.memory_endpoints[p];
+      if (candidate->store || used[p] ||
+          candidate->parameter >= first->body.parameter_count ||
+          first->body.write_parameters[candidate->parameter] ||
+          !loom_launch_endpoints_agree(first, second, candidate, consumer)) {
+        continue;
+      }
+      used[p] = true;
+      producer = candidate;
+      break;
+    }
+    if (producer == NULL ||
+        consumer->parameter >= second->body.parameter_count ||
+        second->body.write_parameters[consumer->parameter]) {
+      return false;
+    }
+    loom_kernel_forward_binding_t* binding =
+        &out->shared_load[out->shared_load_count++];
+    *binding = (loom_kernel_forward_binding_t){
+        .producer_ordinal = producer->ordinal,
+        .consumer_ordinal = consumer->ordinal,
+        .producer_parameter = producer->parameter,
+        .consumer_parameter = consumer->parameter,
+        .layout_hash = producer->layout_hash,
+        .element_count = consumer->element_count,
+        .byte_count = consumer->byte_count,
+    };
+  }
+  return out->shared_load_count != 0;
+}
+
 void loom_kernel_launch_classify_pair(
     const loom_module_t* module, const loom_value_fact_table_t* facts,
     const loom_kernel_launch_site_t* first,
@@ -2242,9 +2469,8 @@ void loom_kernel_launch_classify_pair(
             const loom_kernel_memory_endpoint_t* candidate =
                 &first->body.memory_endpoints[p];
             if (!candidate->store || candidate->masked ||
-                candidate->layout_hash != consumer->layout_hash ||
-                !loom_launch_endpoint_argument_equal(first, second, candidate,
-                                                     consumer)) {
+                !loom_launch_endpoints_agree(first, second, candidate,
+                                             consumer)) {
               continue;
             }
             if (producer != NULL) {
@@ -2382,34 +2608,22 @@ void loom_kernel_launch_classify_pair(
         return;
       }
     }
-    // Two independent maps may share a load only when the actual handle
-    // and every coordinate agree. A shared allocation alone is insufficient.
-    const loom_kernel_lane_access_t x = first->body.input,
-                                    y = second->body.input;
+    // Two independent maps may share their loads only when the actual
+    // handle and every coordinate agree. A shared allocation alone is
+    // insufficient, and so is a matching footprint whose index reads a
+    // scalar argument the two launches pass differently.
     const loom_target_workgroup_size_t a = first->workgroup_size,
                                        b = second->workgroup_size;
     const loom_target_dispatch_workgroup_count_t ga = first->workgroup_count,
                                                  gb = second->workgroup_count;
-    if (x.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN && x.index == y.index &&
-        x.permute == y.permute &&
-        (x.permute == LOOM_KERNEL_LANE_PERMUTE_NONE ||
-         x.permute_offset == y.permute_offset) &&
-        x.element == y.element && first->body.loads == 1 &&
-        second->body.loads == 1 &&
-        // One parameter load each, scalar or vector.
-        first->body.scalar_load_count + first->body.vector_load_count == 1 &&
-        second->body.scalar_load_count + second->body.vector_load_count == 1 &&
-        !first->body.write_parameters[x.parameter] &&
-        !second->body.write_parameters[y.parameter] &&
-        first->arguments.values[x.parameter] ==
-            second->arguments.values[y.parameter] &&
-        a.x == b.x && a.y == b.y && a.z == b.z && ga.x == gb.x &&
+    if (a.x == b.x && a.y == b.y && a.z == b.z && ga.x == gb.x &&
         ga.y == gb.y && ga.z == gb.z &&
         // Collectives in either body are fine: the fused workgroup runs
         // both bodies in sequence and each collective converges on its own.
         // An explicit barrier keeps the pair on the combined grid, where
         // each workgroup places its own rendezvous.
-        !first->body.has_barrier && !second->body.has_barrier) {
+        !first->body.has_barrier && !second->body.has_barrier &&
+        loom_launch_pair_shared_loads(first, second, out)) {
       out->exchange = LOOM_KERNEL_EXCHANGE_SHARED_LOAD;
     }
     out->scope = LOOM_KERNEL_DEPENDENCY_INDEPENDENT;

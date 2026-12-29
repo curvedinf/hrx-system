@@ -47,9 +47,9 @@ typedef struct loom_cmd_fusion_group_t {
 // One slot per unique ordered class pair and launch geometry. Exact keys
 // disambiguate collisions. Indices remain valid across product array growth.
 // Words in a pair slot's product key: two entries with their classes, the
-// kind, the exchange, the forward bindings' hash, the store and intermediate
-// shapes, and both grids.
-#define LOOM_CMD_FUSION_PAIR_KEY_WORDS 15
+// kind, the exchange, the forward and shared-load bindings' hashes, the
+// store and intermediate shapes, and both grids.
+#define LOOM_CMD_FUSION_PAIR_KEY_WORDS 16
 
 typedef struct loom_cmd_fusion_pair_slot_t {
   uint32_t key[LOOM_CMD_FUSION_PAIR_KEY_WORDS];
@@ -357,8 +357,9 @@ static uint32_t loom_cmd_fusion_forward_hash(
 static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
     loom_cmd_fusion_cache_t* cache, const loom_cmd_fusion_site_t* a,
     const loom_cmd_fusion_site_t* b, loom_kernel_launch_fusion_kind_t kind,
-    loom_kernel_exchange_t exchange, uint32_t forward_hash, bool elide_stores,
-    bool local_intermediate, const uint32_t x[3], const uint32_t y[3]) {
+    loom_kernel_exchange_t exchange, uint32_t forward_hash,
+    uint32_t shared_hash, bool elide_stores, bool local_intermediate,
+    const uint32_t x[3], const uint32_t y[3]) {
   // Class identity includes the bound target, all scalar and layout facts,
   // predicates and the static workgroup size. No hash is used as identity.
   const uint32_t key[] = {a->entry_ref.symbol_id,
@@ -368,6 +369,9 @@ static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
                           kind,
                           exchange,
                           forward_hash,
+                          // The loads a shared traversal pairs decide the
+                          // fused body's shape as much as the forwarded ones.
+                          shared_hash,
                           elide_stores ? 1u : 0u,
                           // A private intermediate in workgroup storage is a
                           // different product from one in global memory.
@@ -494,7 +498,8 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
     loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores,
+    const loom_kernel_forward_binding_t* shared_loads,
+    uint16_t shared_load_count, bool elide_stores,
     const loom_kernel_fusion_local_intermediate_t* local_intermediate,
     const uint32_t first_counts[3], const uint32_t second_counts[3],
     loom_module_t* plan_module, iree_arena_block_pool_t* block_pool,
@@ -620,9 +625,18 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
         .workgroup_count = {second_counts[0], second_counts[1],
                             second_counts[2]},
     };
-    status = loom_kernel_fusion_build_with_local_intermediate(
-        linked_module, &left, &right, kind, exchange, bindings, binding_count,
-        elide_stores, fused_ref, local_intermediate,
+    const loom_kernel_fusion_options_t options = {
+        .kind = kind,
+        .exchange = exchange,
+        .bindings = bindings,
+        .binding_count = binding_count,
+        .shared_loads = shared_loads,
+        .shared_load_count = shared_load_count,
+        .elide_stores = elide_stores,
+        .local_intermediate = local_intermediate,
+    };
+    status = loom_kernel_fusion_build(
+        linked_module, &left, &right, &options, fused_ref,
         /*prune_unused_arguments=*/true, out_used_argument_indices,
         out_used_argument_count, arena);
   }
@@ -933,22 +947,33 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
       row->forwarded_bytes += candidate.forward[i].byte_count;
     }
   }
-  // Only these exchanges eliminate a single consumer load. The producer
-  // write may still be observed elsewhere and is retained by the builder.
-  const uint64_t lanes =
-      (uint64_t)b.workgroup_size.x * b.workgroup_size.y * b.workgroup_size.z;
-  const uint64_t access_lanes = b.body.input.vector
-                                    ? b.body.input.element_count
-                                    : 1;
+  // A specialized exchange spares the consumer its loads: one per paired
+  // load of a shared traversal, otherwise the one forwarded load. The
+  // producer write may still be observed elsewhere and is retained by the
+  // builder.
+  const uint64_t access_lanes =
+      b.body.input.vector ? b.body.input.element_count : 1;
   const uint32_t access_width =
       loom_scalar_type_bitwidth(b.body.input.element) / 8;
+  uint64_t spared_per_invocation = 0;
+  for (uint16_t i = 0; i < candidate.shared_load_count; ++i) {
+    const uint64_t bytes = candidate.shared_load[i].byte_count;
+    if (spared_per_invocation <= UINT64_MAX - bytes) {
+      spared_per_invocation += bytes;
+    }
+  }
+  if (candidate.shared_load_count == 0 &&
+      row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index) {
+    spared_per_invocation = access_lanes * access_width;
+  }
+  const uint64_t lanes =
+      (uint64_t)b.workgroup_size.x * b.workgroup_size.y * b.workgroup_size.z;
   const uint64_t second_groups =
       (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
-  if (row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index &&
-      access_width && access_lanes && lanes &&
-      second_groups <= UINT64_MAX / lanes / access_lanes / access_width) {
+  if (spared_per_invocation && lanes &&
+      second_groups <= UINT64_MAX / lanes / spared_per_invocation) {
     row->potential_load_bytes_saved =
-        second_groups * lanes * access_lanes * access_width;
+        second_groups * lanes * spared_per_invocation;
   }
   const uint64_t scratch =
       row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST &&
@@ -1040,6 +1065,18 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   const uint16_t binding_count = bindings ? candidate.forward_count : 0;
   const uint32_t forward_hash =
       loom_cmd_fusion_forward_hash(bindings, binding_count);
+  // The same acceptance the forward bindings receive: the apply pass must
+  // reach the exchange the evaluation decided on.
+  const loom_kernel_forward_binding_t* shared_loads =
+      candidate.legal && candidate.kind == kind &&
+              candidate.exchange == row->exchange &&
+              candidate.shared_load_count != 0
+          ? candidate.shared_load
+          : NULL;
+  const uint16_t shared_load_count = shared_loads ? candidate.shared_load_count
+                                                  : 0;
+  const uint32_t shared_hash =
+      loom_cmd_fusion_forward_hash(shared_loads, shared_load_count);
   bool elide_stores = bindings != NULL;
   for (uint16_t i = 0; i < binding_count; ++i) {
     elide_stores &= loom_kernel_launch_forward_is_private(
@@ -1054,8 +1091,8 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   const loom_kernel_fusion_local_intermediate_t* local =
       row->local_intermediate ? &local_intermediate : NULL;
   loom_cmd_fusion_pair_slot_t* slot = loom_cmd_fusion_cache_slot(
-      cache, first, second, kind, row->exchange, forward_hash, elide_stores,
-      local != NULL, first_counts, second_counts);
+      cache, first, second, kind, row->exchange, forward_hash, shared_hash,
+      elide_stores, local != NULL, first_counts, second_counts);
   if (elide_stores) {
     uint16_t unique = 0;
     for (uint16_t i = 0; i < binding_count; ++i) {
@@ -1076,7 +1113,8 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
         first, second, kind, row->exchange, bindings, binding_count,
-        elide_stores, local, first_counts, second_counts, module, block_pool,
+        shared_loads, shared_load_count, elide_stores, local, first_counts,
+        second_counts, module, block_pool,
         arena, host_allocator, next_fusion_name, next_rename_ordinal,
         &used_argument_indices, &used_argument_count, &fused_product);
     if (!iree_status_is_ok(link_status)) {

@@ -1,0 +1,310 @@
+// RUN: with-checks pass launch-fusion
+
+// Both kernels take an offset through the same parameter. The two launches
+// pass different values, so the store lands in rows 0..63 of the intermediate
+// and the load reads rows 64..127. The canonical footprint hashes identify
+// an entry argument by its ordinal alone; forwarding the stored value here
+// would replace a load of data the producer never wrote. The fused kernel
+// keeps both indices, the store, the seam barrier and the load.
+
+kernel.def @write_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %src: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %s = buffer.view %src[%zero] : buffer -> view<64xi32>
+  %v = view.load %s[%lane] : view<64xi32> -> i32
+  view.store %v, %b[%idx] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def @read_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %b[%idx] : view<256xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %o[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @different_offsets() launch(%mid: buffer, %src: buffer, %out: buffer) {
+  %a, %b, %c = buffer.assume.noalias %mid, %src, %out : buffer, buffer, buffer
+  %zero = index.constant 0 : index
+  %sixtyfour = index.constant 64 : index
+  kernel.launch @write_at(%a, %zero, %b) : (buffer, index, buffer)
+  kernel.launch @read_at(%a, %sixtyfour, %c) : (buffer, index, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0*
+// Each body keeps its own index and its own load: two per original and two
+// in the fused kernel.
+CHECK-COUNT-4: * = index.add *
+CHECK-COUNT-4: *view.load *
+CHECK: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// Control: the same kernels with the same actual offset. The load now
+// rereads what the store wrote in each lane, so it is forwarded and the
+// consumer's index falls away with it.
+
+kernel.def @write_at_same() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %src: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %s = buffer.view %src[%zero] : buffer -> view<64xi32>
+  %v = view.load %s[%lane] : view<64xi32> -> i32
+  view.store %v, %b[%idx] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def @read_at_same() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %b = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %b[%idx] : view<256xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %o[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @same_offset() launch(%mid: buffer, %src: buffer, %out: buffer) {
+  %a, %b, %c = buffer.assume.noalias %mid, %src, %out : buffer, buffer, buffer
+  %zero = index.constant 0 : index
+  kernel.launch @write_at_same(%a, %zero, %b) : (buffer, index, buffer)
+  kernel.launch @read_at_same(%a, %zero, %c) : (buffer, index, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%a, %zero, %b, %c) : (buffer, index, buffer, buffer)*
+// The fused kernel keeps the producer's index and load only.
+CHECK-COUNT-3: * = index.add *
+CHECK-COUNT-3: *view.load *
+CHECK-NOT: *kernel.barrier*
+
+// ====
+// RUN: with-checks emit command-program @rows_at_different_offsets report
+
+// Two independent maps read rows at an offset each launch passes
+// differently. Their loads address different elements, so nothing is
+// shared and the pair takes the combined grid.
+
+kernel.def @double_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %in = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%idx] : view<256xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square_at() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %in = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%idx] : view<256xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @rows_at_different_offsets() launch(%data: buffer, %first: buffer, %second: buffer) {
+  %a, %b, %c = buffer.assume.noalias %data, %first, %second : buffer, buffer, buffer
+  %zero = index.constant 0 : index
+  %sixtyfour = index.constant 64 : index
+  kernel.launch @double_at(%a, %zero, %b) : (buffer, index, buffer)
+  kernel.launch @square_at(%a, %sixtyfour, %c) : (buffer, index, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @rows_at_one_offset report
+
+// Control: the same pair with one actual offset reads the same rows, so the
+// fused workgroup loads them once.
+
+kernel.def @double_at_one() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %in = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%idx] : view<256xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square_at_one() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %off: index, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %idx = index.add %off, %lane : index
+  %in = buffer.view %buf[%zero] : buffer -> view<256xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%idx] : view<256xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @rows_at_one_offset() launch(%data: buffer, %first: buffer, %second: buffer) {
+  %a, %b, %c = buffer.assume.noalias %data, %first, %second : buffer, buffer, buffer
+  %sixtyfour = index.constant 64 : index
+  kernel.launch @double_at_one(%a, %sixtyfour, %b) : (buffer, index, buffer)
+  kernel.launch @square_at_one(%a, %sixtyfour, %c) : (buffer, index, buffer)
+  command.return
+}
+
+// ----
+// The fused entry takes the offset once per body; it does not yet deduplicate
+// equal arguments.
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *potential_load_bytes_saved=256 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @views_at_different_offsets report
+
+// The footprint also covers where a view starts. Views of the same buffer
+// that begin at byte offsets the launches pass differently read different
+// elements and share nothing.
+
+kernel.def @at_base() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %base: offset, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %buf[%base] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @at_base_squared() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %base: offset, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %buf[%base] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @views_at_different_offsets() launch(%data: buffer, %first: buffer, %second: buffer) {
+  %a, %b, %c = buffer.assume.noalias %data, %first, %second : buffer, buffer, buffer
+  %zero = index.constant 0 : offset
+  %bytes = index.constant 256 : offset
+  kernel.launch @at_base(%a, %bytes, %b) : (buffer, offset, buffer)
+  kernel.launch @at_base_squared(%a, %zero, %c) : (buffer, offset, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @views_at_one_offset report
+
+// Control: views that begin at the same byte offset read the same elements.
+
+kernel.def @at_base_one() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %base: offset, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %buf[%base] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @at_base_one_squared() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%buf: buffer, %base: offset, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %buf[%base] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @views_at_one_offset() launch(%data: buffer, %first: buffer, %second: buffer) {
+  %a, %b, %c = buffer.assume.noalias %data, %first, %second : buffer, buffer, buffer
+  %bytes = index.constant 256 : offset
+  kernel.launch @at_base_one(%a, %bytes, %b) : (buffer, offset, buffer)
+  kernel.launch @at_base_one_squared(%a, %bytes, %c) : (buffer, offset, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *potential_load_bytes_saved=256 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]

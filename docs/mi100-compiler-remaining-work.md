@@ -503,6 +503,48 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/transforms/kernel/test:launch_fusion_decode_share`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_reuse_test`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 8 reuse of computed quantization scales:** a dequantization kernel
+  loads a weight and a scale, so the shared-load exchange, which required
+  exactly one parameter load per body, never applied to it; such a pair fused
+  only as a combined grid in which each workgroup loaded both. The
+  shared-load rule now pairs every parameter load of the consumer with a
+  distinct producer load of the same footprint, projection, indices and
+  element shape alike, for the same actual argument. The pairing must cover
+  every parameter load of both bodies, neither body may write the paired
+  buffers, and a candidate carries at most eight bindings. It follows the
+  footprint rather than the order of the loads. The builder gives each
+  producer load's result to the consumer's load of the same footprint. The
+  decision travels in the candidate beside the store-to-load bindings, since
+  the apply pass derives store elision from those; the builder takes one
+  options struct in place of two entry points, and the product cache key
+  gained the shared loads' hash. A pair that takes the low nibble of each
+  byte of a row, multiplies it by a per-lane scale and reduces by sum and by
+  maximum now loads the weight and the scale once and scales once; on gfx908
+  the fused kernel lowers to one `global_load_ubyte`, one
+  `global_load_dword`, one `v_cvt_f32_u32`, one `v_mul_f32` and two
+  reduction trees, and the report counts 320 spared bytes for the 64-lane
+  pair. A kernel that reads a different set of elements keeps the combined
+  grid. On an MI100 the fused kernel produced bitwise-equal results to its
+  reference. No speedup has been measured on hardware. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_scale_share`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **A pre-existing miscompile found on the way:** pairing loads by footprint
+  hash exposed that the canonical hash identifies an entry argument by its
+  ordinal alone, and the vertical store-to-load bindings compared only the
+  actual argument of the view root. A producer storing at `mid[off + lane]`
+  and a consumer loading at `mid[off + lane]` with different offsets passed
+  through the same parameter were paired by the module pass, which forwarded
+  the stored value in place of a load from rows the producer never wrote.
+  Each endpoint now records the entry arguments its index expressions and
+  view offsets read, and a pairing requires the same actual argument for
+  every one of them; a footprint the walk cannot resolve is not paired. The
+  command-program path had kept a memory exchange for that shape, so the
+  device path was not exposed. With the footprint pairing in place the
+  shared load also recognizes loads indexed by a workgroup id, which the
+  lane-access rule could not classify: a row copy launched twice now loads
+  each row once. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_index_arguments`,
+  plus the `offset_argument` scenario of `fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -605,7 +647,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **66 of 239 task items checked**, 173
+Checklist status after this revision: **67 of 239 task items checked**, 172
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -773,7 +815,7 @@ to production projection geometry remains outstanding.
 - [x] Shared reduction traversal.
 - [ ] Multi-output projection generation.
 - [x] Shared weight decoding and dequantization.
-- [ ] Reuse of computed quantization scales.
+- [x] Reuse of computed quantization scales.
 - [ ] Fusion involving three or more operations.
 - [ ] Differing output geometry with common reduction dimensions.
 - [ ] Cache-aware selection between staging and independent loads.
