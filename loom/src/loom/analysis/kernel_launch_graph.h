@@ -147,6 +147,10 @@ typedef struct loom_kernel_body_summary_t {
   // ambiguous address disqualifies the corresponding forwarding endpoint.
   loom_kernel_lane_access_t input;
   loom_kernel_lane_access_t output;
+  // True when the body's single scalar store carries the direct result of a
+  // workgroup-uniform operation, so every lane of a workgroup stores the same
+  // value and a consumer may use each lane's own copy instead of reloading.
+  bool output_uniform;
   uint32_t scalar_load_count;
   uint32_t scalar_store_count;
   uint32_t loads;

@@ -1318,6 +1318,21 @@ bool loom_kernel_launch_forward_is_private(
   return false;
 }
 
+// True when a scalar store carries the direct result of an operation whose
+// result is workgroup-uniform by contract: a workgroup reduction or vote.
+// Every lane of the workgroup then stores the same value, so a consumer of
+// that element may use each lane's own copy instead of reloading it.
+static bool loom_launch_store_value_workgroup_uniform(
+    const loom_module_t* module, const loom_op_t* store) {
+  const loom_op_t* definition = loom_launch_defining_op(
+      loom_module_value(module, loom_view_store_value(store)));
+  return definition != NULL &&
+         (loom_kernel_workgroup_reduce_isa(definition) ||
+          loom_kernel_workgroup_vote_any_isa(definition) ||
+          loom_kernel_workgroup_vote_all_isa(definition) ||
+          loom_kernel_workgroup_vote_count_isa(definition));
+}
+
 static iree_status_t loom_kernel_launch_graph_summarize_region(
     loom_launch_summary_context_t* context, const loom_region_t* region) {
   const loom_module_t* module = context->module;
@@ -1436,6 +1451,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
         if (block == body_block) {
           summary->output =
               loom_kernel_launch_lane_access(module, body_block, op, true);
+          summary->output_uniform =
+              loom_launch_store_value_workgroup_uniform(module, op);
         }
       } else if (loom_vector_store_isa(op)) {
         if (block == body_block) {
@@ -1904,7 +1921,10 @@ void loom_kernel_launch_classify_pair(
     const bool single = grids[0] == 1 && threads[0] == 1;
     // Identical dispatch-x addressing is injective for a dense 1-D view.
     // Local IDs repeat across workgroups. Any other conflicting access
-    // still requires the original synchronization boundary.
+    // still requires the original synchronization boundary. A store whose
+    // value is workgroup-uniform needs no addressing proof within a single
+    // workgroup: every lane holds the value any lane would reload, which is
+    // how a reduction result stored at one element reaches its consumer.
     if (producer.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN &&
         producer.index == consumer.index &&
         producer.element == consumer.element &&
@@ -1920,7 +1940,9 @@ void loom_kernel_launch_classify_pair(
         first->workgroup_count.x == grids[0] &&
         second->workgroup_count.x == grids[1] && grids[0] == grids[1] &&
         (single || producer.index == LOOM_KERNEL_LANE_INDEX_GLOBAL_X ||
-         (grids[0] == 1 && producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X))) {
+         (grids[0] == 1 &&
+          (producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X ||
+           first->body.output_uniform)))) {
       out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
       out->scope = LOOM_KERNEL_DEPENDENCY_WORKITEM;
       out->exchange = LOOM_KERNEL_EXCHANGE_REGISTER;

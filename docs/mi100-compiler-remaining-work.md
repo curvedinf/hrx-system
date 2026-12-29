@@ -313,6 +313,22 @@ test. No end-to-end performance claim is made in this revision.
   intermediate the elided store leaves the narrowing with no use, and the
   fused product keeps only the widening the consumer needs. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_conversion`.
+- **Phase 7 general reduction-result forwarding:** a workgroup reduction
+  stores its workgroup-uniform result at one element and the next kernel
+  reads that element back in every lane. The register forward previously
+  accepted a constant element only for a single-thread workgroup, because
+  lanes could disagree about what the element holds. The body summary now
+  records `output_uniform` when the single scalar store carries the direct
+  result of an operation whose result is workgroup-uniform by contract
+  (`kernel.workgroup.reduce` or a workgroup vote), and a single-workgroup
+  pair with equal workgroup sizes then forwards each lane's own copy, which
+  is the value any lane would reload. The observable store is kept. A
+  lane-varying value stored the same way still fuses through memory with a
+  workgroup barrier and a reload. The forward reaches both the portable and
+  the gfx908 wave64 vertical providers. Per-workgroup results indexed by
+  workgroup id are not yet recognized and stay with
+  "Arbitrary lane-to-lane exchange recognition". Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_reduction`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -415,7 +431,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **54 of 239 task items checked**, 185
+Checklist status after this revision: **55 of 239 task items checked**, 184
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -553,11 +569,12 @@ deliberately retains observable producer stores.
 
 **Status — Early implementation**
 
-The implemented broadcast cases cover a limited subset of possible exchanges.
+The implemented broadcast cases and the workgroup-uniform reduction forward
+cover a limited subset of possible exchanges.
 
 - [ ] Arbitrary lane-to-lane exchange recognition.
 - [ ] Shuffle and permutation selection.
-- [ ] General reduction-result forwarding.
+- [x] General reduction-result forwarding.
 - [x] Vector-valued subgroup exchanges.
 - [ ] Workgroup-local intermediate allocation.
 - [ ] LDS lifetime sharing between fused operations.

@@ -1,0 +1,158 @@
+// RUN: with-checks pass launch-fusion
+
+// A workgroup reduction stores its workgroup-uniform result at one element
+// and the consumer reads that element back in every lane. Every lane holds
+// the value any lane would reload, so the fused kernel forwards the
+// reduction result directly and keeps the observable store.
+
+kernel.def @reduce_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %row = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %value = view.load %row[%lane] : view<64xf32> -> f32
+  %sum = kernel.workgroup.reduce<addf> %value : f32
+  view.store %sum, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @scale_read() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %scale = view.load %src[0] : view<1xf32> -> f32
+  %scaled = scalar.mulf %scale, %scale : f32
+  view.store %scaled, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @reduce_scale() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @reduce_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @scale_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-2: *%sum = kernel.workgroup.reduce<addf> %value : f32*
+CHECK-COUNT-2: *view.store %sum, *
+CHECK: *%scaled = scalar.mulf %sum, %sum : f32*
+// The consumer's reload survives only in the original kernel.
+CHECK-COUNT-1: *view.load *[0] : view<1xf32> -> f32*
+CHECK-COUNT-1: *scalar.mulf %scale, %scale : f32*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// A lane-varying value stored at the same element by every lane is not
+// uniform: lanes would disagree about what the element holds, so the pair
+// keeps its synchronization boundary.
+
+kernel.def @racy_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %row = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %value = view.load %row[%lane] : view<64xf32> -> f32
+  view.store %value, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @scale_read_racy() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %scale = view.load %src[0] : view<1xf32> -> f32
+  %scaled = scalar.mulf %scale, %scale : f32
+  view.store %scaled, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @racy_scale() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @racy_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @scale_read_racy(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+// The pair still fuses through memory: the fused body keeps the store,
+// synchronizes the workgroup and reloads the element.
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %middle, %right) : (buffer, buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-2: *view.load *[0] : view<1xf32> -> f32*
+CHECK-COUNT-2: *scalar.mulf %scale, %scale : f32*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// On gfx908 the same forward goes through the wave64 vertical provider at
+// one wave per workgroup. The target-bound fused kernel carries its target.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @reduce_write_gfx() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %row = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %value = view.load %row[%lane] : view<64xf32> -> f32
+  %sum = kernel.workgroup.reduce<addf> %value : f32
+  view.store %sum, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def target(@target) @scale_read_gfx() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %scale = view.load %src[0] : view<1xf32> -> f32
+  %scaled = scalar.mulf %scale, %scale : f32
+  view.store %scaled, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @reduce_scale_gfx() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @reduce_write_gfx(%left, %middle) : (buffer, buffer)
+  kernel.launch @scale_read_gfx(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def target(@target) @__launch_fusion_0(*
+CHECK-COUNT-2: *view.store %sum, *
+CHECK: *%scaled = scalar.mulf %sum, %sum : f32*
+CHECK-COUNT-1: *view.load *[0] : view<1xf32> -> f32*
+CHECK-COUNT-1: *scalar.mulf %scale, %scale : f32*
