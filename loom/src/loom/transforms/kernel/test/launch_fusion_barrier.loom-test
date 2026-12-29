@@ -1,0 +1,352 @@
+// RUN: with-checks pass launch-fusion
+
+// Both bodies stage through workgroup storage and the producer ends with a
+// workgroup acquire-release barrier after its store to the intermediate.
+// That barrier already separates the two storage phases, so the seam adds
+// only the global barrier that orders the intermediate.
+//
+// Workgroup barriers: the producer has two and the consumer one in their
+// original kernels, and the fused product keeps exactly those three.
+
+kernel.def @trail_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+kernel.def @plain_read() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @trailing_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @trail_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @plain_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-6: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The consumer begins with a workgroup acquire-release barrier. It already
+// separates the two storage phases once the producer's body has run, so the
+// seam again adds only the global barrier, and the consumer's own barrier
+// stays as that separator.
+//
+// Workgroup barriers: three in the original kernels and three in the fused
+// product.
+
+kernel.def @plain_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @lead_read() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @leading_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @plain_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @lead_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-6: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The producer ends with a workgroup barrier and the consumer begins with
+// one. The producer's barrier separates the phases, so the seam adds no
+// workgroup barrier and the consumer's leading barrier is redundant next to
+// the global one that orders the intermediate.
+//
+// Workgroup barriers: four in the original kernels and three in the fused
+// product, which drops exactly the consumer's leading barrier.
+
+kernel.def @trail_write_both() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+kernel.def @lead_read_both() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @both_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @trail_write_both(%left, %middle) : (buffer, buffer)
+  kernel.launch @lead_read_both(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-7: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// A producer that ends with a global acquire-release barrier after its store
+// has already ordered the intermediate, so the seam adds no global barrier.
+// Both bodies still carry workgroup storage, so the seam keeps its workgroup
+// barrier: a global barrier fences only global memory.
+//
+// Global barriers: one in the original kernel and that same one in the fused
+// product. Workgroup barriers: two in the original kernels and three in the
+// fused product, which keeps the seam's workgroup barrier.
+
+kernel.def @global_trail_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  kernel.return
+}
+
+kernel.def @plain_read_global() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @global_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @global_trail_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @plain_read_global(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-2: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-5: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The first fused product's shape. The producer's trailing barrier separates
+// the two storage phases before the global barrier orders the intermediate,
+// so the arena still holds one 256-byte range.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @trailing_pair_fused(%a: buffer, %mid: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile2 = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile2_view = buffer.view %tile2[%zero] : buffer -> view<64xf32>
+  %loaded = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %loaded, %tile2_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged2 = view.load %tile2_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged2, %staged2 : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK: *storage {byte_alignment = 4, byte_length = 256} : low.storage<workgroup>*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The third fused product's shape, with the consumer's redundant leading
+// barrier dropped. The producer's trailing barrier is the only workgroup
+// barrier at the seam and still separates the phases.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @both_pair_fused(%a: buffer, %mid: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile2 = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile2_view = buffer.view %tile2[%zero] : buffer -> view<64xf32>
+  %loaded = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %loaded, %tile2_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged2 = view.load %tile2_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged2, %staged2 : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK: *storage {byte_alignment = 4, byte_length = 256} : low.storage<workgroup>*

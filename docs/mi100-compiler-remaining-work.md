@@ -348,6 +348,22 @@ test. No end-to-end performance claim is made in this revision.
   rejects. No occupancy gain has been measured on hardware. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_storage`,
   `//loom/src/loom/analysis:kernel_fusion_policy_test`.
+- **Phase 7 barrier minimization across fused regions:** the seam between the
+  two bodies of a vertical fusion now carries no redundant barrier. The
+  builder tracks which workgroup and global acquire-release barriers the seam
+  run provides: a producer's trailing barrier, with only pure ops after it,
+  or a consumer's leading barrier, with only pure ops before it, separates
+  the phases as well as an inserted one, so the exchange barrier or the
+  storage-separating barrier is omitted when either exists; a global barrier
+  never stands in for a workgroup one, because it fences only global memory.
+  The consumer's leading barriers that the run already provides are then
+  dropped, since only barriers and pure ops stand between them and an
+  equivalent barrier. In a pair where the producer ends with a workgroup
+  barrier, the consumer begins with one, or both, the fused product keeps
+  exactly the original bodies' barriers, and lowering still packs the two
+  256-byte storage phases into one range. The minimization is local to the
+  seam; barriers inside a body are the source program's. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_barrier`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -450,7 +466,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **56 of 239 task items checked**, 183
+Checklist status after this revision: **57 of 239 task items checked**, 182
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -588,9 +604,9 @@ deliberately retains observable producer stores.
 
 **Status — Early implementation**
 
-The implemented broadcast cases, the workgroup-uniform reduction forward and
-the LDS lifetime sharing between the bodies of a vertical fusion cover a
-limited subset of possible exchanges.
+The implemented broadcast cases, the workgroup-uniform reduction forward, the
+LDS lifetime sharing between the bodies of a vertical fusion and the seam's
+barrier minimization cover a limited subset of possible exchanges.
 
 - [ ] Arbitrary lane-to-lane exchange recognition.
 - [ ] Shuffle and permutation selection.
@@ -599,7 +615,7 @@ limited subset of possible exchanges.
 - [ ] Workgroup-local intermediate allocation.
 - [x] LDS lifetime sharing between fused operations.
 - [ ] Bank-conflict-aware intermediate placement.
-- [ ] Barrier minimization across fused regions.
+- [x] Barrier minimization across fused regions.
 - [ ] Resource-aware selection between registers, shuffles and LDS.
 - [ ] Hardware profitability qualification across representative kernels.
 

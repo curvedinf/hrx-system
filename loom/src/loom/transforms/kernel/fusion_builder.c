@@ -80,11 +80,157 @@ static iree_status_t loom_kernel_fusion_build_static_config(
   return status;
 }
 
+// The seam barrier kinds that precede a consumer body in a fused kernel. A
+// kernel.barrier fences only its named memory space, so a global barrier
+// cannot retire workgroup accesses and the reverse; each kind is tracked
+// on its own.
+typedef struct loom_kernel_fusion_seam_barriers_t {
+  bool workgroup_acq_rel;
+  bool global_acq_rel;
+} loom_kernel_fusion_seam_barriers_t;
+
+static bool loom_kernel_fusion_is_seam_barrier(
+    const loom_op_t* op, loom_value_fact_memory_space_t memory_space) {
+  return loom_kernel_barrier_isa(op) &&
+         loom_kernel_barrier_memory_space(op) == memory_space &&
+         loom_kernel_barrier_scope(op) == LOOM_ATOMIC_SCOPE_WORKGROUP &&
+         loom_kernel_barrier_ordering(op) == LOOM_ATOMIC_ORDERING_ACQ_REL;
+}
+
+static void loom_kernel_fusion_record_seam_barrier(
+    const loom_op_t* op, loom_kernel_fusion_seam_barriers_t* seam) {
+  seam->workgroup_acq_rel |= loom_kernel_fusion_is_seam_barrier(
+      op, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP);
+  seam->global_acq_rel |= loom_kernel_fusion_is_seam_barrier(
+      op, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL);
+}
+
+// True when |op| neither reads nor writes memory nor fences it, so a barrier
+// next to it still borders the accesses it orders.
+static bool loom_kernel_fusion_op_is_pure(const loom_module_t* module,
+                                          const loom_op_t* op) {
+  const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
+  return !loom_traits_may_read(traits) && !loom_traits_may_write(traits) &&
+         !iree_any_bit_set(traits, LOOM_TRAIT_MEMORY_FENCE);
+}
+
+// Returns the barrier that ends a producer body's memory activity, or NULL
+// when the body's last effectful op is not a barrier. Only pure ops may
+// follow it.
+static const loom_op_t* loom_kernel_fusion_trailing_barrier(
+    const loom_module_t* module, const loom_op_t* producer) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(producer));
+  const loom_op_t* last_effectful = NULL;
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(entry, op) {
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+        loom_kernel_return_isa(op) ||
+        loom_kernel_fusion_op_is_pure(module, op)) {
+      continue;
+    }
+    last_effectful = op;
+  }
+  return last_effectful != NULL && loom_kernel_barrier_isa(last_effectful)
+             ? last_effectful
+             : NULL;
+}
+
+// Returns the first barrier of a consumer body before any memory access, or
+// NULL when an effectful op that is not a barrier comes first. Only pure ops
+// may precede it.
+static const loom_op_t* loom_kernel_fusion_leading_barrier(
+    const loom_module_t* module, const loom_op_t* consumer) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(consumer));
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(entry, op) {
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+        loom_kernel_return_isa(op) ||
+        loom_kernel_fusion_op_is_pure(module, op)) {
+      continue;
+    }
+    return loom_kernel_barrier_isa(op) ? op : NULL;
+  }
+  return NULL;
+}
+
+// State for omitting the consumer's leading barriers that the seam run
+// already provides. The run covers the pure ops and barriers before the
+// consumer's first memory access; pure ops are cloned, redundant barriers
+// are not.
+typedef struct loom_kernel_fusion_leading_skip_t {
+  uint16_t remaining;
+  bool in_run;
+} loom_kernel_fusion_leading_skip_t;
+
+// Returns true when |op| is a leading barrier to omit.
+static bool loom_kernel_fusion_skip_leading_barrier(
+    loom_kernel_fusion_leading_skip_t* skip, const loom_module_t* module,
+    const loom_op_t* op) {
+  if (!skip->in_run) {
+    return false;
+  }
+  if (loom_kernel_fusion_op_is_pure(module, op)) {
+    return false;
+  }
+  skip->in_run = false;
+  if (!loom_kernel_barrier_isa(op) || skip->remaining == 0) {
+    return false;
+  }
+  --skip->remaining;
+  return true;
+}
+
+// Counts the leading barriers of |consumer| that the seam run |seam| already
+// makes redundant: a barrier adds nothing when an equivalent one precedes it
+// with only barriers and pure ops in between. A retained leading barrier
+// joins the run for the barriers after it.
+static uint16_t loom_kernel_fusion_redundant_leading_barriers(
+    const loom_module_t* module, const loom_op_t* consumer,
+    loom_kernel_fusion_seam_barriers_t seam) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(consumer));
+  uint16_t skip = 0;
+  bool in_run = true;
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(entry, op) {
+    if (!in_run) {
+      break;
+    }
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+        loom_kernel_return_isa(op) ||
+        loom_kernel_fusion_op_is_pure(module, op)) {
+      continue;
+    }
+    in_run = false;
+    if (!loom_kernel_barrier_isa(op)) {
+      break;
+    }
+    in_run = true;
+    const bool redundant =
+        (seam.workgroup_acq_rel &&
+         loom_kernel_fusion_is_seam_barrier(
+             op, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP)) ||
+        (seam.global_acq_rel &&
+         loom_kernel_fusion_is_seam_barrier(
+             op, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL));
+    if (redundant) {
+      ++skip;
+      continue;
+    }
+    loom_kernel_fusion_record_seam_barrier(op, &seam);
+  }
+  return skip;
+}
+
+// Clones a kernel body, omitting the |skip_leading| leading barriers that
+// the caller has proven redundant at a fusion seam.
 static iree_status_t loom_kernel_fusion_clone_body(
     loom_module_t* source_module, const loom_op_t* source_kernel_op,
     loom_module_t* target_module, loom_builder_t* builder,
     const loom_value_id_t* target_arguments, uint16_t target_argument_offset,
-    iree_arena_allocator_t* arena) {
+    uint16_t skip_leading, iree_arena_allocator_t* arena) {
   const loom_region_t* source_body = loom_kernel_def_body(source_kernel_op);
   const loom_block_t* source_entry = loom_region_const_entry_block(source_body);
   if (!source_entry ||
@@ -99,11 +245,32 @@ static iree_status_t loom_kernel_fusion_clone_body(
         &remap, source_entry->arg_ids,
         target_arguments + target_argument_offset, source_entry->arg_count));
   }
-  const loom_ir_clone_block_options_t clone_options = {
-      .omit_terminators = true,
-  };
-  return loom_ir_clone_block_ops(builder, source_entry, &remap, &clone_options);
+  if (skip_leading == 0) {
+    const loom_ir_clone_block_options_t clone_options = {
+        .omit_terminators = true,
+    };
+    return loom_ir_clone_block_ops(builder, source_entry, &remap,
+                                   &clone_options);
+  }
+  loom_kernel_fusion_leading_skip_t skip = {
+      .remaining = skip_leading, .in_run = skip_leading != 0};
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(source_entry, op) {
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
+      continue;
+    }
+    if (loom_kernel_return_isa(op)) {
+      break;
+    }
+    if (loom_kernel_fusion_skip_leading_barrier(&skip, source_module, op)) {
+      continue;
+    }
+    loom_op_t* clone = NULL;
+    IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));
+  }
+  return iree_ok_status();
 }
+
 
 typedef struct loom_kernel_fusion_coord_map_t {
   // Linear workgroup index value in the fused 1D grid.
@@ -367,7 +534,8 @@ static iree_status_t loom_kernel_fusion_clone_branch(
           builder, guard_if, loom_scf_if_then_region(guard_if));
       status = loom_kernel_fusion_clone_body(
           source_module, source_kernel_op, target_module, builder,
-          fused_entry->arg_ids, target_argument_offset, arena);
+          fused_entry->arg_ids, target_argument_offset, /*skip_leading=*/0,
+          arena);
       if (iree_status_is_ok(status)) {
         loom_op_t* guard_yield = NULL;
         status = loom_scf_yield_build(builder, NULL, 0, location, &guard_yield);
@@ -377,7 +545,8 @@ static iree_status_t loom_kernel_fusion_clone_branch(
   } else {
     status = loom_kernel_fusion_clone_body(
         source_module, source_kernel_op, target_module, builder,
-        fused_entry->arg_ids, target_argument_offset, arena);
+        fused_entry->arg_ids, target_argument_offset, /*skip_leading=*/0,
+        arena);
   }
   return status;
 }
@@ -777,8 +946,10 @@ static iree_status_t loom_kernel_fusion_forward(
     const loom_op_t* consumer, const loom_value_id_t* arguments,
     loom_kernel_exchange_t exchange, uint32_t width,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, bool share_workgroup_storage,
-    iree_arena_allocator_t* arena) {
+    bool elide_stores, bool separate_workgroup_storage,
+    uint16_t skip_leading_consumer, iree_arena_allocator_t* arena) {
+  loom_kernel_fusion_leading_skip_t leading_skip = {
+      .remaining = skip_leading_consumer, .in_run = skip_leading_consumer != 0};
   const loom_op_t* kernels[] = {producer, consumer};
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   // Source result of the load the simple forward replaced, for conversion
@@ -796,7 +967,7 @@ static iree_status_t loom_kernel_fusion_forward(
                                              elide_stores, folds);
   }
   for (unsigned i = 0; i < 2; ++i) {
-    if (i == 1 && share_workgroup_storage) {
+    if (i == 1 && separate_workgroup_storage) {
       // The producer's workgroup storage retires here and the consumer's
       // begins. A workgroup acquire-release barrier separates the two
       // lifetimes, so lowering can pack both bodies' ranges into one.
@@ -819,6 +990,11 @@ static iree_status_t loom_kernel_fusion_forward(
     loom_block_for_each_op(entry, op) {
       if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
           loom_kernel_return_isa(op)) {
+        continue;
+      }
+      if (i == 1 && loom_kernel_fusion_skip_leading_barrier(
+                       &leading_skip, module, op)) {
+        // A leading barrier the seam already provides.
         continue;
       }
       bool store = false, vector = false, masked = false;
@@ -1022,24 +1198,53 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   const loom_location_id_t location = fused_kernel_op->location;
   loom_builder_ip_t saved = loom_builder_enter_region(
       builder, fused_kernel_op, loom_kernel_def_body(fused_kernel_op));
+  // Barriers at the seam separate the producer's body from the consumer's.
+  // A seam barrier is redundant when the producer already ends or the
+  // consumer begins with an equivalent one, and the consumer's leading
+  // barriers are redundant when the seam run already provides them.
+  loom_kernel_fusion_seam_barriers_t seam = {0};
+  const loom_op_t* producer_barrier =
+      loom_kernel_fusion_trailing_barrier(source_module_a, kernel_op_a);
+  if (producer_barrier != NULL) {
+    loom_kernel_fusion_record_seam_barrier(producer_barrier, &seam);
+  }
+  const loom_op_t* consumer_barrier =
+      loom_kernel_fusion_leading_barrier(source_module_b, kernel_op_b);
+  const bool memory_exchange = exchange == LOOM_KERNEL_EXCHANGE_MEMORY;
+  const bool insert_global =
+      memory_exchange && kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
+      !seam.global_acq_rel &&
+      !(consumer_barrier != NULL && loom_kernel_fusion_is_seam_barrier(
+                                        consumer_barrier,
+                                        LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL));
+  const bool insert_workgroup =
+      share_workgroup_storage && !seam.workgroup_acq_rel &&
+      !(consumer_barrier != NULL &&
+        loom_kernel_fusion_is_seam_barrier(
+            consumer_barrier, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP));
+  seam.global_acq_rel |= insert_global;
+  seam.workgroup_acq_rel |= insert_workgroup;
+  const uint16_t skip_leading_consumer =
+      loom_kernel_fusion_redundant_leading_barriers(source_module_b,
+                                                    kernel_op_b, seam);
   iree_status_t status = iree_ok_status();
-  if (exchange != LOOM_KERNEL_EXCHANGE_MEMORY) {
+  if (!memory_exchange) {
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
         exchange, host_size->x, bindings, binding_count, elide_stores,
-        share_workgroup_storage, arena);
+        insert_workgroup, skip_leading_consumer, arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
-    status = loom_kernel_fusion_clone_body(source_module_a, kernel_op_a,
-                                           target_module, builder,
-                                           fused_entry->arg_ids, 0, arena);
+    status = loom_kernel_fusion_clone_body(
+        source_module_a, kernel_op_a, target_module, builder,
+        fused_entry->arg_ids, 0, /*skip_leading=*/0, arena);
     loom_op_t* barrier_op = NULL;
-    if (iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status) && insert_global) {
       status = loom_kernel_barrier_build(
           builder, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
           LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
           &barrier_op);
     }
-    if (iree_status_is_ok(status) && share_workgroup_storage) {
+    if (iree_status_is_ok(status) && insert_workgroup) {
       // The global barrier orders the intermediate; a workgroup barrier
       // additionally separates the two bodies' storage lifetimes.
       loom_op_t* storage_barrier_op = NULL;
@@ -1051,7 +1256,7 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     if (iree_status_is_ok(status)) {
       status = loom_kernel_fusion_clone_body(
           source_module_b, kernel_op_b, target_module, builder,
-          fused_entry->arg_ids, offset_b, arena);
+          fused_entry->arg_ids, offset_b, skip_leading_consumer, arena);
     }
   } else {
     const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);

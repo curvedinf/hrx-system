@@ -29,6 +29,7 @@ loom_check_test_suite(
         "kernel_resources.loom-test",
         "kernel_synchronization_legality.loom-test",
         "launch_fusion.loom-test",
+        "launch_fusion_barrier.loom-test",
         "launch_fusion_broadcast.loom-test",
         "launch_fusion_cache.loom-test",
         "launch_fusion_conversion.loom-test",
