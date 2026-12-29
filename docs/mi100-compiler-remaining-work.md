@@ -170,6 +170,18 @@ test. No end-to-end performance claim is made in this revision.
   capability families. Each row retains the producer's reason and evidence
   path; wait reasons stay in their dedicated view. Test:
   `//loom/py/loom/reporting:reporting_test`.
+- **Fusion prefill profile and policy:** a gfx908 dispatch profile of
+  `--launch_fusion=off` versus `both` on `ep4r46` attributed the prefill
+  regression to horizontal row-reduction epilogues whose source grids had more
+  than one non-unit dimension, while one-dimensional decode Q8 GEMV pairs and
+  other match classes improved. The gfx908 policy now rejects that
+  multi-dimensional reduction-epilogue class and keeps one-dimensional
+  reduction pairs eligible. A fresh A–B–B–A crossover still selected `off`:
+  decode improved 2.66% and prefix decode 1.83%, but prefill regressed 0.45%
+  and prefix prefill 0.47%. The repeatable-fusion-gain item remains open. The
+  profile and crossover evidence are in
+  `tools/mi100/README.md#prefill-fusion-profile`. Test:
+  `//loom/src/loom/analysis:kernel_fusion_policy_test`.
 
 - **Phase 2 pass controls:** every pass in a target pipeline can be omitted by
   key through the pipeline options, the `loomc_disabled_pass_options_t`

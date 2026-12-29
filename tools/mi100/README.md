@@ -102,6 +102,39 @@ mode because both prefill rates fell below control. This is current
 evidence for the open repeatable-fusion-gain item; it does not establish a
 fusion win on every metric.
 
+### Prefill fusion profile
+
+A gfx908 dispatch profile compared `--launch_fusion=off` with `both` on the
+same `ep4r46` package and compiler. The 3,207-token prefill graph contained
+2,658 dispatches per rank submission with fusion off and 2,518 with it on.
+Mean busy time rose from 340.23 ms to 341.19 ms per rank step. Aligning the
+traces with `dispatch_delta --steps 7` attributed +3.29 ms over 28 rank steps
+to horizontal row-large pairs. The largest regressions were reduction
+epilogues whose source grids had more than one non-unit dimension:
+
+| Pair | Source grids | Mean base | Mean candidate | Delta |
+|---|---|---:|---:|---:|
+| `mma.macro_reduce` + `projection.stage_f32_f16` | `[100,8,1]` + `[1536,1,1]` | 22.40 µs | 29.56 µs | +7.16 µs |
+| `mma.macro_reduce` + `projection.stage_f32_f16` | `[160,8,1]` + `[1536,1,1]` | 25.06 µs | 30.80 µs | +5.74 µs |
+| `mma.macro_reduce` + `mma.macro_reduce` | `[40,8,1]` + `[40,8,1]` | 12.01 µs | 15.02 µs | +3.01 µs |
+
+The same profile showed why a broad row-large rejection would be wrong: the
+decode Q8 GEMV chain `gemv_q8_0_staged + gemv_q8_0_staged` uses one-dimensional
+grids and improved by 266.72 µs per decode step, while `narrow_q8 + narrow_q8`
+and `stage_f32_f16 + gather_q8_scales` also improved. The gfx908 policy now
+rejects horizontal row-reduction epilogues when either source grid has more
+than one non-unit dimension, and leaves one-dimensional reduction pairs and
+other match classes eligible. The unit test is
+`RejectsMultidimensionalRowReductionEpilogue` in
+`//loom/src/loom/analysis:kernel_fusion_policy_test`.
+
+A fresh A–B–B–A crossover after that policy change still selected `off`. The
+candidate improved decode by 2.66%, warmed decode by 2.54% and prefix decode
+by 1.83%, but prefill fell by 0.45% and prefix prefill by 0.47%. It compiled
+2,131 kernels against 2,153 with fusion off. The rejection removed the measured
+multi-dimensional reduction epilogues but did not make fusion profitable on
+prefill; the tuner correctly retained `off`.
+
 ## Regression checks
 
 Provide one or more historical `results.json` files from the same package.

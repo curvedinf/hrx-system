@@ -450,5 +450,47 @@ TEST(KernelFusionPolicyTest, RejectsGuardedSyncAndUnsupportedEffects) {
   EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT);
 }
 
+TEST(KernelFusionPolicyTest, RejectsMultidimensionalRowReductionEpilogue) {
+  FakeTarget target;
+  target.snapshot.max_workgroup_count = {65536, 65536, 65536};
+  auto reduction = RowSummary(true);
+  auto row = RowSummary(false);
+  const uint32_t size[3] = {256, 1, 1};
+  const uint32_t multi_a[3] = {100, 8, 1};
+  const uint32_t multi_b[3] = {1536, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &reduction, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      multi_a, multi_b, size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false,
+      false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason,
+            LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+
+  const uint32_t one_d_a[3] = {768, 1, 1};
+  const uint32_t one_d_b[3] = {1024, 1, 1};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &reduction, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      one_d_a, one_d_b, size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false,
+      false, &decision));
+  EXPECT_TRUE(decision.allowed);
+
+  const uint32_t tall_a[3] = {1, 512, 1};
+  const uint32_t tall_b[3] = {1, 512, 1};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &reduction, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      tall_a, tall_b, size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false,
+      false, &decision));
+  EXPECT_TRUE(decision.allowed);
+
+  // The restriction is specific to reduction epilogues; a multi-dimensional
+  // row-elementwise chain keeps the generic row-large policy.
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &row, &row, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, multi_a,
+      multi_b, size, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE, false, false,
+      &decision));
+  EXPECT_TRUE(decision.allowed);
+}
+
 }  // namespace
 }  // namespace loom

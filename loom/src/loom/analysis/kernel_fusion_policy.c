@@ -184,6 +184,23 @@ static const loom_kernel_fusion_tuning_row_t kFusionTuningRows[] = {
         .target_identity = IREE_SVL("gfx908"),
         .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
         .shape_class = LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE,
+        .match = LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE,
+        .allow = true,
+        .max_flat_workgroup_size = 0,
+        .max_flat_grid_workgroups = 0,
+        // Measured prefill reduction epilogues with multi-dimensional source
+        // grids regressed when their branches were flattened into one grid.
+        // One-dimensional reduction pairs, including the decode Q8 GEMV chain,
+        // remain eligible.
+        .min_imbalance_grid_workgroups = 512,
+        .max_grid_imbalance_ratio = 2,
+        .reject_multidimensional_grid = true,
+    },
+    {
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .shape_class = LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE,
         .match = LOOM_KERNEL_FUSION_MATCH_UNKNOWN,
         .allow = true,
         .max_flat_workgroup_size = 0,
@@ -429,6 +446,14 @@ static uint64_t loom_kernel_fusion_grid_workgroups(const uint32_t grid[3]) {
   return (uint64_t)grid[0] * grid[1] * grid[2];
 }
 
+static bool loom_kernel_fusion_grid_is_multidimensional(
+    const uint32_t grid[3]) {
+  const unsigned non_unit =
+      (grid[0] > 1 ? 1u : 0u) + (grid[1] > 1 ? 1u : 0u) +
+      (grid[2] > 1 ? 1u : 0u);
+  return non_unit >= 2;
+}
+
 static uint64_t loom_kernel_fusion_size_threads(const uint32_t size[3]) {
   return (uint64_t)size[0] * size[1] * size[2];
 }
@@ -596,6 +621,13 @@ iree_status_t loom_kernel_fusion_policy_decide(
       loom_kernel_fusion_find_tuning(target_facts, kind, shape_class,
                                      out_decision->match);
   if (tuning != NULL && !tuning->allow) {
+    out_decision->provider = NULL;
+    out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF;
+    return iree_ok_status();
+  }
+  if (tuning != NULL && tuning->reject_multidimensional_grid &&
+      (loom_kernel_fusion_grid_is_multidimensional(first_grid) ||
+       loom_kernel_fusion_grid_is_multidimensional(second_grid))) {
     out_decision->provider = NULL;
     out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF;
     return iree_ok_status();

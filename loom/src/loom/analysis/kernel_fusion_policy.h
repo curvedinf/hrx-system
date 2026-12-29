@@ -106,6 +106,10 @@ typedef struct loom_kernel_fusion_tuning_row_t {
   // Maximum larger/smaller branch grid ratio accepted for horizontal fusion;
   // zero disables the check.
   uint32_t max_grid_imbalance_ratio;
+  // Reject pairs whose source grids have more than one non-unit dimension.
+  // Flattening such branches changes the workgroup-to-row mapping and has
+  // regressed measured gfx908 reduction epilogues.
+  bool reject_multidimensional_grid;
 } loom_kernel_fusion_tuning_row_t;
 
 // One policy decision for a candidate launch pair.
