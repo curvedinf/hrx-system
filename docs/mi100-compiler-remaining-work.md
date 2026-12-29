@@ -69,6 +69,32 @@ test. No end-to-end performance claim is made in this revision.
   programs; whether that covers compilation-plan reuse depends on what the
   plan item means, so that item stays open. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 3 fusion products shared across command plans:** compiled kernel
+  products were already shared across the command programs of a session
+  through the native source cache, but a fused kernel was built, linked and
+  verified again for every plan that fused the same pair, since the
+  realization's pair cache lived and died with one plan. A session's
+  command compiler now owns a cache of fusion products beside its native
+  sources. Its key names the pair without the plan: the two sites' indexed
+  source ordinals and structural hashes, which stand for the specialized
+  kernels as the plan's classes do, then the kind, the exchange, the
+  bindings' hashes, the store and intermediate shapes and both grids. A
+  plan that fuses such a pair takes the cached product through a record
+  that borrows it and binds an entry of its own; a product the plan builds
+  moves into the cache once built, and the record borrows it back, since
+  the plan still compiles the fused kernel from it. The fused modules are
+  freed when the plan's build ends, after its kernels are compiled, so no
+  finished product references them and the cache outlives plans without
+  coupling to them. A site that is not an indexed source kernel, such as a
+  product an earlier round adopted, keeps its product private to the plan.
+  The compile report counts products a plan built apart from those it took,
+  and reuse counts both. Through the binding, two command programs over one
+  pair report one product built and none reused, then none built and one
+  reused; the generated code is the same module either way, and the device
+  fixture still passes. The public build path, which passes no native
+  source cache, keeps per-plan products, and the cache does not yet evict:
+  a full cache stops keeping. Test:
+  `//loom/binding/c/test/target/cmd:specialization_test`.
 - **Phase 1 specialization, predicate and aliasing coverage:** the host
   differential suite also covers command scalar specialization, kernel
   launch-config specialization, `scf.select`/`scf.if` predicates with guarded
@@ -1032,7 +1058,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **76 of 239 task items checked**, 163
+Checklist status after this revision: **77 of 239 task items checked**, 162
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -1100,7 +1126,7 @@ The original compilation explosion has largely been addressed. Round 46
 compiled 2,132 kernels against 2,131 in the reference build, with comparable
 startup times.
 
-- [ ] Broader compilation-plan reuse beyond individual command plans.
+- [x] Broader compilation-plan reuse beyond individual command plans.
 - [ ] Further lazy materialization of unused specialization products.
 - [ ] Elimination of residual repeated analysis and IR traversal.
 - [x] Compilation memory regression thresholds.

@@ -9,6 +9,7 @@
 
 #include "loom/binding/c/src/link_materialization.h"
 #include "loom/transforms/kernel/kernel_request_producer.h"
+#include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
 
 // Completed source preparations and compact staged plans over one exact index.
 // The owner keeps the index/context alive until all synchronous calls return.
@@ -19,6 +20,11 @@ iree_status_t loomc_cmd_native_source_cache_allocate(
     iree_allocator_t allocator, loomc_cmd_native_source_cache_t** out_cache);
 
 void loomc_cmd_native_source_cache_free(loomc_cmd_native_source_cache_t* cache);
+// The cache of fusion products shared by the plans built against this
+// index's sources, or NULL for no cache.
+loom_cmd_launch_fusion_product_cache_t*
+loomc_cmd_native_source_cache_fusion_products(
+    loomc_cmd_native_source_cache_t* cache);
 
 // Borrows normalized invocation state while preparing a miss, then leases the
 // completed preparation through class collection and all synchronous callbacks.

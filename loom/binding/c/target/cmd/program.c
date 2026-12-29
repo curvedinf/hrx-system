@@ -753,6 +753,10 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT) != 0;
   plan_options.fusion.analyze_only =
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION) != 0;
+  // A command compiler's native source cache also keeps the fusion products
+  // its plans build, for the plans that follow.
+  plan_options.fusion.product_cache =
+      loomc_cmd_native_source_cache_fusion_products(native_sources);
   plan_options.verification.fn = loomc_cmd_program_product_verify_module;
   plan_options.verification.user_data = &invocation;
   loomc_link_materialization_state_t* materialization_state =

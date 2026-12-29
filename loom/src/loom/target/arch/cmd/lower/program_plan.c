@@ -945,7 +945,8 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
               .source_groups = launch_fusion_realization.source_groups,
               .source_classes = launch_fusion_realization.source_classes,
               .product_hits = launch_fusion_realization.product_hits,
-              .generated_products = launch_fusion_realization.kernel_count,
+              .generated_products = launch_fusion_realization.kernel_count -
+                  launch_fusion_realization.session_products,
               .vertical_fused =
                   (uint64_t)launch_fusion_realization.vertical_fused,
               .horizontal_fused =

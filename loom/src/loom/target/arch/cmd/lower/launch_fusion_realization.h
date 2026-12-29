@@ -31,11 +31,20 @@ extern "C" {
 #endif
 
 // Per-build controls. Overlap can consume independence proofs without fusing.
+typedef struct loom_cmd_launch_fusion_product_cache
+    loom_cmd_launch_fusion_product_cache_t;
+
 typedef struct loom_cmd_launch_fusion_options_t {
   bool disable_vertical;
   bool disable_horizontal;
   bool analyze_only;
   bool overlap_independent;
+  // Optional session-owned cache of generated fusion products. A pair of
+  // source kernels that an earlier plan in the session fused takes that
+  // plan's product instead of building one; a product this plan builds for
+  // such a pair moves into the cache once built. NULL keeps every product
+  // private to the plan, as before.
+  loom_cmd_launch_fusion_product_cache_t* product_cache;
 } loom_cmd_launch_fusion_options_t;
 
 // Shape class is shared with the target-independent fusion policy.
@@ -122,11 +131,18 @@ typedef struct loom_cmd_launch_fusion_kernel_t {
   // Generated plan-module kernel.entry.decl symbol replaced at launch sites.
   loom_symbol_ref_t entry;
 
-  // Independently closed source product containing the fused kernel.
+  // Independently closed source product containing the fused kernel. Owned
+  // by the realization unless |borrowed_product| is set, when the session's
+  // product cache owns it and the realization only borrows it.
   loom_kernel_class_product_t product;
+  bool borrowed_product;
+  // True when an earlier plan in the session built the product and this
+  // plan took it from the session's cache.
+  bool session_product;
 
   // Original argument ordinals retained by the fused kernel, in increasing
-  // order. Borrowed from the realization arena.
+  // order. Borrowed from the realization arena, or from the session's
+  // product cache with a borrowed product.
   const uint16_t* used_argument_indices;
   uint16_t used_argument_count;
 
@@ -177,6 +193,8 @@ typedef struct loom_cmd_launch_fusion_realization_t {
   uint64_t source_groups;
   uint64_t source_classes;
   uint64_t product_hits;
+  // Products this plan took from the session's cache rather than built.
+  uint64_t session_products;
   int64_t vertical_fused;
   int64_t horizontal_fused;
   int64_t rejected;
@@ -216,6 +234,19 @@ iree_status_t loom_cmd_launch_fusion_realize(
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
     iree_allocator_t host_allocator, bool* out_valid,
     loom_cmd_launch_fusion_realization_t* out_realization);
+
+// Allocates a session-wide cache of generated fusion products with
+// 1 << |slot_count_log2| slots. The cache owns the products and argument
+// lists it keeps until it is freed; the plans that borrow them are built
+// within the session. Lookups and insertions are safe across threads.
+iree_status_t loom_cmd_launch_fusion_product_cache_allocate(
+    uint8_t slot_count_log2, iree_allocator_t allocator,
+    loom_cmd_launch_fusion_product_cache_t** out_cache);
+
+// Frees a product cache and every product it owns. Plans that borrowed from
+// it must have finished building.
+void loom_cmd_launch_fusion_product_cache_free(
+    loom_cmd_launch_fusion_product_cache_t* cache);
 
 // Returns the generated fusion kernel bound to |entry|, or NULL.
 static inline const loom_cmd_launch_fusion_kernel_t*

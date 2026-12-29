@@ -13,6 +13,7 @@
 #include "iree/testing/gtest.h"
 #include "loomc/artifact.h"
 #include "loomc/compile.h"
+#include "loomc/compile_report.h"
 #include "loomc/context.h"
 #include "loomc/link_index.h"
 #include "loomc/module.h"
@@ -1057,3 +1058,109 @@ command.def public @program() launch() {
 }
 
 }  // namespace
+
+// A fusion product built for one command program is taken by the next
+// program built against the same sources, instead of being built again.
+TEST(TargetCmdSpecializationTest, FusionProductsAreSharedAcrossPrograms) {
+  TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+  ContextPtr context = CreateAmdgpuContext(target_environment.get());
+  WorkspacePtr workspace = CreateWorkspace();
+  PassProgramPtr pass_program = CreatePreparedLowPassProgram(context.get());
+  TargetProfilePtr profile = CreateTargetProfile(target_environment.get(),
+                                                 "gfx942");
+  SourcePtr source = CreateTextSource("shared_pair.loom", R"(
+kernel.def @scale_row() {
+  %c1 = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %two = scalar.constant 2.0 : f32
+  %src = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %two : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @add_row() {
+  %c1 = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%b: buffer, %c: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %c[%zero] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @pair() launch(%a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z = buffer.assume.noalias %a, %b, %c : buffer, buffer, buffer
+  kernel.launch @scale_row(%x, %y) : (buffer, buffer)
+  kernel.launch @add_row(%y, %z) : (buffer, buffer)
+  command.return
+}
+)");
+  LinkIndexPtr index = CreateLinkIndex(context.get(), {source.get()});
+  CommandCompilerPtr command_compiler = CreateCommandCompiler(index.get());
+
+  // Builds the program once and returns its compile report.
+  const auto build = [&]() -> std::string {
+    KernelRequestCapture capture;
+    loomc_compile_report_options_t report_options = {};
+    report_options.type = LOOMC_STRUCTURE_TYPE_COMPILE_REPORT_OPTIONS;
+    report_options.structure_size = sizeof(report_options);
+    report_options.mode = LOOMC_COMPILE_REPORT_MODE_SUMMARY;
+    report_options.format = LOOMC_COMPILE_REPORT_FORMAT_TEXT;
+    const loomc_cmd_program_product_options_t options = {
+        .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_PRODUCT_OPTIONS,
+        .structure_size = sizeof(options),
+        .next = &report_options,
+        .compiler = command_compiler.get(),
+        .root_symbol_ordinals = nullptr,
+        .root_symbol_count = 0,
+        .flags = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+        .config = {},
+        .target_profile = profile.get(),
+        .request_sink =
+            {
+                .publish = CaptureKernelRequest,
+                .user_data = &capture,
+            },
+    };
+    loomc_product_t* product = nullptr;
+    loomc_result_t* result = nullptr;
+    const loomc_status_t status = loomc_cmd_program_product_build(
+        workspace.get(), &options, loomc_allocator_system(), &product,
+        &result);
+    EXPECT_TRUE(loomc_status_is_ok(status));
+    ProductPtr product_owner(product);
+    ResultPtr result_owner(result);
+    ExpectSucceededResult(result);
+    const loomc_artifact_t* artifact = FindArtifact(
+        result, LOOMC_ARTIFACT_KIND_REPORT,
+        LOOMC_ARTIFACT_FORMAT_COMPILE_REPORT_TEXT);
+    EXPECT_NE(artifact, nullptr);
+    return artifact != nullptr ? ToString(artifact->contents) : std::string();
+  };
+  (void)pass_program;
+
+  // The first plan builds the fused kernel for the pair.
+  const std::string first = build();
+  ASSERT_NE(first.find("COMPILE-REPORT: fusion"), std::string::npos)
+      << first;
+  EXPECT_NE(first.find("products=1 reused=0"), std::string::npos) << first;
+
+  // The second plan, built against the same sources through the same
+  // compiler, takes that product from the session's cache.
+  const std::string second = build();
+  ASSERT_NE(second.find("COMPILE-REPORT: fusion"), std::string::npos)
+      << second;
+  EXPECT_NE(second.find("products=0 reused=1"), std::string::npos) << second;
+}

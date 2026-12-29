@@ -203,6 +203,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/kernel:kernel_request_producer",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading:threading",
         "//runtime/src/iree/base/internal:arena",
     ],
 )

@@ -11,6 +11,7 @@
 #include "iree/base/threading/mutex.h"
 #include "loom/binding/c/src/result.h"
 #include "loom/transforms/kernel/kernel_specialization_key.h"
+#include "loom/target/arch/cmd/lower/launch_fusion_realization.h"
 #include "loomc/iree.h"
 
 typedef struct loomc_cmd_native_source_t loomc_cmd_native_source_t;
@@ -104,6 +105,9 @@ struct loomc_cmd_native_source_cache_t {
   loomc_cmd_native_entry_t* idle_head;
   // Most recently released idle source or plan.
   loomc_cmd_native_entry_t* idle_tail;
+  // Fusion products shared by the plans built against this index, so that a
+  // pair an earlier plan fused takes that product instead of building one.
+  loom_cmd_launch_fusion_product_cache_t* fusion_products;
 };
 
 static iree_status_t loomc_cmd_entry_allocator_ctl(
@@ -714,11 +718,22 @@ iree_status_t loomc_cmd_native_source_cache_allocate(
                                          (void**)&cache->sources);
   }
   if (iree_status_is_ok(status)) {
+    // Sixty-four pairs cover the shapes of one library many times over.
+    status = loom_cmd_launch_fusion_product_cache_allocate(
+        /*slot_count_log2=*/6, allocator, &cache->fusion_products);
+  }
+  if (iree_status_is_ok(status)) {
     *out_cache = cache;
   } else {
     loomc_cmd_native_source_cache_free(cache);
   }
   return status;
+}
+
+loom_cmd_launch_fusion_product_cache_t*
+loomc_cmd_native_source_cache_fusion_products(
+    loomc_cmd_native_source_cache_t* cache) {
+  return cache != NULL ? cache->fusion_products : NULL;
 }
 
 void loomc_cmd_native_source_cache_free(
@@ -732,6 +747,7 @@ void loomc_cmd_native_source_cache_free(
   }
   iree_slim_mutex_unlock(&cache->mutex);
   iree_slim_mutex_deinitialize(&cache->mutex);
+  loom_cmd_launch_fusion_product_cache_free(cache->fusion_products);
   iree_allocator_free(cache->allocator, cache->sources);
   iree_allocator_free(cache->allocator, cache);
 }

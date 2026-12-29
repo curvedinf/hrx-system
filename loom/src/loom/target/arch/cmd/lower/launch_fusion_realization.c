@@ -27,6 +27,7 @@
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/kernel/fusion_builder.h"
+#include "iree/base/threading/mutex.h"
 
 // Products are owned by the class pool, never by individual launch sites.
 // A class adopted for a fused product borrows it instead: the realization
@@ -65,6 +66,145 @@ typedef struct loom_cmd_fusion_pair_slot_t {
   iree_host_size_t kernel_plus_one;
 } loom_cmd_fusion_pair_slot_t;
 
+// A fusion product shared by the plans of one session.
+#define LOOM_CMD_FUSION_PRODUCT_KEY_WORDS 20
+
+typedef struct loom_cmd_fusion_product_slot_t {
+  uint32_t key[LOOM_CMD_FUSION_PRODUCT_KEY_WORDS];
+  loom_kernel_class_product_t product;
+  uint16_t* used_argument_indices;
+  uint16_t used_argument_count;
+  bool used;
+} loom_cmd_fusion_product_slot_t;
+
+struct loom_cmd_launch_fusion_product_cache {
+  iree_slim_mutex_t mutex;
+  iree_allocator_t allocator;
+  loom_cmd_fusion_product_slot_t* slots;
+  uint32_t mask;
+};
+
+iree_status_t loom_cmd_launch_fusion_product_cache_allocate(
+    uint8_t slot_count_log2, iree_allocator_t allocator,
+    loom_cmd_launch_fusion_product_cache_t** out_cache) {
+  *out_cache = NULL;
+  if (slot_count_log2 > 16) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "fusion product cache too large");
+  }
+  loom_cmd_launch_fusion_product_cache_t* cache = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(allocator, sizeof(*cache), (void**)&cache));
+  const iree_host_size_t slot_count = (iree_host_size_t)1 << slot_count_log2;
+  iree_status_t status = iree_allocator_malloc(
+      allocator, slot_count * sizeof(*cache->slots), (void**)&cache->slots);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(allocator, cache);
+    return status;
+  }
+  memset(cache->slots, 0, slot_count * sizeof(*cache->slots));
+  cache->allocator = allocator;
+  cache->mask = (uint32_t)(slot_count - 1);
+  iree_slim_mutex_initialize(&cache->mutex);
+  *out_cache = cache;
+  return iree_ok_status();
+}
+
+void loom_cmd_launch_fusion_product_cache_free(
+    loom_cmd_launch_fusion_product_cache_t* cache) {
+  if (cache == NULL) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i <= cache->mask; ++i) {
+    loom_cmd_fusion_product_slot_t* slot = &cache->slots[i];
+    if (!slot->used) {
+      continue;
+    }
+    loom_kernel_class_product_deinitialize(&slot->product);
+    iree_allocator_free(cache->allocator, slot->used_argument_indices);
+  }
+  iree_slim_mutex_deinitialize(&cache->mutex);
+  iree_allocator_free(cache->allocator, cache->slots);
+  iree_allocator_free(cache->allocator, cache);
+}
+
+// The slot a |key| occupies or would occupy.
+static loom_cmd_fusion_product_slot_t* loom_cmd_fusion_product_probe(
+    loom_cmd_launch_fusion_product_cache_t* cache, const uint32_t* key) {
+  uint32_t hash = 2166136261u;
+  for (iree_host_size_t i = 0; i < LOOM_CMD_FUSION_PRODUCT_KEY_WORDS; ++i) {
+    hash = (hash ^ key[i]) * 16777619u;
+  }
+  for (iree_host_size_t i = hash;; ++i) {
+    loom_cmd_fusion_product_slot_t* slot = &cache->slots[i & cache->mask];
+    if (!slot->used || !memcmp(key, slot->key, sizeof(slot->key))) {
+      return slot;
+    }
+  }
+}
+
+// Takes a product an earlier plan built for |key|, when there is one. The
+// caller borrows the product and its argument list for the plan's build.
+static bool loom_cmd_fusion_product_take(
+    loom_cmd_launch_fusion_product_cache_t* cache, const uint32_t* key,
+    loom_kernel_class_product_t* out_product, const uint16_t** out_indices,
+    uint16_t* out_count) {
+  if (cache == NULL) {
+    return false;
+  }
+  iree_slim_mutex_lock(&cache->mutex);
+  loom_cmd_fusion_product_slot_t* slot =
+      loom_cmd_fusion_product_probe(cache, key);
+  const bool found = slot->used;
+  if (found) {
+    *out_product = slot->product;
+    *out_indices = slot->used_argument_indices;
+    *out_count = slot->used_argument_count;
+  }
+  iree_slim_mutex_unlock(&cache->mutex);
+  return found;
+}
+
+// Gives the cache ownership of a product this plan built for |key|. False
+// when the cache already holds one or is full, and the caller keeps it; on
+// success the caller's copy borrows the product, which the plan still
+// compiles from and must not free.
+static bool loom_cmd_fusion_product_keep(
+    loom_cmd_launch_fusion_product_cache_t* cache, const uint32_t* key,
+    loom_kernel_class_product_t* product, const uint16_t* indices,
+    uint16_t count) {
+  if (cache == NULL) {
+    return false;
+  }
+  uint16_t* copy = NULL;
+  if (count != 0 &&
+      !iree_status_is_ok(iree_allocator_malloc_array(
+          cache->allocator, count, sizeof(*copy), (void**)&copy))) {
+    return false;
+  }
+  if (count != 0) {
+    memcpy(copy, indices, count * sizeof(*copy));
+  }
+  iree_slim_mutex_lock(&cache->mutex);
+  loom_cmd_fusion_product_slot_t* slot =
+      loom_cmd_fusion_product_probe(cache, key);
+  const bool kept = !slot->used;
+  if (kept) {
+    memcpy(slot->key, key, sizeof(slot->key));
+    slot->product = *product;
+    slot->used_argument_indices = copy;
+    slot->used_argument_count = count;
+    slot->used = true;
+  }
+  iree_slim_mutex_unlock(&cache->mutex);
+  if (!kept) {
+    iree_allocator_free(cache->allocator, copy);
+    return false;
+  }
+  (void)product;
+  return true;
+}
+
 typedef struct loom_cmd_fusion_cache_t {
   loom_cmd_fusion_group_t* groups;
   loom_kernel_class_site_t* members;
@@ -77,6 +217,7 @@ typedef struct loom_cmd_fusion_cache_t {
   iree_host_size_t adopted_classes;
   loom_cmd_launch_fusion_realization_t* stats;
 } loom_cmd_fusion_cache_t;
+
 
 typedef struct loom_cmd_fusion_site_t {
   // Bit d-1 proves independence from the dispatch d sites earlier.
@@ -109,6 +250,43 @@ typedef struct loom_cmd_fusion_site_t {
   // True when |workgroup_size_static| was resolved.
   bool has_static_workgroup_size;
 } loom_cmd_fusion_site_t;
+
+// The key of the product a pair of source kernels fuses into. Words in it:
+// the two sites' indexed source ordinals and structural hashes, which name
+// the specialized kernels as the plan's classes do without the plan, then
+// the kind, the exchange, the forward and shared-load bindings' hashes, the
+// store and intermediate shapes, and both grids. False for a site that is
+// not an indexed source kernel, such as a product an earlier round adopted,
+// whose product stays private to the plan.
+static bool loom_cmd_fusion_product_key(
+    uint32_t key[LOOM_CMD_FUSION_PRODUCT_KEY_WORDS],
+    const loom_cmd_fusion_site_t* a, const loom_cmd_fusion_site_t* b,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    uint32_t forward_hash, uint32_t shared_hash, bool elide_stores,
+    bool local_intermediate, const uint32_t x[3], const uint32_t y[3]) {
+  if (a->source_symbol_ordinal == LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL ||
+      b->source_symbol_ordinal == LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+    return false;
+  }
+  const uint64_t words[] = {
+      (uint64_t)a->source_symbol_ordinal,
+      (uint64_t)b->source_symbol_ordinal,
+      a->summary.structural_hash,
+      b->summary.structural_hash,
+      kind | ((uint64_t)exchange << 32),
+      forward_hash | ((uint64_t)shared_hash << 32),
+      (elide_stores ? 1u : 0u) |
+          ((uint64_t)(local_intermediate ? 1u : 0u) << 32),
+      x[0] | ((uint64_t)x[1] << 32),
+      x[2] | ((uint64_t)y[0] << 32),
+      y[1] | ((uint64_t)y[2] << 32),
+  };
+  _Static_assert((sizeof(words) / sizeof(words[0])) * 2 ==
+                     LOOM_CMD_FUSION_PRODUCT_KEY_WORDS,
+                 "product key words match the key");
+  memcpy(key, words, sizeof(words));
+  return true;
+}
 
 // One round of pair fusion over the plan's dispatches.
 typedef struct loom_cmd_fusion_round_t {
@@ -718,6 +896,28 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
   return status;
 }
 
+// Appends a record for one more generated fusion kernel.
+static iree_status_t loom_cmd_fusion_append_kernel(
+    loom_cmd_launch_fusion_realization_t* out, iree_arena_allocator_t* arena,
+    loom_cmd_launch_fusion_kernel_t** out_record) {
+  if (out->kernel_count >= out->kernel_capacity) {
+    const iree_host_size_t new_capacity =
+        out->kernel_capacity == 0 ? 16 : out->kernel_capacity * 2;
+    loom_cmd_launch_fusion_kernel_t* grown = NULL;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, new_capacity, sizeof(*grown), (void**)&grown));
+    if (out->kernel_count != 0) {
+      memcpy(grown, out->kernels, out->kernel_count * sizeof(*grown));
+    }
+    out->kernels = grown;
+    out->kernel_capacity = new_capacity;
+  }
+  *out_record = &out->kernels[out->kernel_count++];
+  **out_record =
+      (loom_cmd_launch_fusion_kernel_t){.entry = loom_symbol_ref_null()};
+  return iree_ok_status();
+}
+
 static iree_status_t loom_cmd_fusion_rewrite_pair(
     loom_module_t* module, const loom_value_fact_table_t* facts,
     loom_rewriter_t* rewriter, loom_cmd_fusion_site_t* first,
@@ -731,7 +931,9 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
   const loom_location_id_t location = first->dispatch_op->location;
 
   loom_symbol_ref_t new_entry_ref = loom_symbol_ref_null();
-  if (reuse) {
+  // A product an earlier round of this plan built keeps its entry; one the
+  // session's cache lent gets an entry of this plan.
+  if (reuse && loom_symbol_ref_is_valid(reuse->entry)) {
     new_entry_ref = reuse->entry;
   } else {
     IREE_RETURN_IF_ERROR(loom_cmd_fusion_reserve_symbol(
@@ -784,6 +986,9 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
         &module_builder, entry_flags, /*retain=*/0, target, new_entry_ref,
         argument_types, used_argument_count, requirements, location,
         &entry_op));
+    if (reuse) {
+      reuse->entry = new_entry_ref;
+    }
   }
   loom_builder_t* builder = &rewriter->builder;
   // Insert the fused dispatch at the second site so values defined in
@@ -889,19 +1094,9 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
     ++out->product_hits;
     return iree_ok_status();
   }
-  if (out->kernel_count >= out->kernel_capacity) {
-    const iree_host_size_t new_capacity =
-        out->kernel_capacity == 0 ? 16 : out->kernel_capacity * 2;
-    loom_cmd_launch_fusion_kernel_t* grown = NULL;
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        arena, new_capacity, sizeof(*grown), (void**)&grown));
-    if (out->kernel_count != 0) {
-      memcpy(grown, out->kernels, out->kernel_count * sizeof(*grown));
-    }
-    out->kernels = grown;
-    out->kernel_capacity = new_capacity;
-  }
-  out->kernels[out->kernel_count++] = (loom_cmd_launch_fusion_kernel_t){
+  loom_cmd_launch_fusion_kernel_t* record = NULL;
+  IREE_RETURN_IF_ERROR(loom_cmd_fusion_append_kernel(out, arena, &record));
+  *record = (loom_cmd_launch_fusion_kernel_t){
       .entry = new_entry_ref,
       .product = *product,
       .used_argument_indices = used_argument_indices,
@@ -1112,6 +1307,7 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
     loom_module_t* module, const loom_value_fact_table_t* facts,
     loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
     loom_rewriter_t* rewriter, loom_cmd_fusion_cache_t* cache,
+    loom_cmd_launch_fusion_product_cache_t* product_cache,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
     iree_allocator_t host_allocator, uint32_t* next_fusion_name,
     uint32_t* next_entry_name, uint32_t* next_rename_ordinal,
@@ -1183,6 +1379,30 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   loom_kernel_class_product_t fused_product = {0};
   const uint16_t* used_argument_indices = NULL;
   uint16_t used_argument_count = 0;
+  uint32_t product_key[LOOM_CMD_FUSION_PRODUCT_KEY_WORDS];
+  const bool keyed = loom_cmd_fusion_product_key(
+      product_key, first, second, kind, row->exchange, forward_hash,
+      shared_hash, elide_stores, local != NULL, first_counts, second_counts);
+  if (reuse == NULL && keyed &&
+      loom_cmd_fusion_product_take(product_cache, product_key,
+                                   &fused_product, &used_argument_indices,
+                                   &used_argument_count)) {
+    // An earlier plan built this product. This plan records it as a kernel
+    // of its own that borrows the product, and the rewrite binds a new
+    // entry to it.
+    IREE_RETURN_IF_ERROR(loom_cmd_fusion_append_kernel(out, arena, &reuse));
+    *reuse = (loom_cmd_launch_fusion_kernel_t){
+        .entry = loom_symbol_ref_null(),
+        .product = fused_product,
+        .borrowed_product = true,
+        .session_product = true,
+        .used_argument_indices = used_argument_indices,
+        .used_argument_count = used_argument_count,
+    };
+    slot->kernel_plus_one = out->kernel_count;
+    fused_product = (loom_kernel_class_product_t){0};
+    ++out->session_products;
+  }
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
         first, second, kind, row->exchange, bindings, binding_count,
@@ -1217,6 +1437,13 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   }
   if (!reuse) {
     slot->kernel_plus_one = out->kernel_count;
+    // The product moves into the session's cache for later plans, and the
+    // record borrows it back.
+    loom_cmd_launch_fusion_kernel_t* built =
+        &out->kernels[slot->kernel_plus_one - 1];
+    built->borrowed_product = loom_cmd_fusion_product_keep(
+        product_cache, product_key, &built->product,
+        built->used_argument_indices, built->used_argument_count);
   }
   if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     ++out->vertical_fused;
@@ -1653,9 +1880,9 @@ iree_status_t loom_cmd_launch_fusion_realize(
       } else {
         status = loom_cmd_launch_fusion_apply_pair(
             module, facts, &sites[row->first_site], &sites[row->second_site],
-            &rewriter, &cache, block_pool, scratch_arena, host_allocator,
-            &next_fusion_name, &next_entry_name, &next_rename_ordinal,
-            out_realization, row);
+            &rewriter, &cache, source->fusion.product_cache, block_pool,
+            scratch_arena, host_allocator, &next_fusion_name,
+            &next_entry_name, &next_rename_ordinal, out_realization, row);
         if (row->fused) {
           sites[row->first_site].rewritten = true;
           sites[row->second_site].rewritten = true;
@@ -1775,8 +2002,10 @@ iree_status_t loom_cmd_launch_fusion_realize(
       iree_host_size_t kept = 0;
       for (iree_host_size_t k = 0; k < out_realization->kernel_count; ++k) {
         if (!dispatched[k]) {
-          loom_kernel_class_product_deinitialize(
-              &out_realization->kernels[k].product);
+          if (!out_realization->kernels[k].borrowed_product) {
+            loom_kernel_class_product_deinitialize(
+                &out_realization->kernels[k].product);
+          }
           renumbered[k] = 0;
           continue;
         }
@@ -1787,6 +2016,11 @@ iree_status_t loom_cmd_launch_fusion_realize(
         ++kept;
       }
       out_realization->kernel_count = kept;
+      out_realization->session_products = 0;
+      for (iree_host_size_t k = 0; k < kept; ++k) {
+        out_realization->session_products +=
+            out_realization->kernels[k].session_product;
+      }
       for (iree_host_size_t i = 0; i < out_realization->row_count; ++i) {
         loom_cmd_launch_fusion_row_t* row = &out_realization->rows[i];
         if (row->product_id != 0) {
@@ -1835,7 +2069,9 @@ void loom_cmd_launch_fusion_realization_deinitialize(
     return;
   }
   for (iree_host_size_t i = 0; i < realization->kernel_count; ++i) {
-    loom_kernel_class_product_deinitialize(&realization->kernels[i].product);
+    if (!realization->kernels[i].borrowed_product) {
+      loom_kernel_class_product_deinitialize(&realization->kernels[i].product);
+    }
   }
   memset(realization, 0, sizeof(*realization));
 }
