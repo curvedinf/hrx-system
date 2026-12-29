@@ -396,6 +396,34 @@ observations per mode give a limited estimate of variability. Neither package
 reached the 400 decode and 4,000 prefill targets. The measured server had
 SHA-256 `729aec356625d015e4779d7a9d4d52df15bd8a76b287d3ae0980cd323a397e18`.
 
+## Track qualification
+
+`tools/mi100/track_qualification.py` runs the served gate against every
+deployment track from a JSON configuration. Each track names a package, a
+recorded tuning profile and historical baseline captures. The tool re-evaluates
+the profile, reports regression and 400/4,000 target progress per track, and
+fails unless every track qualifies. It does not start a server or submit GPU
+work; it consumes recorded evidence so the same gate can run offline.
+
+```bash
+python3 -m tools.mi100.track_qualification \
+  --config tools/mi100/results/2026-12-29-track-qualification-config.json --json \
+  > tools/mi100/results/2026-12-29-track-qualification.json
+```
+
+The [recorded report](results/2026-12-29-track-qualification.json) covers the
+`ep4r40` and `ep4r46` tracks. Both selected `off`, passed their regression
+comparison against the matching historical captures, and failed the
+performance targets:
+
+| Track | W5 decode | W5 prefill | Target |
+|---|---:|---:|---|
+| `ep4r40` | 30.96 tok/s | 650.89 tok/s | Fail |
+| `ep4r46` | 64.46 tok/s | 1,425.46 tok/s | Fail |
+
+The automation is tested by `//tools/mi100:track_qualification_test`; the
+400 decode and 4,000 prefill objectives remain open.
+
 ## Version 2 measurements on 2026-12-28
 
 [Individual C1 runs](results/2026-12-28-c1.csv) cover four MI100s at

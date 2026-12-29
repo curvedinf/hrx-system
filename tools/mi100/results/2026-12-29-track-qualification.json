@@ -1,0 +1,141 @@
+{
+  "format": "loom.mi100.track_qualification.v0",
+  "passed": false,
+  "passed_track_count": 0,
+  "target_met": false,
+  "track_count": 2,
+  "tracks": [
+    {
+      "baselines": [
+        "/tmp/mi100_ep4r40_tune_2026-12-29/both/000-A/results.json",
+        "/tmp/mi100_ep4r40_tune_2026-12-29/both/003-A/results.json"
+      ],
+      "error": null,
+      "goal_progress": {
+        "failures": [
+          [
+            "w5_decode_tok_s",
+            30.964948361461794,
+            400,
+            0.07741237090365448
+          ],
+          [
+            "w5_prefill_tok_s",
+            650.8940450222165,
+            4000,
+            0.16272351125555412
+          ],
+          [
+            "w1_warmed_decode_tok_s",
+            28.47654867097871,
+            400,
+            0.07119137167744677
+          ],
+          [
+            "shared_prefix_prefill_tok_s",
+            553.5291173588469,
+            4000,
+            0.13838227933971173
+          ],
+          [
+            "shared_prefix_decode_tok_s",
+            28.12356815063554,
+            400,
+            0.07030892037658884
+          ]
+        ],
+        "passed": false,
+        "ratios": {
+          "shared_prefix_decode_tok_s": 0.07030892037658884,
+          "shared_prefix_prefill_tok_s": 0.13838227933971173,
+          "w1_warmed_decode_tok_s": 0.07119137167744677,
+          "w5_decode_tok_s": 0.07741237090365448,
+          "w5_prefill_tok_s": 0.16272351125555412
+        }
+      },
+      "name": "ep4r40",
+      "package": "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r40",
+      "passed": false,
+      "profile": "/tmp/mi100_ep4r40_tune_2026-12-29-profile.json",
+      "regression": {
+        "failures": [],
+        "passed": true,
+        "ratios": {
+          "shared_prefix_decode_tok_s": 1.0,
+          "shared_prefix_prefill_tok_s": 1.0,
+          "w1_warmed_decode_tok_s": 1.0,
+          "w5_decode_tok_s": 1.0,
+          "w5_prefill_tok_s": 1.0
+        }
+      },
+      "selected": "off",
+      "target_met": false
+    },
+    {
+      "baselines": [
+        "/tmp/mi100_fusion_tune_2026-12-29/both/000-A/results.json",
+        "/tmp/mi100_fusion_tune_2026-12-29/both/003-A/results.json"
+      ],
+      "error": null,
+      "goal_progress": {
+        "failures": [
+          [
+            "w5_decode_tok_s",
+            64.45923625001072,
+            400,
+            0.1611480906250268
+          ],
+          [
+            "w5_prefill_tok_s",
+            1425.4632874943231,
+            4000,
+            0.3563658218735808
+          ],
+          [
+            "w1_warmed_decode_tok_s",
+            61.43873530745582,
+            400,
+            0.15359683826863957
+          ],
+          [
+            "shared_prefix_prefill_tok_s",
+            1307.9351580655514,
+            4000,
+            0.32698378951638785
+          ],
+          [
+            "shared_prefix_decode_tok_s",
+            61.34323830949489,
+            400,
+            0.15335809577373724
+          ]
+        ],
+        "passed": false,
+        "ratios": {
+          "shared_prefix_decode_tok_s": 0.15335809577373724,
+          "shared_prefix_prefill_tok_s": 0.32698378951638785,
+          "w1_warmed_decode_tok_s": 0.15359683826863957,
+          "w5_decode_tok_s": 0.1611480906250268,
+          "w5_prefill_tok_s": 0.3563658218735808
+        }
+      },
+      "name": "ep4r46",
+      "package": "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46",
+      "passed": false,
+      "profile": "/tmp/mi100_fusion_tune_2026-12-29-profile.json",
+      "regression": {
+        "failures": [],
+        "passed": true,
+        "ratios": {
+          "shared_prefix_decode_tok_s": 1.0,
+          "shared_prefix_prefill_tok_s": 1.0,
+          "w1_warmed_decode_tok_s": 1.0,
+          "w5_decode_tok_s": 1.0,
+          "w5_prefill_tok_s": 1.0
+        }
+      },
+      "selected": "off",
+      "target_met": false
+    }
+  ]
+}

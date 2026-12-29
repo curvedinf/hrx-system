@@ -330,6 +330,26 @@ iree_py_test(
     deps = [":reference_coverage"],
 )
 
+iree_py_library(
+    name = "track_qualification",
+    srcs = ["track_qualification.py"],
+    deps = [":served_gate"],
+)
+
+iree_py_binary(
+    name = "track_qualification_tool",
+    srcs = ["track_qualification.py"],
+    main = "track_qualification.py",
+    deps = [":track_qualification"],
+)
+
+iree_py_test(
+    name = "track_qualification_test",
+    srcs = ["track_qualification_test.py"],
+    main = "track_qualification_test.py",
+    deps = [":track_qualification"],
+)
+
 iree_py_test(
     name = "compiler_attribution_test",
     srcs = ["compiler_attribution_test.py"],
@@ -468,6 +488,7 @@ test_suite(
         ":q8_products_test",
         ":reference_coverage_test",
         ":served_experiment_test",
+        ":track_qualification_test",
         ":tune_fusion_test",
         ":tune_kernel_test",
         ":w1_w5_gate_test",

@@ -42,6 +42,13 @@ test. No end-to-end performance claim is made in this revision.
   at least one data row; the report is recorded in
   `tools/mi100/results/2026-12-29-reference-coverage.json`. Test:
   `//tools/mi100:reference_coverage_test`.
+- **Phase 2 track qualification:** `tools/mi100/track_qualification.py` runs
+  the served gate against every deployment track from a JSON configuration,
+  reporting regression and 400/4,000 target progress per track. A recorded run
+  covers `ep4r40` and `ep4r46`; both selected `off`, passed their regression
+  comparison and failed the performance targets. The report is
+  `tools/mi100/results/2026-12-29-track-qualification.json`. Test:
+  `//tools/mi100:track_qualification_test`.
 - **Phase 2 dispatch geometry:** `tools/mi100/dispatch_delta.py` preserves
   profiler event metadata, resolves native aliases and direct and indirect
   dispatches, classifies dynamic launch geometry and summarizes repeated
@@ -257,7 +264,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **44 of 239 task items checked**, 195
+Checklist status after this revision: **45 of 239 task items checked**, 194
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -314,7 +321,7 @@ analysis remains conservative on more complicated programs.
 - [x] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [x] Accurate dynamic dispatch geometry attribution.
 - [x] Comparable external references for every major computational family.
-- [ ] Automated qualification against both deployment tracks.
+- [x] Automated qualification against both deployment tracks.
 - [x] Larger sample sizes and statistical confidence reporting.
 
 ### Phase 3. Specialization and compilation efficiency

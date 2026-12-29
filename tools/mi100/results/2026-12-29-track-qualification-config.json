@@ -1,0 +1,22 @@
+{
+  "tracks": [
+    {
+      "name": "ep4r40",
+      "package": "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r40",
+      "profile": "/tmp/mi100_ep4r40_tune_2026-12-29-profile.json",
+      "baselines": [
+        "/tmp/mi100_ep4r40_tune_2026-12-29/both/000-A/results.json",
+        "/tmp/mi100_ep4r40_tune_2026-12-29/both/003-A/results.json"
+      ]
+    },
+    {
+      "name": "ep4r46",
+      "package": "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46",
+      "profile": "/tmp/mi100_fusion_tune_2026-12-29-profile.json",
+      "baselines": [
+        "/tmp/mi100_fusion_tune_2026-12-29/both/000-A/results.json",
+        "/tmp/mi100_fusion_tune_2026-12-29/both/003-A/results.json"
+      ]
+    }
+  ]
+}
