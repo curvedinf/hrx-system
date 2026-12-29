@@ -421,6 +421,68 @@ Q8 projection reports. The fitted models and errors are:
 
 Test: `//tools/mi100:register_pressure_test`.
 
+## Memory hierarchy and cache-reuse costing
+
+`tools/mi100/memory_hierarchy.py` turns the L2 (TCC) counters of a
+`hardware_counters.py` summary into a two-level cost model. On gfx908 every
+`TCC_MISS` becomes a DRAM read request, every `TCC_HIT` is served by L2 without
+reaching DRAM, and each request moves one 64-byte line; the extractor validates
+both identities against `FetchSize` so a target with another line size is
+rejected rather than mis-costed. It then fits
+
+```text
+duration_ns = fixed_ns + l2_hit_byte_ns * l2_hit_bytes + dram_byte_ns * dram_bytes
+              with 0 <= l2_hit_byte_ns <= dram_byte_ns
+```
+
+by an exact active-set least-squares solver. The ordering constraint is
+physical: a cache level can never be slower than DRAM, so when the measurements
+cannot separate the levels the fit lands on the `l2_hit_byte_ns == dram_byte_ns`
+boundary and reports `levels_separated: false` instead of inventing a cheaper
+cache level.
+
+```bash
+python3 -m tools.mi100.memory_hierarchy \
+  /tmp/mi100_q8_counters/hardware-summary.json --json \
+  > tools/mi100/results/2026-12-29-memory-hierarchy.json
+```
+
+The [recorded calibration](results/2026-12-29-memory-hierarchy.json) uses the
+seven measured Q8 decode kernel and grid combinations:
+
+| Term | Value | Effective bytes/ns |
+|---|---:|---:|
+| `fixed_ns` | 6484.4 | |
+| `l2_hit_byte_ns` | 0.0011219 | 891.3 |
+| `dram_byte_ns` | 0.0011219 | 891.3 |
+
+The active constraint is `l2_hit_byte_ns = dram_byte_ns`: on these kernels,
+bytes served from L2 cost the same as bytes from DRAM, so the two levels do not
+separate. Mean absolute error is 8,558.7 ns against a mean measured duration of
+37,099 ns (R² 0.90). The largest residuals are two dispatches with nearly
+identical 40 MB traffic but very different times: `gemv_q8_0_longstaged` at grid
+196608 measures 116,209 ns against a 94,193 ns prediction, while
+`gemv_q8_0_staged` at grid 786432 measures 69,198 ns against 89,318 ns. A
+per-byte model cannot tell them apart. The calibration is a fit over measured
+kernels, not a measurement of any dispatch it later scores.
+
+`build_cost_tables` emits two tables for `cost_model.py`. `memory_hierarchy_costs`
+holds the per-level byte costs, and `cache_reuse` records the measured L2 hit
+rate per kernel and grid with pooled family and global defaults (0.4537 over all
+rows). `estimate_execution_cost` splits a compile report's dispatch-issued read
+bytes at the hit rate of the same kernel and grid, charging the remainder and
+all writes to DRAM, and names the basis of the rate it used: `row`,
+`function_default` or `default`. Reuse rows are keyed by the hardware kernel
+name and `workload.workgroup_count`, so they apply to the same function in a
+compile report.
+
+Two limits stay explicit. The split needs a recorded read/write byte count;
+a combined `total_bytes` reports `memory_read_write_split` as missing evidence.
+It also needs `dispatch_workitem_count`, which the compiler records only for
+static workgroup counts, so the Q8 projection kernels launched with
+runtime-dependent grids report it missing rather than being scored per dispatch.
+Test: `//tools/mi100:memory_hierarchy_test`.
+
 ## Track qualification
 
 `tools/mi100/track_qualification.py` runs the served gate against every

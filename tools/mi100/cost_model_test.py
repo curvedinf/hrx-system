@@ -10,9 +10,12 @@ from tools.mi100.cost_model import (
     CostModelError,
     estimate_execution_cost,
     instruction_mix_breakdown,
+    lookup_l2_hit_rate,
     occupancy_tier_breakdown,
+    validate_cache_reuse,
     validate_cost_coefficients,
     validate_instruction_class_costs,
+    validate_memory_hierarchy_costs,
     validate_occupancy_tier_costs,
 )
 
@@ -102,6 +105,20 @@ _OCCUPANCY_COSTS = {
     "amdgpu.vgpr": [10.0, 8.0, 6.0, 4.0, 2.0],
     "amdgpu.agpr": [0.0] * 10,
     "amdgpu.lds": [100.0, 50.0, 25.0],
+}
+
+# A cache level that is cheaper than DRAM per byte.
+_HIERARCHY_COSTS = {
+    "line_bytes": 64,
+    "levels": {"l2_hit": {"byte_ns": 0.1}, "dram": {"byte_ns": 0.5}},
+}
+
+# Measured reuse for one grid of "kernel", a family default and a global
+# default, in falling order of specificity.
+_REUSE = {
+    "default_l2_hit_rate": 0.1,
+    "function_defaults": {"kernel": 0.25},
+    "rows": [{"function": "kernel", "grid_size": 3, "l2_hit_rate": 0.5}],
 }
 
 
@@ -265,3 +282,133 @@ if __name__ == "__main__":
         )
         self.assertFalse(result["available"])
         self.assertIn("occupancy_tiers", result["missing_evidence"])
+
+    def test_memory_hierarchy_prefers_the_most_specific_reuse(self):
+        report = _report()
+        # No row for grid 2, so the kernel family default applies: 128 of the
+        # 512 read bytes hit L2 at 0.1 ns/B and 384 + 256 write bytes reach
+        # DRAM at 0.5 ns/B.
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            memory_hierarchy_costs=_HIERARCHY_COSTS,
+            cache_reuse=_REUSE,
+        )
+        self.assertTrue(result["available"])
+        breakdown = result["memory_hierarchy_breakdown"]
+        self.assertEqual(breakdown["reuse_basis"], "function_default")
+        self.assertEqual(breakdown["grid_size"], 2)
+        self.assertAlmostEqual(breakdown["l2_hit_rate"], 0.25)
+        self.assertAlmostEqual(breakdown["levels"]["l2_hit"]["bytes"], 128.0)
+        self.assertAlmostEqual(breakdown["levels"]["dram"]["bytes"], 640.0)
+        self.assertAlmostEqual(breakdown["levels"]["dram"]["read_bytes"], 384.0)
+        self.assertAlmostEqual(result["breakdown_ns"]["memory"], 12.8 + 320.0)
+        self.assertEqual(
+            result["basis"]["memory"], "economics.dispatch_issued+memory_hierarchy"
+        )
+        self.assertEqual(
+            result["basis"]["memory_hierarchy"],
+            {
+                "l2_hit_rate": 0.25,
+                "reuse_basis": "function_default",
+                "levels_separated": True,
+            },
+        )
+        self.assertEqual(result["memory_hierarchy_costs"], _HIERARCHY_COSTS)
+        self.assertEqual(result["cache_reuse"]["rows"], _REUSE["rows"])
+
+        # An exact grid row outranks the family default.
+        report["workload"]["workgroup_count"]["flat"] = 3
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            memory_hierarchy_costs=_HIERARCHY_COSTS,
+            cache_reuse=_REUSE,
+        )
+        self.assertEqual(result["memory_hierarchy_breakdown"]["reuse_basis"], "row")
+        self.assertAlmostEqual(result["breakdown_ns"]["memory"], 25.6 + 256.0)
+
+        # An unmeasured kernel inherits the global default.
+        report = _report()
+        report["entries"]["rows"][0]["function"] = "stranger"
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            memory_hierarchy_costs=_HIERARCHY_COSTS,
+            cache_reuse=_REUSE,
+        )
+        self.assertEqual(result["memory_hierarchy_breakdown"]["reuse_basis"], "default")
+        self.assertAlmostEqual(result["breakdown_ns"]["memory"], 5.12 + 358.4)
+
+        # Without the tables the flat memory coefficient still applies.
+        flat = estimate_execution_cost(report, _COEFFICIENTS)
+        self.assertEqual(flat["breakdown_ns"]["memory"], 192.0)
+        self.assertNotIn("memory_hierarchy_breakdown", flat)
+        self.assertIsNone(flat["memory_hierarchy_costs"])
+        self.assertIsNone(flat["cache_reuse"])
+
+    def test_memory_hierarchy_needs_a_read_write_split(self):
+        hierarchy = {
+            "memory_hierarchy_costs": _HIERARCHY_COSTS,
+            "cache_reuse": _REUSE,
+        }
+        report = _report()
+        report["entries"]["rows"][0]["economics"]["memory"]["dispatch_issued"] = {
+            "total_bytes": 768
+        }
+        result = estimate_execution_cost(report, _COEFFICIENTS, **hierarchy)
+        self.assertFalse(result["available"])
+        self.assertIn("memory_read_write_split", result["missing_evidence"])
+        self.assertIn("memory_hierarchy_costs", result)
+        # Per-workitem mixes carry the split and scale it by the dispatch:
+        # (4 read + 2 write) * 128 workitems with the family default rate.
+        report = _report()
+        del report["entries"]["rows"][0]["economics"]
+        result = estimate_execution_cost(report, _COEFFICIENTS, **hierarchy)
+        self.assertTrue(result["available"])
+        self.assertEqual(
+            result["basis"]["memory"],
+            "dynamic_instruction_mix_bytes+memory_hierarchy",
+        )
+        self.assertAlmostEqual(result["breakdown_ns"]["memory"], 12.8 + 320.0)
+
+    def test_memory_hierarchy_tables_are_validated(self):
+        with self.assertRaisesRegex(CostModelError, "must not exceed"):
+            validate_memory_hierarchy_costs(
+                {"levels": {"l2_hit": {"byte_ns": 1.0}, "dram": {"byte_ns": 0.5}}}
+            )
+        with self.assertRaisesRegex(CostModelError, "non-negative"):
+            validate_memory_hierarchy_costs(
+                {"levels": {"l2_hit": {"byte_ns": -1.0}, "dram": {"byte_ns": 0.5}}}
+            )
+        with self.assertRaisesRegex(CostModelError, "positive number"):
+            validate_memory_hierarchy_costs(
+                {
+                    "levels": {"l2_hit": {"byte_ns": 0.1}, "dram": {"byte_ns": 0.5}},
+                    "line_bytes": 0,
+                }
+            )
+        with self.assertRaisesRegex(CostModelError, r"\[0, 1\]"):
+            validate_cache_reuse(
+                {"rows": [{"function": "k", "grid_size": 2, "l2_hit_rate": 1.5}]}
+            )
+        with self.assertRaisesRegex(CostModelError, "duplicate"):
+            validate_cache_reuse(
+                {
+                    "rows": [
+                        {"function": "k", "grid_size": 2, "l2_hit_rate": 0.5},
+                        {"function": "k", "grid_size": 2, "l2_hit_rate": 0.5},
+                    ]
+                }
+            )
+        with self.assertRaisesRegex(CostModelError, "positive integer"):
+            validate_cache_reuse(
+                {"rows": [{"function": "k", "grid_size": 0, "l2_hit_rate": 0.5}]}
+            )
+        self.assertAlmostEqual(lookup_l2_hit_rate(_REUSE, "kernel", 3)[0], 0.5)
+        self.assertEqual(
+            lookup_l2_hit_rate(_REUSE, "kernel", None), (0.25, "function_default")
+        )
+        self.assertEqual(lookup_l2_hit_rate(_REUSE, None, 3), (0.1, "default"))
+        with self.assertRaisesRegex(CostModelError, "expected object"):
+            lookup_l2_hit_rate(None, "kernel", 3)

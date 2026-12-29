@@ -1,0 +1,247 @@
+{
+  "inputs": [
+    "/tmp/mi100_q8_counters/hardware-summary.json"
+  ],
+  "observations": [
+    {
+      "kernel": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "workgroup_size": 256,
+      "dispatch_count": 13328,
+      "l2_hit_bytes": 1471532.4945978392,
+      "dram_read_bytes": 7950201.358943578,
+      "dram_write_bytes": 0.0,
+      "duration_ns": 17452.52140499057
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 22848.0,
+      "dram_read_bytes": 49729.45978391357,
+      "dram_write_bytes": 0.0,
+      "duration_ns": 12333.644507803121
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 37970268.92677071,
+      "dram_read_bytes": 40196917.099639855,
+      "dram_write_bytes": 9600.038415366147,
+      "duration_ns": 116208.98853112673
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 299296.3457382953,
+      "dram_read_bytes": 91720.59543817527,
+      "dram_write_bytes": 0.0,
+      "duration_ns": 7900.568234436632
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 1821683.7454981992,
+      "dram_read_bytes": 2521508.3025210085,
+      "dram_write_bytes": 0.0,
+      "duration_ns": 12153.204681872749
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 11385726.751500601,
+      "dram_read_bytes": 13384088.509003602,
+      "dram_write_bytes": 6184.9315726290515,
+      "duration_ns": 24445.739945978392
+    },
+    {
+      "kernel": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432,
+      "workgroup_size": 256,
+      "dispatch_count": 6664,
+      "l2_hit_bytes": 33671135.36614646,
+      "dram_read_bytes": 40122752.21128451,
+      "dram_write_bytes": 38090.50660264106,
+      "duration_ns": 69198.03534985422
+    }
+  ],
+  "model": {
+    "format": "loom.mi100.memory_hierarchy.v0",
+    "fixed_ns": 6484.437312792039,
+    "levels": {
+      "l2_hit": {
+        "byte_ns": 0.0011219200898331782,
+        "bytes_per_ns": 891.3290786589739
+      },
+      "dram": {
+        "byte_ns": 0.0011219200898331782,
+        "bytes_per_ns": 891.3290786589739
+      }
+    },
+    "active_constraints": [
+      "l2_hit_byte_ns = dram_byte_ns"
+    ],
+    "levels_separated": false,
+    "observation_count": 7,
+    "measurement": "calibrated_from_hardware_counters"
+  },
+  "evaluation": {
+    "rows": [
+      {
+        "kernel": "llm.portable.gemv_q8_0_tiled",
+        "grid_size": 196608,
+        "l2_hit_bytes": 1471532.4945978392,
+        "dram_bytes": 7950201.358943578,
+        "l2_hit_rate": 0.15618489308575867,
+        "measured_ns": 17452.52140499057,
+        "predicted_ns": 17054.869804141523,
+        "residual_ns": -397.6516008490471
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_longstaged",
+        "grid_size": 512,
+        "l2_hit_bytes": 22848.0,
+        "dram_bytes": 49729.45978391357,
+        "l2_hit_rate": 0.31480848279928564,
+        "measured_ns": 12333.644507803121,
+        "predicted_ns": 6565.863422992671,
+        "residual_ns": -5767.78108481045
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_longstaged",
+        "grid_size": 196608,
+        "l2_hit_bytes": 37970268.92677071,
+        "dram_bytes": 40206517.13805522,
+        "l2_hit_rate": 0.48575714256800273,
+        "measured_ns": 116208.98853112673,
+        "predicted_ns": 94192.54415751071,
+        "residual_ns": -22016.444373616017
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_rows1",
+        "grid_size": 6144,
+        "l2_hit_bytes": 299296.3457382953,
+        "dram_bytes": 91720.59543817527,
+        "l2_hit_rate": 0.7654306354036444,
+        "measured_ns": 7900.568234436632,
+        "predicted_ns": 6923.12707456304,
+        "residual_ns": -977.4411598735924
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 49152,
+        "l2_hit_bytes": 1821683.7454981992,
+        "dram_bytes": 2521508.3025210085,
+        "l2_hit_rate": 0.4194343066936244,
+        "measured_ns": 12153.204681872749,
+        "predicted_ns": 11357.151725468495,
+        "residual_ns": -796.0529564042536
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 262144,
+        "l2_hit_bytes": 11385726.751500601,
+        "dram_bytes": 13390273.440576231,
+        "l2_hit_rate": 0.45966135119527085,
+        "measured_ns": 24445.739945978392,
+        "predicted_ns": 34281.129673993724,
+        "residual_ns": 9835.389728015332
+      },
+      {
+        "kernel": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 786432,
+        "l2_hit_bytes": 33671135.36614646,
+        "dram_bytes": 40160842.71788715,
+        "l2_hit_rate": 0.4562862382174374,
+        "measured_ns": 69198.03534985422,
+        "predicted_ns": 89318.01679739228,
+        "residual_ns": 20119.981447538055
+      }
+    ],
+    "mean_absolute_error_ns": 8558.677478729534,
+    "max_absolute_error_ns": 22016.444373616017,
+    "root_mean_squared_error_ns": 12078.82967590181,
+    "r_squared": 0.8970787294856308,
+    "mean_measured_ns": 37098.95752229463
+  },
+  "memory_hierarchy_costs": {
+    "line_bytes": 64.0,
+    "levels": {
+      "l2_hit": {
+        "byte_ns": 0.0011219200898331782
+      },
+      "dram": {
+        "byte_ns": 0.0011219200898331782
+      }
+    }
+  },
+  "cache_reuse": {
+    "default_l2_hit_rate": 0.45372203447980397,
+    "function_defaults": {
+      "llm.portable.gemv_q8_0_longstaged": 0.4855985656637964,
+      "llm.portable.gemv_q8_0_rows1": 0.7654306354036444,
+      "llm.portable.gemv_q8_0_staged": 0.45554329391726356,
+      "llm.portable.gemv_q8_0_tiled": 0.15618489308575867
+    },
+    "rows": [
+      {
+        "function": "llm.portable.gemv_q8_0_longstaged",
+        "grid_size": 512,
+        "l2_hit_rate": 0.31480848279928564,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_longstaged",
+        "grid_size": 196608,
+        "l2_hit_rate": 0.48575714256800273,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_rows1",
+        "grid_size": 6144,
+        "l2_hit_rate": 0.7654306354036444,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 49152,
+        "l2_hit_rate": 0.4194343066936244,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 262144,
+        "l2_hit_rate": 0.45966135119527085,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_staged",
+        "grid_size": 786432,
+        "l2_hit_rate": 0.4562862382174374,
+        "dispatch_count": 6664,
+        "basis": "measured"
+      },
+      {
+        "function": "llm.portable.gemv_q8_0_tiled",
+        "grid_size": 196608,
+        "l2_hit_rate": 0.15618489308575867,
+        "dispatch_count": 13328,
+        "basis": "measured"
+      }
+    ]
+  }
+}

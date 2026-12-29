@@ -10,6 +10,12 @@ The model uses calibrated coefficients from the target tuning framework and
 retained compile-report quantities. It exposes every input and basis field so
 a predicted cost is traceable to evidence and never mistaken for a measured
 kernel time.
+
+Optional per-level tables refine the flat terms: instruction-class costs weight
+the instruction mix, occupancy-tier costs weight residency constraints, and
+memory-hierarchy costs with a cache-reuse table split dispatch-issued bytes
+between L2 hits and DRAM at the hit rate measured for the same kernel and grid
+(see :mod:`tools.mi100.memory_hierarchy`).
 """
 
 from __future__ import annotations
@@ -120,6 +126,138 @@ def validate_cost_coefficients(
     return result
 
 
+MEMORY_HIERARCHY_LEVELS = ("l2_hit", "dram")
+DEFAULT_LINE_BYTES = 64.0
+# Cache-reuse lookup bases, in falling order of evidence quality.
+CACHE_REUSE_BASES = ("row", "function_default", "default")
+
+
+def validate_memory_hierarchy_costs(
+    value: object,
+) -> dict[str, object] | None:
+    """Validates optional per-level memory costs, or returns None.
+
+    A cache level can never be slower than DRAM, so ``l2_hit.byte_ns`` must
+    not exceed ``dram.byte_ns``.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CostModelError("memory hierarchy costs: expected object")
+    levels_value = value.get("levels")
+    if not isinstance(levels_value, Mapping):
+        raise CostModelError("memory hierarchy costs.levels: expected object")
+    levels: dict[str, dict[str, float]] = {}
+    for level in MEMORY_HIERARCHY_LEVELS:
+        level_value = levels_value.get(level)
+        if not isinstance(level_value, Mapping):
+            raise CostModelError(
+                f"memory hierarchy costs.levels.{level}: expected object"
+            )
+        cost = level_value.get("byte_ns")
+        if (
+            isinstance(cost, bool)
+            or not isinstance(cost, (int, float))
+            or not math.isfinite(cost)
+            or cost < 0.0
+        ):
+            raise CostModelError(
+                f"memory hierarchy costs.levels.{level}.byte_ns: expected finite "
+                "non-negative number"
+            )
+        levels[level] = {"byte_ns": float(cost)}
+    if levels["l2_hit"]["byte_ns"] > levels["dram"]["byte_ns"]:
+        raise CostModelError(
+            "memory hierarchy costs: l2_hit.byte_ns must not exceed dram.byte_ns"
+        )
+    line_bytes = value.get("line_bytes", DEFAULT_LINE_BYTES)
+    if (
+        isinstance(line_bytes, bool)
+        or not isinstance(line_bytes, (int, float))
+        or not math.isfinite(line_bytes)
+        or line_bytes <= 0.0
+    ):
+        raise CostModelError(
+            "memory hierarchy costs.line_bytes: expected finite positive number"
+        )
+    return {"line_bytes": float(line_bytes), "levels": levels}
+
+
+def _hit_rate(value: object, path: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0.0 <= value <= 1.0
+    ):
+        raise CostModelError(f"{path}: expected number in [0, 1]")
+    return float(value)
+
+
+def validate_cache_reuse(value: object) -> dict[str, object] | None:
+    """Validates the measured L2 hit-rate table, or returns None.
+
+    Rows are keyed by function and exact grid size; ``function_defaults``
+    covers unmeasured grids of a known family and ``default_l2_hit_rate``
+    covers everything else.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CostModelError("cache reuse: expected object")
+    default = _hit_rate(
+        value.get("default_l2_hit_rate", 0.0), "cache reuse.default_l2_hit_rate"
+    )
+    function_defaults_value = value.get("function_defaults", {})
+    if not isinstance(function_defaults_value, Mapping):
+        raise CostModelError("cache reuse.function_defaults: expected object")
+    function_defaults: dict[str, float] = {}
+    for name, rate in function_defaults_value.items():
+        if not isinstance(name, str) or not name:
+            raise CostModelError("cache reuse.function_defaults: expected names")
+        function_defaults[name] = _hit_rate(
+            rate, f"cache reuse.function_defaults.{name}"
+        )
+    rows_value = value.get("rows", [])
+    if not isinstance(rows_value, list):
+        raise CostModelError("cache reuse.rows: expected array")
+    rows: list[dict[str, object]] = []
+    seen: set[tuple[str, int]] = set()
+    for index, row_value in enumerate(rows_value):
+        path = f"cache reuse.rows[{index}]"
+        if not isinstance(row_value, Mapping):
+            raise CostModelError(f"{path}: expected object")
+        function = row_value.get("function")
+        if not isinstance(function, str) or not function:
+            raise CostModelError(f"{path}.function: expected non-empty string")
+        grid_size = row_value.get("grid_size")
+        if (
+            isinstance(grid_size, bool)
+            or not isinstance(grid_size, int)
+            or grid_size < 1
+        ):
+            raise CostModelError(f"{path}.grid_size: expected positive integer")
+        if (function, grid_size) in seen:
+            raise CostModelError(
+                f"{path}: duplicate row for {function} grid {grid_size}"
+            )
+        seen.add((function, grid_size))
+        rows.append(
+            {
+                "function": function,
+                "grid_size": grid_size,
+                "l2_hit_rate": _hit_rate(
+                    row_value.get("l2_hit_rate"), f"{path}.l2_hit_rate"
+                ),
+            }
+        )
+    return {
+        "default_l2_hit_rate": default,
+        "function_defaults": dict(sorted(function_defaults.items())),
+        "rows": rows,
+    }
+
+
 def _unsigned(value: object, path: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise CostModelError(f"{path}: expected non-negative integer")
@@ -183,9 +321,21 @@ def _instruction_effects(
     return None, None
 
 
-def _dispatch_issued_memory_bytes(
+# Memory byte bases that count per workitem and must be scaled by the dispatch.
+_PER_WORKITEM_MEMORY_BASES = (
+    "dynamic_instruction_mix_bytes",
+    "static_instruction_mix_bytes",
+)
+
+
+def _dispatch_issued_memory_split(
     entry: Mapping[str, object],
-) -> tuple[int | None, str | None]:
+) -> tuple[int, int, bool, int, str] | None:
+    """Returns dispatch-issued (read, write, split_known, total, basis) bytes.
+
+    ``split_known`` is false when only a combined total was recorded, in
+    which case ``read`` carries the total and ``write`` is zero.
+    """
     economics_value = entry.get("economics")
     if isinstance(economics_value, Mapping):
         memory_value = economics_value.get("memory")
@@ -197,16 +347,34 @@ def _dispatch_issued_memory_bytes(
                         dispatch_value["total_bytes"],
                         "entry.economics.memory.dispatch_issued.total_bytes",
                     )
-                    return total, "economics.dispatch_issued"
+                    if (
+                        "read_bytes" in dispatch_value
+                        and "write_bytes" in dispatch_value
+                    ):
+                        return (
+                            _unsigned(
+                                dispatch_value["read_bytes"],
+                                "entry.economics.memory.dispatch_issued.read_bytes",
+                            ),
+                            _unsigned(
+                                dispatch_value["write_bytes"],
+                                "entry.economics.memory.dispatch_issued.write_bytes",
+                            ),
+                            True,
+                            total,
+                            "economics.dispatch_issued",
+                        )
+                    return total, 0, False, total, "economics.dispatch_issued"
                 if "read_bytes" in dispatch_value and "write_bytes" in dispatch_value:
-                    total = _unsigned(
+                    read = _unsigned(
                         dispatch_value["read_bytes"],
                         "entry.economics.memory.dispatch_issued.read_bytes",
-                    ) + _unsigned(
+                    )
+                    write = _unsigned(
                         dispatch_value["write_bytes"],
                         "entry.economics.memory.dispatch_issued.write_bytes",
                     )
-                    return total, "economics.dispatch_issued"
+                    return read, write, True, read + write, "economics.dispatch_issued"
     for field, basis in (
         ("dynamic_instruction_mix", "dynamic_instruction_mix_bytes"),
         ("static_instruction_mix", "static_instruction_mix_bytes"),
@@ -218,18 +386,16 @@ def _dispatch_issued_memory_bytes(
             "memory_read_byte_count" in mix_value
             and "memory_write_byte_count" in mix_value
         ):
-            return (
-                _unsigned(
-                    mix_value["memory_read_byte_count"],
-                    f"entry.{field}.memory_read_byte_count",
-                )
-                + _unsigned(
-                    mix_value["memory_write_byte_count"],
-                    f"entry.{field}.memory_write_byte_count",
-                ),
-                basis,
+            read = _unsigned(
+                mix_value["memory_read_byte_count"],
+                f"entry.{field}.memory_read_byte_count",
             )
-    return None, None
+            write = _unsigned(
+                mix_value["memory_write_byte_count"],
+                f"entry.{field}.memory_write_byte_count",
+            )
+            return read, write, True, read + write, basis
+    return None
 
 
 def _sync_effects(entry: Mapping[str, object]) -> tuple[int | None, str | None]:
@@ -377,6 +543,93 @@ def occupancy_tier_breakdown(
     }
 
 
+def _entry_grid_size(entry: Mapping[str, object]) -> int | None:
+    workload_value = entry.get("workload")
+    if not isinstance(workload_value, Mapping):
+        return None
+    count_value = workload_value.get("workgroup_count")
+    if not isinstance(count_value, Mapping):
+        return None
+    flat = count_value.get("flat")
+    if isinstance(flat, bool) or not isinstance(flat, int) or flat < 1:
+        return None
+    return flat
+
+
+def lookup_l2_hit_rate(
+    cache_reuse: object, function: str | None, grid_size: int | None
+) -> tuple[float, str]:
+    """Returns the predicted L2 hit rate and the basis it was taken from."""
+    normalized = validate_cache_reuse(cache_reuse)
+    if normalized is None:
+        raise CostModelError("cache reuse: expected object")
+    if function is not None and grid_size is not None:
+        for row in normalized["rows"]:
+            if row["function"] == function and row["grid_size"] == grid_size:
+                return float(row["l2_hit_rate"]), "row"
+    if function is not None:
+        defaults = normalized["function_defaults"]
+        if function in defaults:
+            return defaults[function], "function_default"
+    return float(normalized["default_l2_hit_rate"]), "default"
+
+
+def memory_hierarchy_breakdown(
+    entry: Mapping[str, object],
+    hierarchy_costs: object,
+    cache_reuse: object,
+    *,
+    read_bytes: int,
+    write_bytes: int,
+) -> dict[str, object]:
+    """Splits dispatch-issued bytes between L2 hits and DRAM by measured reuse.
+
+    Reads are served partly from L2 at the hit rate measured for the same
+    kernel and grid; the remainder and all writes reach DRAM. The split is a
+    prediction from calibrated tables, never a measurement of this dispatch.
+    """
+    normalized_costs = validate_memory_hierarchy_costs(hierarchy_costs)
+    if normalized_costs is None:
+        raise CostModelError("memory hierarchy costs: expected object")
+    levels = normalized_costs["levels"]
+    function = entry.get("function") or entry.get("source_function")
+    grid_size = _entry_grid_size(entry)
+    hit_rate, reuse_basis = lookup_l2_hit_rate(
+        cache_reuse,
+        function if isinstance(function, str) and function else None,
+        grid_size,
+    )
+    l2_hit_bytes = read_bytes * hit_rate
+    dram_read_bytes = read_bytes * (1.0 - hit_rate)
+    dram_bytes = dram_read_bytes + write_bytes
+    l2_cost = levels["l2_hit"]["byte_ns"] * l2_hit_bytes
+    dram_cost = levels["dram"]["byte_ns"] * dram_bytes
+    return {
+        "l2_hit_rate": hit_rate,
+        "reuse_basis": reuse_basis,
+        "grid_size": grid_size,
+        "issued_read_bytes": read_bytes,
+        "issued_write_bytes": write_bytes,
+        "levels": {
+            "l2_hit": {
+                "bytes": l2_hit_bytes,
+                "byte_ns": levels["l2_hit"]["byte_ns"],
+                "cost_ns": l2_cost,
+            },
+            "dram": {
+                "bytes": dram_bytes,
+                "read_bytes": dram_read_bytes,
+                "write_bytes": write_bytes,
+                "byte_ns": levels["dram"]["byte_ns"],
+                "cost_ns": dram_cost,
+            },
+        },
+        "total_ns": l2_cost + dram_cost,
+        "levels_separated": levels["l2_hit"]["byte_ns"] < levels["dram"]["byte_ns"],
+        "measurement": "predicted_from_calibrated_tables",
+    }
+
+
 def estimate_execution_cost(
     report: Mapping[str, object],
     coefficients: Mapping[str, object],
@@ -384,12 +637,21 @@ def estimate_execution_cost(
     entry_index: int = 0,
     instruction_class_costs: object = None,
     occupancy_tier_costs: object = None,
+    memory_hierarchy_costs: object = None,
+    cache_reuse: object = None,
 ) -> dict[str, object]:
-    """Returns a source-traced linear cost breakdown or missing evidence."""
+    """Returns a source-traced linear cost breakdown or missing evidence.
+
+    With ``memory_hierarchy_costs`` and ``cache_reuse`` the memory term is
+    split into L2-hit and DRAM bytes at the measured hit rate of the same
+    kernel and grid; without them the flat ``memory_ns`` coefficient applies.
+    """
     report = _object(report, "report")
     normalized_coefficients = validate_cost_coefficients(coefficients)
     normalized_class_costs = validate_instruction_class_costs(instruction_class_costs)
     normalized_occupancy_costs = validate_occupancy_tier_costs(occupancy_tier_costs)
+    normalized_hierarchy_costs = validate_memory_hierarchy_costs(memory_hierarchy_costs)
+    normalized_cache_reuse = validate_cache_reuse(cache_reuse)
     entries_value = report.get("entries")
     if not isinstance(entries_value, Mapping):
         raise CostModelError("report.entries: expected object")
@@ -407,15 +669,24 @@ def estimate_execution_cost(
     instruction_per_workitem, instruction_basis = _instruction_effects(entry)
     if instruction_per_workitem is None:
         missing.append("descriptor_count")
-    memory_bytes, memory_basis = _dispatch_issued_memory_bytes(entry)
-    if memory_bytes is not None and memory_basis in (
-        "dynamic_instruction_mix_bytes",
-        "static_instruction_mix_bytes",
-    ):
-        if workitems is None:
-            memory_bytes = None
-        else:
-            memory_bytes *= workitems
+    memory_split = _dispatch_issued_memory_split(entry)
+    memory_bytes = None
+    memory_basis = None
+    memory_read_bytes = memory_write_bytes = None
+    memory_split_known = False
+    if memory_split is not None:
+        read_bytes, write_bytes, split_known, total, basis = memory_split
+        if basis in _PER_WORKITEM_MEMORY_BASES:
+            if workitems is None:
+                memory_split = None
+            else:
+                read_bytes *= workitems
+                write_bytes *= workitems
+                total *= workitems
+        if memory_split is not None:
+            memory_bytes, memory_basis = total, basis
+            memory_read_bytes, memory_write_bytes = read_bytes, write_bytes
+            memory_split_known = split_known
     if memory_bytes is None:
         missing.append("memory_byte_count")
     sync_per_workitem, sync_basis = _sync_effects(entry)
@@ -442,15 +713,33 @@ def estimate_execution_cost(
             occupancy_breakdown = occupancy_tier_breakdown(
                 report, entry, normalized_occupancy_costs
             )
+    hierarchy_breakdown = None
+    if normalized_hierarchy_costs is not None and memory_bytes is not None:
+        if not memory_split_known:
+            missing.append("memory_read_write_split")
+        else:
+            assert memory_read_bytes is not None and memory_write_bytes is not None
+            hierarchy_breakdown = memory_hierarchy_breakdown(
+                entry,
+                normalized_hierarchy_costs,
+                normalized_cache_reuse,
+                read_bytes=memory_read_bytes,
+                write_bytes=memory_write_bytes,
+            )
+    tables: dict[str, object] = {
+        "cost_coefficients": normalized_coefficients,
+        "instruction_class_costs": normalized_class_costs,
+        "occupancy_tier_costs": normalized_occupancy_costs,
+        "memory_hierarchy_costs": normalized_hierarchy_costs,
+        "cache_reuse": normalized_cache_reuse,
+    }
     if missing:
         return {
             "available": False,
             "function": function,
             "entry_index": entry_index,
             "missing_evidence": missing,
-            "cost_coefficients": normalized_coefficients,
-            "instruction_class_costs": normalized_class_costs,
-            "occupancy_tier_costs": normalized_occupancy_costs,
+            **tables,
         }
     assert workitems is not None and instruction_per_workitem is not None
     assert memory_bytes is not None and sync_per_workitem is not None
@@ -462,7 +751,12 @@ def estimate_execution_cost(
         instruction_basis = f"{instruction_class_breakdown['basis']}_class_weighted"
     else:
         instruction_ns = normalized_coefficients["instruction_ns"] * instruction_effects
-    memory_ns = normalized_coefficients["memory_ns"] * memory_bytes
+    if hierarchy_breakdown is not None:
+        # The calibration intercept is reported with the model; the base
+        # fixed coefficient stays the single launch-overhead term.
+        memory_ns = float(hierarchy_breakdown["total_ns"])
+    else:
+        memory_ns = normalized_coefficients["memory_ns"] * memory_bytes
     sync_ns = normalized_coefficients["sync_ns"] * sync_effects
     occupancy_ns = (
         float(occupancy_breakdown["total_ns"])
@@ -507,14 +801,20 @@ def estimate_execution_cost(
             ),
             "measurement": "predicted_not_measured",
         },
-        "cost_coefficients": normalized_coefficients,
-        "instruction_class_costs": normalized_class_costs,
-        "occupancy_tier_costs": normalized_occupancy_costs,
+        **tables,
     }
     if instruction_class_breakdown is not None:
         result["instruction_class_breakdown"] = instruction_class_breakdown
     if occupancy_breakdown is not None:
         result["occupancy_tier_breakdown"] = occupancy_breakdown
+    if hierarchy_breakdown is not None:
+        result["memory_hierarchy_breakdown"] = hierarchy_breakdown
+        result["basis"]["memory"] = f"{memory_basis}+memory_hierarchy"
+        result["basis"]["memory_hierarchy"] = {
+            "l2_hit_rate": hierarchy_breakdown["l2_hit_rate"],
+            "reuse_basis": hierarchy_breakdown["reuse_basis"],
+            "levels_separated": hierarchy_breakdown["levels_separated"],
+        }
     return result
 
 
@@ -540,6 +840,8 @@ def main() -> None:
                 entry_index=args.entry,
                 instruction_class_costs=table.get("instruction_class_costs"),
                 occupancy_tier_costs=table.get("occupancy_tier_costs"),
+                memory_hierarchy_costs=table.get("memory_hierarchy_costs"),
+                cache_reuse=table.get("cache_reuse"),
             ),
             indent=2,
         )

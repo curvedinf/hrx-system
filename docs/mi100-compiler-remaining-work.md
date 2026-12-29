@@ -203,6 +203,25 @@ test. No end-to-end performance claim is made in this revision.
   error; the report is
   `tools/mi100/results/2026-12-29-register-pressure.json`. Test:
   `//tools/mi100:register_pressure_test`.
+- **Phase 5 memory hierarchy and cache reuse:**
+  `tools/mi100/memory_hierarchy.py` splits gfx908 L2 traffic into bytes served
+  by cache (`TCC_HIT`) and bytes reaching DRAM (`TCC_MISS`, validated against
+  the DRAM request counter and `FetchSize` at one 64-byte line per request),
+  then fits per-level byte costs under the physical order
+  `0 <= l2_hit_byte_ns <= dram_byte_ns` with an exact active-set solver. The
+  recorded calibration on seven Q8 kernel and grid combinations lands on the
+  `l2_hit_byte_ns = dram_byte_ns` boundary at 0.0011219 ns per byte with a
+  6,484 ns intercept, so it reports `levels_separated: false` rather than
+  inventing a cheaper cache level; two 40 MB dispatches measure 116 µs and
+  69 µs, which no per-byte model separates. `estimate_execution_cost` consumes
+  the tables, splitting dispatch-issued reads at the measured hit rate of the
+  same kernel and grid and naming the basis (`row`, `function_default` or
+  `default`). A combined `total_bytes` reports `memory_read_write_split` as
+  missing, and kernels launched with runtime-dependent grids report
+  `dispatch_workitem_count` missing, because the compiler records that count
+  only for static workgroup counts. The report is
+  `tools/mi100/results/2026-12-29-memory-hierarchy.json`. Test:
+  `//tools/mi100:memory_hierarchy_test`.
 - **Phase 22 fallback explanations:** the compile-report show view aggregates
   fallback and rejection reasons across fusion, boundary projection, memory,
   residency, scalarization, economics, suggestions, subgroup access, bank
@@ -295,7 +314,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **48 of 239 task items checked**, 191
+Checklist status after this revision: **49 of 239 task items checked**, 190
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -402,7 +421,7 @@ geometry thresholds and measured heuristic bands.
 - [x] Instruction latency and instruction-mix costing.
 - [x] Actual register-pressure prediction.
 - [x] VGPR and AGPR occupancy-tier costing.
-- [ ] Memory hierarchy and cache-reuse costing.
+- [x] Memory hierarchy and cache-reuse costing.
 - [ ] Synchronization and communication costing.
 - [ ] Execution-frequency-weighted decisions.
 - [ ] Multi-operation and independent-branch selection.
