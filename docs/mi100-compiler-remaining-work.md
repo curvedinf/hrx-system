@@ -1106,17 +1106,9 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **78 of 256 task items checked**, 178
+Checklist status after this revision: **79 of 256 task items checked**, 177
 open. Part 0 adds 17 items for the int8-aiter integration, which is now the
-priority: a qualified int8-aiter kernel is adopted by default where it exists,
-the custom all-reduce and the unified attention among them with their
-calibrated accuracy trade-offs accepted as the workload's numerics, and
-microbenchmarks run at graph compile only where that default is in doubt. The
-remaining items need deeper compiler or runtime integration, or hardware
-measurements that CPU builds cannot supply. The largest gaps are 3+ operation
-and shared-projection fusion, LDS and subgroup exchange, whole-region
-dependency planning, persistent and device-side execution, distributed
-collective generation, and the end-to-end 400/4,000 tok/s qualification gates.
+priority and begins with the coverage inventory; one is checked.
 
 ## Current performance gap
 
@@ -1213,9 +1205,25 @@ adapters that feed a kernel its layout: transposes, padding and
 re-quantization can spend what the kernel saves.
 
 #### Inventory and decisions
-- [ ] Region coverage inventory of the production command programs against the int8-aiter op set.
-- [ ] Scale-contract reconciliation per region: per-channel INT8 against block-scaled Q8_0, and weight re-quantization where a kernel is adopted.
+- [x] Region coverage inventory of the production command programs against the int8-aiter op set.
+- [ ] Scale-contract reconciliation per region: settled for the projections by the inventory, which found the fork's packed kernel consumes Q8_0 natively; open for the KV cache against the attention kernels and the MXFP4 experts against the fork's affine INT4 and IQ2 instances.
 - [ ] Adapter cost accounting for every candidate region: layouts, transposes and re-quantization.
+**The inventory** is [docs/mi100-aiter-coverage.md](mi100-aiter-coverage.md).
+Its findings: every region above 0.5 ms in either graph has a kernel in the
+fork except Loom's own fused products; the dense projections' scale
+contract is settled, since the fork's packed kernel consumes the model's
+Q8_0 blocks natively and requantizes to GS128 inside at a measured relative
+L2 of 0.25% to 0.52%, and the crossover is measured too — at M = 1 on
+K = 3,072 by N = 4,096 Loom's GEMV takes 42.9 µs against the fork's best
+51.2 µs, so Loom keeps decode's projections there and the fork's kernels
+are candidates from M = 16 up; the fork's `qsa_union_gfx908.cu` is the
+model's indexed sparse attention on MI100, untested on gfx908; the experts
+are blocked on the MXFP4 format, the fork's measurements being on affine
+INT4, and the recurrence on qualification; and the fork's older paged decode
+kernel, which this project measured, produced nonfinite values in 50 of 168
+configurations and is not to be adopted. Unblocking the MXFP4 experts, the
+largest prefill region, is the highest-value action in Part 0.
+
 #### Build and packaging
 - [ ] A gfx908-only build profile of int8-aiter with a pinned, recorded artifact set; the fork's full build takes about six hours and its pruning plan is unimplemented.
 - [ ] Native-source packaging of int8-aiter code objects with their launch contracts in the kernel library.
@@ -1798,6 +1806,7 @@ candidates and these obstacles:
 - [int8-aiter fork: purpose, verified kernels and known limits](../../int8-aiter/README.md)
 - [int8-aiter gfx908 build plan](../../int8-aiter/GFX908_BUILD_PLAN.md)
 - [int8-aiter gfx908 op tests](../../int8-aiter/op_tests)
+- [int8-aiter coverage inventory of the production graph](mi100-aiter-coverage.md)
 
 The original plan is still substantially unfinished. The compiler now has
 useful foundations, several demonstrated optimizations, and much better
