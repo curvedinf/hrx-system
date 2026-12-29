@@ -1,0 +1,159 @@
+{
+  "evaluation": {
+    "classes": {
+      "amdgpu.sgpr": {
+        "max_absolute_error": 1,
+        "mean_absolute_error": 0.75,
+        "observation_count": 8
+      },
+      "amdgpu.vgpr": {
+        "max_absolute_error": 4,
+        "mean_absolute_error": 1.125,
+        "observation_count": 8
+      }
+    },
+    "format": "loom.mi100.register_pressure.v0",
+    "rows": [
+      {
+        "absolute_error": 1,
+        "error": -1,
+        "final_count": 36,
+        "predicted_final": 35,
+        "predicted_peak": 40,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": 1,
+        "final_count": 61,
+        "predicted_final": 62,
+        "predicted_peak": 61,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": 1,
+        "final_count": 25,
+        "predicted_final": 26,
+        "predicted_peak": 31,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 43,
+        "predicted_final": 43,
+        "predicted_peak": 43,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": -1,
+        "final_count": 16,
+        "predicted_final": 15,
+        "predicted_peak": 20,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 4,
+        "error": 4,
+        "final_count": 23,
+        "predicted_final": 27,
+        "predicted_peak": 28,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": 1,
+        "final_count": 25,
+        "predicted_final": 26,
+        "predicted_peak": 31,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 43,
+        "predicted_final": 43,
+        "predicted_peak": 43,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": 1,
+        "final_count": 25,
+        "predicted_final": 26,
+        "predicted_peak": 31,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 43,
+        "predicted_final": 43,
+        "predicted_peak": 43,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 1,
+        "error": -1,
+        "final_count": 22,
+        "predicted_final": 21,
+        "predicted_peak": 26,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 4,
+        "error": -4,
+        "final_count": 36,
+        "predicted_final": 32,
+        "predicted_peak": 33,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 34,
+        "predicted_final": 34,
+        "predicted_peak": 39,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 45,
+        "predicted_final": 45,
+        "predicted_peak": 45,
+        "register_class": "amdgpu.vgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 16,
+        "predicted_final": 16,
+        "predicted_peak": 21,
+        "register_class": "amdgpu.sgpr"
+      },
+      {
+        "absolute_error": 0,
+        "error": 0,
+        "final_count": 22,
+        "predicted_final": 22,
+        "predicted_peak": 23,
+        "register_class": "amdgpu.vgpr"
+      }
+    ]
+  },
+  "model": {
+    "amdgpu.sgpr": {
+      "intercept": -4.450935346242204,
+      "observation_count": 8,
+      "slope": 0.9816212668198228
+    },
+    "amdgpu.vgpr": {
+      "intercept": -2.65021156558533,
+      "observation_count": 8,
+      "slope": 1.0570585972560584
+    }
+  }
+}

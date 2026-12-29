@@ -331,6 +331,25 @@ iree_py_test(
 )
 
 iree_py_library(
+    name = "register_pressure",
+    srcs = ["register_pressure.py"],
+)
+
+iree_py_binary(
+    name = "register_pressure_tool",
+    srcs = ["register_pressure.py"],
+    main = "register_pressure.py",
+    deps = [":register_pressure"],
+)
+
+iree_py_test(
+    name = "register_pressure_test",
+    srcs = ["register_pressure_test.py"],
+    main = "register_pressure_test.py",
+    deps = [":register_pressure"],
+)
+
+iree_py_library(
     name = "track_qualification",
     srcs = ["track_qualification.py"],
     deps = [":served_gate"],
@@ -487,6 +506,7 @@ test_suite(
         ":memory_delta_test",
         ":q8_products_test",
         ":reference_coverage_test",
+        ":register_pressure_test",
         ":served_experiment_test",
         ":track_qualification_test",
         ":tune_fusion_test",

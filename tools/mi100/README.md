@@ -396,6 +396,31 @@ observations per mode give a limited estimate of variability. Neither package
 reached the 400 decode and 4,000 prefill targets. The measured server had
 SHA-256 `729aec356625d015e4779d7a9d4d52df15bd8a76b287d3ae0980cd323a397e18`.
 
+## Register-pressure prediction
+
+`tools/mi100/register_pressure.py` fits a per-register-class linear model from
+compile reports, predicting the final allocated register count from the
+scheduler's predicted peak live units. It extracts scalar and vector
+observations from `target_resources`, fits `final = slope * peak + intercept`,
+and reports mean and maximum absolute error against the recorded final counts.
+It is an offline predictor, not a hardware measurement.
+
+```bash
+python3 -m tools.mi100.register_pressure \
+  /tmp/mi100_q8_counters/control/*.json --json \
+  > tools/mi100/results/2026-12-29-register-pressure.json
+```
+
+The [recorded fit](results/2026-12-29-register-pressure.json) uses eight gfx908
+Q8 projection reports. The fitted models and errors are:
+
+| Class | Slope | Intercept | Observations | Mean absolute error | Max error |
+|---|---:|---:|---:|---:|---:|
+| `amdgpu.sgpr` | 0.9816 | -4.4509 | 8 | 0.75 | 1 |
+| `amdgpu.vgpr` | 1.0571 | -2.6502 | 8 | 1.125 | 4 |
+
+Test: `//tools/mi100:register_pressure_test`.
+
 ## Track qualification
 
 `tools/mi100/track_qualification.py` runs the served gate against every
