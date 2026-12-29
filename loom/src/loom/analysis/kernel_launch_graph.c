@@ -143,10 +143,45 @@ static uint32_t loom_launch_op_ordinal(const loom_block_t* block,
 static bool loom_kernel_launch_graph_view_is_parameter(
     const loom_module_t* module, const loom_block_t* body_block,
     loom_value_id_t view_value, uint16_t* out_parameter);
+// The summary of one local function called by the body being summarized.
+typedef struct loom_launch_callee_summary_t {
+  loom_symbol_id_t symbol;
+  loom_kernel_body_summary_t summary;
+} loom_launch_callee_summary_t;
+
+// Calls nested more deeply than this are not followed.
+#define LOOM_KERNEL_LAUNCH_GRAPH_MAX_CALLEE_DEPTH 4
+
+typedef struct loom_launch_summary_context_t {
+  const loom_module_t* module;
+  const loom_block_t* body_block;
+  iree_arena_allocator_t* arena;
+  loom_kernel_body_summary_t* summary;
+  loom_launch_canonical_hash_t canonical;
+  uint16_t next_memory_ordinal;
+  // Parameters accessed by reads and writes inside loop regions. The summary
+  // marks a recurrent update when the same parameter appears in both sets.
+  uint8_t* loop_read_parameters;
+  uint8_t* loop_write_parameters;
+  uint16_t loop_depth;
+  // Set once the body's first load before any store has classified |input|.
+  bool input_recorded;
+  // Summaries of the local functions the body calls, in call order, and the
+  // nesting of summaries being merged, so that a recursive callee is cut
+  // off rather than followed.
+  loom_launch_callee_summary_t* callees;
+  uint16_t callee_count;
+  uint8_t callee_depth;
+  // The comparisons that head a selection update, in visitation order.
+  const loom_op_t** selection_compares;
+  uint16_t selection_compare_count;
+} loom_launch_summary_context_t;
 static bool loom_launch_is_integer_to_float(const loom_op_t* op);
-struct loom_launch_summary_context_t;
-static bool loom_launch_merge_call(
-    struct loom_launch_summary_context_t* context, const loom_op_t* call);
+static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
+                                   const loom_op_t* call);
+static bool loom_launch_call_callee(loom_launch_summary_context_t* context,
+                                    const loom_op_t* call,
+                                    const loom_kernel_body_summary_t** out);
 static void loom_launch_recognize_dequantization(
     const loom_module_t* module, const loom_op_t* op, bool in_loop,
     loom_kernel_body_summary_t* summary);
@@ -850,10 +885,12 @@ static uint32_t loom_launch_load_argument_dependencies(
 
 // Splits |yielded|, the value a loop carries forward from |carry|, into the
 // operands of the product it accumulates: a product added to the carried
-// value, or a fused multiply-add whose addend is the carried value.
+// value, or a fused multiply-add whose addend is the carried value. A term
+// that is a call's result names the call instead of operands.
 static bool loom_launch_accumulated_product(
     const loom_module_t* module, loom_value_id_t carry, loom_value_id_t yielded,
-    loom_value_id_t* out_left, loom_value_id_t* out_right) {
+    loom_value_id_t* out_left, loom_value_id_t* out_right,
+    const loom_op_t** out_call) {
   const loom_op_t* def =
       loom_launch_defining_op(loom_module_value(module, yielded));
   if (!def || def->region_count != 0 || def->operand_count == 0) {
@@ -882,6 +919,10 @@ static bool loom_launch_accumulated_product(
                              : LOOM_VALUE_ID_INVALID;
   const loom_op_t* product =
       loom_launch_defining_op(loom_module_value(module, term));
+  if (product && loom_func_call_isa(product)) {
+    *out_call = product;
+    return true;
+  }
   if (!product || product->operand_count != 2 ||
       !(loom_scalar_mulf_isa(product) || loom_scalar_muli_isa(product) ||
         loom_vector_mulf_isa(product) || loom_vector_muli_isa(product))) {
@@ -890,6 +931,32 @@ static bool loom_launch_accumulated_product(
   *out_left = loom_op_const_operands(product)[0];
   *out_right = loom_op_const_operands(product)[1];
   return true;
+}
+
+// True when |view| roots at a private allocation that some load reads back.
+static bool loom_launch_private_view_is_read_back(
+    const loom_module_t* module, const loom_block_t* body_block,
+    loom_value_id_t view) {
+  uint16_t parameter = UINT16_MAX;
+  bool internal = false;
+  if (!loom_kernel_launch_graph_trace_view_root(module, body_block, view,
+                                                &parameter, &internal, 0) ||
+      !internal) {
+    return false;
+  }
+  const loom_value_t* definition = loom_module_value(module, view);
+  for (uint32_t use_index = 0; definition && use_index < definition->use_count;
+       ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(definition)[use_index]);
+    if (user &&
+        ((loom_view_load_isa(user) && loom_view_load_view(user) == view) ||
+         (loom_vector_load_isa(user) &&
+          loom_vector_load_view(user) == view))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // True when |value|, or a short chain of pure single-result ops from it, is
@@ -920,12 +987,17 @@ static bool loom_launch_reaches_parameter_store(
     const bool vector_store = loom_vector_store_isa(user) &&
                               loom_vector_store_value(user) == value;
     if (scalar_store || vector_store) {
+      const loom_value_id_t view =
+          scalar_store ? loom_view_store_view(user)
+                       : loom_vector_store_view(user);
       uint16_t parameter = UINT16_MAX;
-      if (loom_kernel_launch_graph_view_is_parameter(
-              module, body_block,
-              scalar_store ? loom_view_store_view(user)
-                           : loom_vector_store_view(user),
-              &parameter)) {
+      if (loom_kernel_launch_graph_view_is_parameter(module, body_block, view,
+                                                     &parameter)) {
+        return true;
+      }
+      // A store into a private buffer the body reads back, as a reduction
+      // staged through workgroup storage, keeps the value live.
+      if (loom_launch_private_view_is_read_back(module, body_block, view)) {
         return true;
       }
       continue;
@@ -1004,6 +1076,24 @@ static bool loom_launch_load_is_decoded(const loom_module_t* module,
   return false;
 }
 
+// The activation a dot callee consumes: the call's operand that descends
+// from a load following the induction variable, the load the caller made
+// for the iteration. Records that load.
+static bool loom_launch_call_activation(loom_launch_summary_context_t* context,
+                                        const loom_op_t* call,
+                                        loom_value_id_t induction,
+                                        loom_launch_contraction_load_t* out) {
+  const loom_value_slice_t operands = loom_func_call_operands(call);
+  for (iree_host_size_t j = 0; j < operands.count; ++j) {
+    if (loom_launch_find_followed_load(context->module, context->body_block,
+                                       operands.values[j], induction, 8,
+                                       out)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Recognizes a loop that contracts two loaded sequences: every value it
 // carries forward accumulates the products of two loads that follow the
 // induction variable, as a product added to it, a fused multiply-add or a
@@ -1016,9 +1106,11 @@ static bool loom_launch_load_is_decoded(const loom_module_t* module,
 // A load from private staging does not count, so a kernel that stages a tile
 // before contracting stays unrecognized.
 static void loom_launch_recognize_loop_contraction(
-    const loom_module_t* module, const loom_block_t* body_block,
-    const loom_op_t* loop_op, bool top_level,
-    loom_kernel_body_summary_t* summary) {
+    loom_launch_summary_context_t* context, const loom_op_t* loop_op,
+    bool top_level) {
+  const loom_module_t* module = context->module;
+  const loom_block_t* body_block = context->body_block;
+  loom_kernel_body_summary_t* summary = context->summary;
   if (summary->has_loop_contraction || !loom_scf_for_isa(loop_op)) {
     return;
   }
@@ -1052,25 +1144,72 @@ static void loom_launch_recognize_loop_contraction(
     loom_value_id_t left = LOOM_VALUE_ID_INVALID;
     loom_value_id_t right = LOOM_VALUE_ID_INVALID;
     loom_launch_contraction_load_t first = {0}, second = {0};
+    const loom_op_t* product_call = NULL;
     if (!loom_launch_accumulated_product(module, loop_entry->arg_ids[1 + i],
-                                         yields.values[i], &left, &right) ||
-        !loom_launch_find_followed_load(module, body_block, left, induction, 8,
-                                        &first) ||
-        !loom_launch_find_followed_load(module, body_block, right, induction,
-                                        8, &second)) {
+                                         yields.values[i], &left, &right,
+                                         &product_call)) {
+      return;
+    }
+    bool second_row = false;
+    if (product_call != NULL) {
+      // The term is a callee's dot: its decoded weights are read inside the
+      // callee from a buffer the caller passes, and its activation is a
+      // vector the caller loaded for the iteration. The weights follow the
+      // induction through an index the caller advances, and follow a launch
+      // coordinate when any operand the caller passes does.
+      const loom_kernel_body_summary_t* callee = NULL;
+      if (!loom_launch_call_callee(context, product_call, &callee) ||
+          !callee->valid || callee->has_opaque_memory || callee->dots == 0 ||
+          !loom_launch_call_activation(context, product_call, induction,
+                                        &first)) {
+        return;
+      }
+      const loom_value_slice_t call_operands =
+          loom_func_call_operands(product_call);
+      uint16_t weights = UINT16_MAX;
+      bool placed = false;
+      for (uint16_t j = 0; j < callee->parameter_count && !placed; ++j) {
+        if (!callee->read_parameters[j] || j >= call_operands.count) {
+          continue;
+        }
+        bool internal = false;
+        placed = loom_kernel_launch_graph_trace_view_root(
+            module, body_block, call_operands.values[j], &weights, &internal,
+            0);
+        placed = placed && (internal || weights < summary->parameter_count);
+        if (placed && internal) {
+          weights = UINT16_MAX;
+        }
+      }
+      if (!placed) {
+        return;
+      }
+      second.parameter = weights;
+      for (iree_host_size_t j = 0; j < call_operands.count; ++j) {
+        second_row |= loom_launch_follows_thread(
+            module, call_operands.values[j],
+            LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      }
+    } else if (!loom_launch_find_followed_load(module, body_block, left,
+                                               induction, 8, &first) ||
+               !loom_launch_find_followed_load(module, body_block, right,
+                                               induction, 8, &second)) {
       return;
     }
     const bool first_row =
         loom_launch_load_indices_follow(module, first.op, induction, true);
-    const bool second_row =
-        loom_launch_load_indices_follow(module, second.op, induction, true);
+    if (product_call == NULL) {
+      second_row =
+          loom_launch_load_indices_follow(module, second.op, induction, true);
+    }
     // The weights are the operand whose index follows a launch coordinate;
     // when neither does, the two sequences are a plain dot product and keep
     // their order. When both do, the lanes split one row's sequence between
     // them and the activation is strided by the lane as well, so the operand
-    // decoded from a packed field is the weight.
-    bool weights_second = !first_row || second_row;
-    if (first_row && second_row) {
+    // decoded from a packed field is the weight. A callee's dot is the
+    // decoded weight side.
+    bool weights_second = product_call != NULL || !first_row || second_row;
+    if (product_call == NULL && first_row && second_row) {
       const bool first_decoded = loom_launch_load_is_decoded(
           module, first.op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
       const bool second_decoded = loom_launch_load_is_decoded(
@@ -1135,8 +1274,11 @@ static void loom_launch_recognize_loop_contraction(
                          : 0;
   summary->has_loop_contraction = true;
   summary->contraction_row_varying = row_varying;
-  summary->contraction_coordinate_args = loom_launch_load_argument_dependencies(
-      module, body_block, weights_load);
+  summary->contraction_coordinate_args =
+      weights_load != NULL
+          ? loom_launch_load_argument_dependencies(module, body_block,
+                                                   weights_load)
+          : 0;
   summary->contraction_cooperative = cooperative;
   summary->contraction_activation_lane_indexed = activation_lane_indexed;
   summary->contraction_left_parameter = activation;
@@ -2431,39 +2573,7 @@ static bool loom_launch_view_argument_mask(const loom_module_t* module,
                                         (uint8_t)(depth - 1), mask);
 }
 
-// The summary of one local function called by the body being summarized.
-typedef struct loom_launch_callee_summary_t {
-  loom_symbol_id_t symbol;
-  loom_kernel_body_summary_t summary;
-} loom_launch_callee_summary_t;
 
-// Calls nested more deeply than this are not followed.
-#define LOOM_KERNEL_LAUNCH_GRAPH_MAX_CALLEE_DEPTH 4
-
-typedef struct loom_launch_summary_context_t {
-  const loom_module_t* module;
-  const loom_block_t* body_block;
-  iree_arena_allocator_t* arena;
-  loom_kernel_body_summary_t* summary;
-  loom_launch_canonical_hash_t canonical;
-  uint16_t next_memory_ordinal;
-  // Parameters accessed by reads and writes inside loop regions. The summary
-  // marks a recurrent update when the same parameter appears in both sets.
-  uint8_t* loop_read_parameters;
-  uint8_t* loop_write_parameters;
-  uint16_t loop_depth;
-  // Set once the body's first load before any store has classified |input|.
-  bool input_recorded;
-  // Summaries of the local functions the body calls, in call order, and the
-  // nesting of summaries being merged, so that a recursive callee is cut
-  // off rather than followed.
-  loom_launch_callee_summary_t* callees;
-  uint16_t callee_count;
-  uint8_t callee_depth;
-  // The comparisons that head a selection update, in visitation order.
-  const loom_op_t** selection_compares;
-  uint16_t selection_compare_count;
-} loom_launch_summary_context_t;
 
 static bool loom_launch_endpoint_kind(const loom_module_t* module,
                                       const loom_op_t* op, bool* out_store,
@@ -3627,8 +3737,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
                 module, body_block, op)) {
           summary->has_recurrent_update = true;
         }
-        loom_launch_recognize_loop_contraction(module, body_block, op,
-                                               block == body_block, summary);
+        loom_launch_recognize_loop_contraction(context, op,
+                                               block == body_block);
       }
 
       const bool is_loop = loom_scf_for_isa(op) || loom_scf_while_isa(op);
@@ -3655,29 +3765,12 @@ static iree_status_t loom_kernel_launch_graph_summarize_function(
     iree_arena_allocator_t* arena, uint8_t depth,
     loom_kernel_body_summary_t* out_summary);
 
-// Merges what a call's callee does into the summary being built. The callee
-// is summarized over its own arguments, which are its parameters; each
-// argument it reads or writes is placed through the call's operand, so an
-// effect on a buffer the caller passes lands on the caller's parameter and
-// one on a private allocation lands nowhere. False when the callee cannot be
-// followed or placed, which leaves the body opaque.
-static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
-                                   const loom_op_t* call) {
-  const loom_module_t* module = context->module;
-  const loom_symbol_ref_t callee = loom_func_call_callee(call);
-  if (!loom_symbol_ref_is_valid(callee) || callee.module_id != 0 ||
-      callee.symbol_id >= module->symbols.count) {
-    return false;
-  }
-  const loom_op_t* definition =
-      module->symbols.entries[callee.symbol_id].defining_op;
-  if (!definition || !loom_func_def_isa(definition)) {
-    return false;
-  }
-  const loom_region_t* body = loom_func_def_body(definition);
-  if (!body || body->block_count == 0) {
-    return false;
-  }
+// Finds the summary of a local function, summarizing it over its own
+// arguments the first time it is wanted. Nesting is cut off so that a
+// recursive callee is not followed.
+static bool loom_launch_callee_summary(
+    loom_launch_summary_context_t* context, loom_symbol_ref_t callee,
+    const loom_region_t* body, const loom_kernel_body_summary_t** out) {
   loom_launch_callee_summary_t* entry = NULL;
   for (uint16_t i = 0; i < context->callee_count; ++i) {
     if (context->callees[i].symbol == callee.symbol_id) {
@@ -3702,14 +3795,64 @@ static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
     *entry = (loom_launch_callee_summary_t){.symbol = callee.symbol_id};
     ++context->callee_depth;
     const iree_status_t status = loom_kernel_launch_graph_summarize_function(
-        module, body, context->arena, context->callee_depth, &entry->summary);
+        context->module, body, context->arena, context->callee_depth,
+        &entry->summary);
     --context->callee_depth;
     if (!iree_status_is_ok(status)) {
       return false;
     }
   }
-  const loom_kernel_body_summary_t* callee_summary = &entry->summary;
-  if (!callee_summary->valid || callee_summary->has_opaque_memory) {
+  *out = &entry->summary;
+  return true;
+}
+
+// The callee of |call| when it is a local function with a body.
+static bool loom_launch_call_callee(loom_launch_summary_context_t* context,
+                                    const loom_op_t* call,
+                                    const loom_kernel_body_summary_t** out) {
+  const loom_module_t* module = context->module;
+  const loom_symbol_ref_t callee = loom_func_call_callee(call);
+  if (!loom_symbol_ref_is_valid(callee) || callee.module_id != 0 ||
+      callee.symbol_id >= module->symbols.count) {
+    return false;
+  }
+  const loom_op_t* definition =
+      module->symbols.entries[callee.symbol_id].defining_op;
+  if (!definition || !loom_func_def_isa(definition)) {
+    return false;
+  }
+  const loom_region_t* body = loom_func_def_body(definition);
+  return body && body->block_count != 0 &&
+         loom_launch_callee_summary(context, callee, body, out);
+}
+
+// Merges what a call's callee does into the summary being built. The callee
+// is summarized over its own arguments, which are its parameters; each
+// argument it reads or writes is placed through the call's operand, so an
+// effect on a buffer the caller passes lands on the caller's parameter and
+// one on a private allocation lands nowhere. False when the callee cannot be
+// followed or placed, which leaves the body opaque.
+static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
+                                   const loom_op_t* call) {
+  const loom_module_t* module = context->module;
+  const loom_symbol_ref_t callee = loom_func_call_callee(call);
+  if (!loom_symbol_ref_is_valid(callee) || callee.module_id != 0 ||
+      callee.symbol_id >= module->symbols.count) {
+    return false;
+  }
+  const loom_op_t* definition =
+      module->symbols.entries[callee.symbol_id].defining_op;
+  if (!definition || !loom_func_def_isa(definition)) {
+    return false;
+  }
+  const loom_region_t* body = loom_func_def_body(definition);
+  if (!body || body->block_count == 0) {
+    return false;
+  }
+  const loom_kernel_body_summary_t* callee_summary = NULL;
+  if (!loom_launch_callee_summary(context, callee, body,
+                                  &callee_summary) ||
+      !callee_summary->valid || callee_summary->has_opaque_memory) {
     return false;
   }
   const loom_value_slice_t operands = loom_func_call_operands(call);

@@ -90,11 +90,17 @@ static iree_string_view_t loom_launch_fusion_describe_contraction(
   } else {
     iree_snprintf(count, sizeof(count), "unknown");
   }
+  char weights[32];
+  if (body->contraction_right_parameter == UINT16_MAX) {
+    iree_snprintf(weights, sizeof(weights), "staged");
+  } else {
+    iree_snprintf(weights, sizeof(weights), "%u",
+                  (unsigned)body->contraction_right_parameter);
+  }
   char text[112];
   iree_snprintf(text, sizeof(text),
-                "k=%s activation=%u weights=%u rows=%s%s%s", count,
-                (unsigned)body->contraction_left_parameter,
-                (unsigned)body->contraction_right_parameter,
+                "k=%s activation=%u weights=%s rows=%s%s%s", count,
+                (unsigned)body->contraction_left_parameter, weights,
                 body->contraction_row_varying ? "lane" : "fixed",
                 body->contraction_cooperative ? " cooperative" : "",
                 body->contraction_activation_lane_indexed ? " lane-strided"

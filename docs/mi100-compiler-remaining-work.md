@@ -827,6 +827,36 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/transforms/kernel/test:launch_fusion_callees`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 4 GEMV and GEMM structural recognition, closed:** the long-staged
+  Q8 GEMV streams its weights through a loop in the kernel while each
+  product is a callee's dot: every round loads the activation slice for the
+  iteration and calls the block dot on a slot of the workgroup window; the
+  accumulators go into the window and the waves reduce them. The contraction
+  recognizer required the accumulated product to be a multiply in the loop
+  and the result to reach a store to a parameter. A term that is a call's
+  result now names the callee as the product when the callee computes a dot
+  and the caller passes it an activation loaded for the iteration; the
+  weights are the callee's buffer reads, placed through the call at the
+  window, so the report says the weights are staged. A loop result stored
+  into a private buffer that the body reads back, as a reduction staged
+  through workgroup storage, reaches its output. Both decode kernels of the
+  library now name their contraction: the staged kernel as twelve unrolled
+  block dots scaled per block, the long-staged as a loop over callee dots
+  with the weights staged and the activation strided by the lane. With the
+  straight-line, dot-accumulating, byte-offset, cooperative, nested and
+  callee-resident forms before it, the body summary recognizes a
+  matrix-vector product in each shape the decode path is written in, and a
+  matrix product per lane as nested loops or as matrix operations. On an
+  MI100 a miniature of the streaming shape, its loop over a helper's dot on
+  a workgroup window and its result read back, ran as one combined dispatch
+  and produced bitwise-equal results to a reference; the same loop around a
+  helper with no dot accumulates no contraction. Structural recognition
+  names the shape and its operands; it chooses no implementation, tile size
+  or provider, which the selection items own, and the module pass cannot
+  resolve the grid the production kernels compute through a helper, which
+  the command path inlines first. No speedup has been measured. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_callees`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 shared-input projection recognition across differing geometry:**
   the classifier, which alone sees both launches' actual arguments, marks a
   horizontal pair as a shared projection when both bodies are lane-varying
@@ -1002,7 +1032,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **75 of 239 task items checked**, 164
+Checklist status after this revision: **76 of 239 task items checked**, 163
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -1088,7 +1118,7 @@ planned computational provider architecture remains open.
 - [ ] Full computational expression canonicalization.
 - [x] General activation and residual recognition.
 - [x] General normalization recognition.
-- [ ] Complete GEMV and GEMM structural recognition.
+- [x] Complete GEMV and GEMM structural recognition.
 - [x] Quantization and dequantization pipeline recognition.
 - [x] Shared-input projection recognition across differing geometry.
 - [x] Scatter, routing and top-k recognition.
