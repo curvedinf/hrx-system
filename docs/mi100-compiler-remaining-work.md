@@ -1231,7 +1231,13 @@ re-quantization can spend what the kernel saves.
 
 #### Inventory and decisions
 - [x] Region coverage inventory of the production command programs against the int8-aiter op set.
-- [ ] Scale-contract reconciliation per region: settled for the projections by the inventory, which found the fork's packed kernel consumes Q8_0 natively; open for the KV cache against the attention kernels and the MXFP4 experts against the fork's affine INT4 and IQ2 instances.
+- [ ] Scale-contract reconciliation per region: settled for the projections by
+  the inventory, which found the fork's packed kernel consumes Q8_0 natively.
+  Known gaps for the rest: the KV cache is BF16 in Loom and int8 G128 in the
+  fork's attention kernels, which the unified attention's adoption closes by
+  quantizing the cache; and the experts are MXFP4 with F16 activations in the
+  model and W4A8 affine on MI100 in the fork, which needs the owner's decision
+  between a weight conversion and a W4A16 MXFP4 kernel.
 - [ ] Adapter cost accounting for every candidate region: layouts, transposes and re-quantization.
 **The inventory** is [docs/mi100-aiter-coverage.md](mi100-aiter-coverage.md).
 Its findings: every region above 0.5 ms in either graph has a kernel in the
@@ -1242,12 +1248,22 @@ L2 of 0.25% to 0.52%, and the crossover is measured too — at M = 1 on
 K = 3,072 by N = 4,096 Loom's GEMV takes 42.9 µs against the fork's best
 51.2 µs, so Loom keeps decode's projections there and the fork's kernels
 are candidates from M = 16 up; the fork's `qsa_union_gfx908.cu` is the
-model's indexed sparse attention on MI100, untested on gfx908; the experts
-are blocked on the MXFP4 format, the fork's measurements being on affine
-INT4, and the recurrence on qualification; and the fork's older paged decode
-kernel, which this project measured, produced nonfinite values in 50 of 168
-configurations and is not to be adopted. Unblocking the MXFP4 experts, the
-largest prefill region, is the highest-value action in Part 0.
+model's indexed sparse attention on MI100 — three FlyDSL kernels, an
+indexer scorer, a union planner and the union attention, with Loom's
+geometry of four heads of 256 and four-token blocks — untested on gfx908;
+the experts are blocked on the weight format, the recurrence on
+qualification; and the fork's older paged decode kernel, which this project
+measured, produced nonfinite values in 50 of 168 configurations and is not
+to be adopted. A revision the same day read the fork's FlyDSL
+`gfx908_*` directory, eighteen model-specific kernels the first pass had
+missed, and settled two contracts. The experts: no MXFP4 kernel of the
+fork runs on MI100 — its MXFP4 path needs gfx950's FP4 convert
+instructions and traps elsewhere — and its MI100 experts are W4A8 affine
+against the model's MXFP4 weights and unquantized F16 activations, so
+adoption is an owner decision between converting the model's experts to
+that format and commissioning a W4A16 MXFP4 kernel on gfx908. The KV
+cache: Loom stores BF16 today and the fork's attention reads int8 G128,
+so the unified attention's adoption includes quantizing the cache.
 
 #### Build and packaging
 - [ ] A gfx908-only build profile of int8-aiter with a pinned, recorded artifact set; the fork's full build takes about six hours and its pruning plan is unimplemented.

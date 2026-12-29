@@ -15,7 +15,11 @@ Recorded 2026-12-29 from four sources, none of them new measurements:
   family; the fused products `__launch_fusion_kernel_*` are Loom's own
   launch-fusion outputs and form a region of their own.
 - **The fork** at `c196c597f7`: `csrc/kernels/*gfx908*`, `aiter/ops/`, and
-  the gfx908 op tests.
+  the gfx908 op tests. A revision of this inventory on the same day
+  added the FlyDSL directory `aiter/ops/flydsl/kernels/gfx908_*.py`,
+  eighteen files that are the fork's model-specific MI100 kernels and
+  that the first pass had not read; where the two disagree the FlyDSL
+  files below are the later word.
 - **The companion [int8-vllm](../../int8-vllm)** fork, which serves the
   same model family — a hybrid of gated-delta recurrence, attention and
   MXFP4 experts — through the fork's kernels, and tests the unified
@@ -34,20 +38,21 @@ Times in ms; decode per step, prefill per 512-token chunk.
 |---:|---:|---:|---|---|
 | TP4 all-reduce | 1.421 | 55.60 | `collective.allreduce`, `allreduce_large` | Custom all-reduce, with fused all-reduce, RMSNorm and INT8 quant |
 | Dense Q8 projections | 3.346 | 55.57 | `gemv_q8_0_*` (decode); `mma.macro64*` with `projection.stage_f32_f16` (prefill) | `gemm_packed_g128_gfx908.hip` (packed Q8_0, GS128); `gemm_a8w8_m16_gfx908.hip` (preshuffled, split-K) |
-| MoE experts, MXFP4 | 2.205 | 75.84 | `experts.grouped_mxfp4_gemv_wave64`, `grouped_mxfp4_mma_wave64_rows16`, with `prepare_*`, `group64_*` and `latent_grouped_weighted_topk` | FlyDSL expert kernels (fused route, grouped 64-row); the packed-expert path (route tiles, expert cache, resident prefill, combine); `moe_mxfp4_aux` |
+| MoE experts, MXFP4 | 2.205 | 75.84 | `experts.grouped_mxfp4_gemv_wave64`, `grouped_mxfp4_mma_wave64_rows16`, with `prepare_*`, `group64_*` and `latent_grouped_weighted_topk` | `gfx908_moe_smallm` (fused route), `gfx908_moe_gemm` (grouped 64-row), `gfx908_act_quant`, `gfx908_g128_swiglu`, `gfx908_moe_combine` — all W4A8 affine; the packed-expert path (route tiles, expert cache, resident prefill, combine). `moe_mxfp4_aux` and the MXFP4 GEMMs are gfx950-only at runtime |
 | Gated-delta recurrence | 1.153 | 43.17 | `mistral5.gdp.*` | `chunk_gated_delta_rule_fwd_h`, `fused_split_gdr_update`, `gdr_decode_packed_bf16.cu` |
 | Routing and top-k | 0.781 | 18.79 | `routing.*_singleton_logits`, `probability_topk_wide_batch6` | `topk` (`top_k_per_row_decode`), `moe_sorting`, `moe_routing`, the packed-expert route tiles and combine |
-| Indexed sparse attention | 0.514 | 16.79 | `mistral5.sparse_qk4`, `attend_selected*`, `index_*`, `normalize_sparse_qk4`, `publish_bf16` | `qsa_union_gfx908.cu` — QSA union sparse attention over int8 G128 paged K/V; the unified 2D/3D attention |
-| Norms and activation glue | 1.365 | 9.43 | `wide_row*`, `rms_rows`, `index_layernorm`, `add_rows`, `relu2_bf16_rows` | `rmsnorm_g128` (norm with GS128 quant), `fused_qk_rmsnorm_group_quant`, `gated_rmsnorm_*_quant`, `fused_clamp_act_mul`, `activation` |
+| Indexed sparse attention | 0.514 | 16.79 | `mistral5.sparse_qk4`, `attend_selected*`, `index_*`, `normalize_sparse_qk4`, `publish_bf16` | The QSA pipeline `gfx908_qsa_indexer_score` → `gfx908_qsa_union_plan` → `gfx908_qsa_union_attn` (FlyDSL; `qsa_union_gfx908.cu` is the attention in HIP C++); the unified 2D/3D attention |
+| Norms and activation glue | 1.365 | 9.43 | `wide_row*`, `rms_rows`, `index_layernorm`, `add_rows`, `relu2_bf16_rows` | `rmsnorm_g128` (norm with GS128 quant), `gfx908_g128_dual_rms` (two strided inputs normalized into the next W8A8 projection), `fused_qk_rmsnorm_group_quant`, `gated_rmsnorm_*_quant`, `fused_clamp_act_mul`, `activation` |
 | Loom fused products | 0.896 | 5.61 | `__launch_fusion_kernel_*` | None; the glue fusion keeps by policy |
 | LM head | 0.289 | 0.09 | `head_logits_rows_q8` | The projection GEMMs at M of 1 to 16 |
 | Embedding, sampling, launch counts | 0.01 | 0.03 | `embedding`, `output_sample_logits_rows_f32`, `__command_launch_counts_*` | None |
 
 The regions account for about 12 ms of the 15.16 ms decode step and
 about 284 ms of the prefill chunk. Every region above 0.5 ms in either
-graph has a kernel in the fork except the fused products; whether that
-kernel is verified on MI100, and whether its contract matches the model,
-differs region by region.
+graph has a kernel in the fork except the fused products — though for the
+experts it is a kernel for another weight format; whether that kernel is
+verified on MI100, and whether its contract matches the model, differs
+region by region.
 
 ## Verdicts
 
@@ -67,12 +72,14 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
 - **The unified attention.** Qualified by the int8-vllm scripts over int8
   per-token-head and g128 KV caches, on production shapes with the
   speculative verify window. Contract: the KV cache layout and quantization
-  — paged, int8, token-head or g128 scales — must be the model's; the
-  inventory records the match as the open item, not a known gap. Adapters:
-  a KV cache written in another layout would need a repacking pass, which
-  would cost more than the kernel saves; the cache is written once and read
-  many times, so the right adapter is to write it in the kernel's layout to
-  begin with.
+  — paged, int8, token-head or g128 scales — must be the model's. The
+  inventory now knows the gap: Loom's cache is BF16 today, so the
+  adoption includes quantizing it to int8, which is the accuracy
+  trade-off the default adoption accepted. Adapters: a KV cache written
+  in another layout would need a repacking pass, which would cost more
+  than the kernel saves; the cache is written once and read many times,
+  so the right adapter is to write it in the kernel's layout to begin
+  with.
 
 **Adopt where the contract matches; measure at the crossover.**
 
@@ -93,15 +100,29 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   activations in MFMA fragment order, which `projection.stage_f32_f16`
   already stages for Loom's own matrix kernels; the order differs and the
   staging must produce the kernel's.
-- **The indexed sparse attention.** The fork's `qsa_union_gfx908.cu` is
-  the model's own algorithm on MI100: for each group of sixteen query rows,
-  the union of their selected four-token blocks, over int8 G128 paged K/V,
-  with a planner kernel. It has no gfx908 op test and this project has not
-  measured it. Its contract — int8 G128 paged K/V, four-token blocks — is
-  to be matched against the Loom cache and indexer. Verdict: adopt once it
+- **The indexed sparse attention.** The fork has the model's whole
+  algorithm on MI100, as three FlyDSL kernels: an indexer scorer
+  (`gfx908_qsa_indexer_score`, query against compressed keys for sixteen
+  query rows in MFMA registers), a union planner
+  (`gfx908_qsa_union_plan`, the union of sixteen query rows' selected
+  four-token blocks with a bit per query and token, built in a shared
+  hash table and compacted to per-group lists) and the union attention
+  (`gfx908_qsa_union_attn`, sixty-four query rows — sixteen tokens by
+  four heads, head dimension 256, FP16 — over the int8 blocks, two
+  32-key tiles per iteration; `qsa_union_gfx908.cu` is the same
+  attention in HIP C++). The geometry is Loom's: `sparse_qk4` is four
+  local heads of 256 under TP4, `attend_selected4` is four-token
+  blocks, and the indexer keeps 2,048 selected slots per row. The one
+  difference in contract is the cache: Loom stores BF16 K/V today —
+  `decode_bf16_packet` shifts sixteen-bit packets into BF16 — and the
+  fork reads int8 G128 blocks. That quantization is the unified
+  attention's adoption above, already an owner decision, so the two are
+  one item: the cache moves to int8 G128 once, and both the unified and
+  the union kernel read it. None of the three has a gfx908 op test and
+  this project has not measured them. Verdict: adopt once the pipeline
   passes the int8-vllm differential tests on the node, which the unified
   attention qualifies through; until then it is the oracle for Loom's
-  `sparse_qk4` and `attend_selected*`.
+  `sparse_qk4`, `index_*` and `attend_selected*`.
 - **Routing and top-k.** The packed route tiles and the combine are
   verified on gfx908, and the combine preserves the FP32 route order of the
   reference. Contract: logits dtype and the route plan layout. These are
@@ -116,16 +137,31 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
 
 **Blocked on a format or a qualification.**
 
-- **The MoE experts.** The fork's expert measurements are on affine INT4
-  weights with groups of 128, width 2,048, INT8 inputs: the fused route wins
-  at one and sixteen tokens, the grouped 64-row path at 64 and above, even
-  with the route plan computed on each replay. The model's experts are
-  MXFP4; the fork carries `moe_mxfp4_aux` and an expert cache verified on
-  packed IQ2, not MXFP4, and this project's README already records that
-  NemoChonk's MXFP4 experts need their own crossover. The token-count
-  crossover transfers as a shape class; the kernels need MXFP4 instances
-  and a measurement on the model's geometry. This is the largest prefill
-  region, so it is the first blocked item to unblock.
+- **The MoE experts.** The fork has no MXFP4 kernel that runs on MI100:
+  its MXFP4 GEMMs and `moe_mxfp4_aux` target gfx942, gfx950 and gfx1250,
+  and the sort-and-quant kernel says so itself — the FP4 convert-scale
+  instructions are gfx950-only, and on any other target it traps. What
+  runs on MI100 is the HY4 expert path, W4A8 affine: INT8 activations with
+  a per-token FP32 scale, INT4 nibbles with an FP16 scale and zero point
+  per 128 columns, and a G128 INT8 re-quantization of the hidden values
+  between the gate|up and down projections. This project's measurements
+  are on that path, at width 2,048: the fused route (`gfx908_moe_smallm`)
+  wins at one and sixteen tokens, the grouped 64-row path
+  (`gfx908_moe_gemm`) at 64 and above, even with the route plan computed
+  on each replay. The model's experts are a different contract twice
+  over: MXFP4 weights — E2M1 with a power-of-two scale per 32 — against
+  scaled-F16 activations, dotted in F32-accumulating MFMA, with no
+  activation quantization at all. So adoption needs one of two things,
+  and both are owner decisions rather than compiler work. Either the
+  weights are converted on disk from MXFP4 to affine INT4 in groups of
+  128 and the experts' activations are quantized to INT8, which changes
+  the model's numerics in a place it has none today and cannot be exact
+  in general — four 32-element sub-scales do not fit one affine step; or
+  the fork gains a W4A16 MXFP4 instance on gfx908, a new kernel that
+  decodes E2M1 by a table, since the instruction does not exist on the
+  target. The token-count crossover transfers as a shape class either
+  way. This is the largest prefill region, so it is the first blocked
+  item to decide.
 - **The gated-delta recurrence.** The fork carries the chunked
   gated-delta-rule prefill, a split update and a packed BF16 decode, and
   int8-vllm names a GDN attention backend; none has a gfx908 op test, and
@@ -157,5 +193,16 @@ applies with N the vocabulary.
 - Four regions are adopted by default or pending one qualification; two
   are blocked on formats (MXFP4 experts) and on qualification (the
   recurrence); and the two largest prefill costs after the collective, the
-  experts and the recurrence, are exactly the blocked ones. Unblocking the
-  MXFP4 experts is the highest-value single action in Part 0.
+  experts and the recurrence, are exactly the blocked ones.
+- Unblocking the experts is a decision, not a measurement: no MXFP4
+  kernel of the fork runs on MI100, so the choice is between converting
+  the model's experts to the fork's W4A8 affine format, with the numerics
+  that entails, and commissioning a W4A16 MXFP4 kernel on gfx908. Until
+  it is made, Loom's `grouped_mxfp4_*` kernels stay, and the fork's
+  expert kernels are the performance oracle for them at the token counts
+  this project measured.
+- The fork also carries `gfx908_q4_gs32_attn` and `gfx908_q4_gs32_prefill`,
+  a port of int8-vllm's dense paged attention for a four-bit, group-of-32
+  K/V cache. That is a third cache format, neither Loom's BF16 nor the
+  int8 G128 the unified attention reads, so it is not a candidate for
+  this model unless the serving stack's cache format is adopted as well.
