@@ -1106,8 +1106,8 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **79 of 256 task items checked**, 177
-open. Part 0 adds 17 items for the int8-aiter integration, which is now the
+Checklist status after this revision: **79 of 257 task items checked**, 178
+open. Part 0 adds 18 items for the int8-aiter integration, which is now the
 priority and begins with the coverage inventory; one is checked.
 
 ## Current performance gap
@@ -1259,6 +1259,8 @@ product is the candidate beside the unfused and the native kernel.
 - [ ] A compile without a device adopts the default and otherwise falls back to the recorded tables and then to provider priority, keeping the offline path deterministic.
 - [ ] Region-level replacement of multi-dispatch regions by one fused int8-aiter op: norm with quantization, all-reduce with norm and quantization, the packed experts.
 - [ ] Adoption of the custom all-reduce in the TP4 decode path with graph-capture-safe buffers.
+#### Guardrails
+- [ ] A compile-time warning when an expected premade region is auto-fused or generated instead: for a region recognized as attention, the MoE experts, the gated-delta recurrence, the collective or the dense projections, a compile report row and a diagnostic with a stable code name the region, the qualified int8-aiter provider that applied and was not taken, and the reason — a contract or format mismatch, an adapter cost, no device to measure, a measured loss at the shape class, or an explicit waiver. A region with no applicable provider is reported without the warning, and a measured loss cites its record, so only an unexplained miss warns. A waiver is a list keyed by the region's structural hash with a reason and an owner, and the default-adopted kernels of Part 0 may not be waived below the rank of the owner. The diagnostic is gated in CI like the counter gate, so a regression in adoption fails a build rather than a profile review. The warning depends on the matcher recognizing the region: the recurrence and the routing are recognized today, attention and the collective are open items of Phases 4 and 16, and until they close the warning covers the regions the matcher names.
 #### Oracle use
 - [ ] The instruction mix, tile sizes, data-reuse policy and timing of each adopted kernel recorded as oracle evidence for the generated alternative.
 - [ ] The FlyDSL and Triton sources of the fork used as algorithmic evidence for Loom's attention, MoE and GEMM generation.
