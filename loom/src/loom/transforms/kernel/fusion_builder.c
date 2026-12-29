@@ -682,11 +682,15 @@ static iree_status_t loom_kernel_fusion_broadcast(
 // element of a permuted lane, which a subgroup shuffle realizes in registers
 // without storage or a barrier. A reversal names the source lane directly;
 // an xor uses the xor addressing mode with the constant itself.
+// Moves |input| from the source lane to each consuming lane. A reversal and
+// an xor compute their source lane from the lane id; a lane-pure index
+// supplies its own, |source_index| of the index type, which the consumer's
+// body already computed before its load.
 static iree_status_t loom_kernel_fusion_shuffle(
     loom_module_t* module, loom_builder_t* builder,
     const loom_kernel_lane_access_t* access, uint32_t width,
     loom_location_id_t location, loom_value_id_t input,
-    loom_value_id_t* result) {
+    loom_value_id_t source_index, loom_value_id_t* result) {
   const loom_type_t type = loom_module_value_type(module, input);
   const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   const loom_type_t i32_type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
@@ -698,7 +702,17 @@ static iree_status_t loom_kernel_fusion_shuffle(
       builder, loom_kernel_workitem_id_result(lane), index_type, i32_type,
       location, &lane_i32));
   loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-  if (access->permute == LOOM_KERNEL_LANE_PERMUTE_REVERSE) {
+  if (access->permute == LOOM_KERNEL_LANE_PERMUTE_INDEX) {
+    if (source_index == LOOM_VALUE_ID_INVALID) {
+      return iree_make_status(IREE_STATUS_INTERNAL,
+                              "lane-pure exchange without its index");
+    }
+    loom_op_t* cast = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_cast_build(builder, source_index,
+                                               index_type, i32_type, location,
+                                               &cast));
+    source = loom_index_cast_result(cast);
+  } else if (access->permute == LOOM_KERNEL_LANE_PERMUTE_REVERSE) {
     loom_op_t* last = NULL;
     IREE_RETURN_IF_ERROR(loom_scalar_constant_build(
         builder, loom_attr_i64((int64_t)width - 1), i32_type, location, &last));
@@ -724,9 +738,9 @@ static iree_status_t loom_kernel_fusion_shuffle(
   loom_op_t* shuffle = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_subgroup_shuffle_build(
       builder,
-      access->permute == LOOM_KERNEL_LANE_PERMUTE_REVERSE
-          ? LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_INDEX
-          : LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_XOR,
+      access->permute == LOOM_KERNEL_LANE_PERMUTE_XOR
+          ? LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_XOR
+          : LOOM_KERNEL_SUBGROUP_SHUFFLE_MODE_INDEX,
       input, source, loom_scalar_constant_result(lanes), type, location,
       &shuffle));
   *result = loom_kernel_subgroup_shuffle_result(shuffle);
@@ -1386,9 +1400,19 @@ static iree_status_t loom_kernel_fusion_forward(
                                   "invalid forwarding endpoints");
         }
         if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE) {
+          // The consumer's index was computed before its load, so the fused
+          // body already holds it.
+          loom_value_id_t source_index = LOOM_VALUE_ID_INVALID;
+          if (bodies[1].input.permute == LOOM_KERNEL_LANE_PERMUTE_INDEX) {
+            const loom_value_slice_t indices =
+                loom_vector_load_isa(op) ? loom_vector_load_indices(op)
+                                         : loom_view_load_indices(op);
+            IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+                &remap, indices.values[0], &source_index));
+          }
           IREE_RETURN_IF_ERROR(loom_kernel_fusion_shuffle(
               module, builder, &bodies[1].input, width, op->location, value,
-              &value));
+              source_index, &value));
         } else if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ||
                    exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST) {
           IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(

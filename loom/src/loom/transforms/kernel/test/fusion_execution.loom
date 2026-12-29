@@ -1234,6 +1234,196 @@ check.scenario @fused_differing_geometry {
   check.return
 }
 
+amdgpu.target<gfx908> @gather_target
+
+kernel.def target(@gather_target) @lane_write_g() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// Lane-to-lane exchanges through an index that is a function of the lane
+// alone: a gather by lane modulo 32, a capped lane and one fixed lane. On
+// gfx908 each moves the value with one index-mode subgroup shuffle.
+kernel.def target(@gather_target) @gather_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @gather_read_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_g(%left) : (buffer)
+  kernel.launch @gather_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_gather_read(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %two = scalar.constant 2 : i32
+  %mid = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %i32 = index.cast %i : index to i32
+    view.store %i32, %mid[%i] : i32, view<64xi32>
+  }
+  scf.for %j = [%start to %end step %step] {
+    %c32 = index.constant 32 : index
+    %src_lane = index.rem %j, %c32 : index
+    %v = index.cast %src_lane : index to i32
+    %d = scalar.muli %v, %two : i32
+    view.store %d, %out[%j] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @gather_read_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<64xi32>
+    %b = check.generate.fill value(-2) : tensor<64xi32>
+    check.compare<@gather_read_pair, @expected_gather_read>(%a, %b) : (tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<64xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def target(@gather_target) @capped_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c10 = index.constant 10 : index
+  %src_lane = index.min %lane, %c10 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @capped_read_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_g(%left) : (buffer)
+  kernel.launch @capped_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_capped_read(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %two = scalar.constant 2 : i32
+  %mid = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %i32 = index.cast %i : index to i32
+    view.store %i32, %mid[%i] : i32, view<64xi32>
+  }
+  scf.for %j = [%start to %end step %step] {
+    %c10 = index.constant 10 : index
+    %src_lane = index.min %j, %c10 : index
+    %v = index.cast %src_lane : index to i32
+    %d = scalar.muli %v, %two : i32
+    view.store %d, %out[%j] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @capped_read_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<64xi32>
+    %b = check.generate.fill value(-2) : tensor<64xi32>
+    check.compare<@capped_read_pair, @expected_capped_read>(%a, %b) : (tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<64xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def target(@gather_target) @fixed_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src_lane = index.constant 5 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @fixed_read_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_g(%left) : (buffer)
+  kernel.launch @fixed_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_fixed_read(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %two = scalar.constant 2 : i32
+  %mid = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %i32 = index.cast %i : index to i32
+    view.store %i32, %mid[%i] : i32, view<64xi32>
+  }
+  scf.for %j = [%start to %end step %step] {
+    %src_lane = index.constant 5 : index
+    %v = index.cast %src_lane : index to i32
+    %d = scalar.muli %v, %two : i32
+    view.store %d, %out[%j] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @fixed_read_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<64xi32>
+    %b = check.generate.fill value(-2) : tensor<64xi32>
+    check.compare<@fixed_read_pair, @expected_fixed_read>(%a, %b) : (tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<64xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

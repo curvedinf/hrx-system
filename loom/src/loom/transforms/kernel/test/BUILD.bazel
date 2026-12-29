@@ -40,6 +40,7 @@ loom_check_test_suite(
         "launch_fusion_forward.loom-test",
         "launch_fusion_forward_multi.loom-test",
         "launch_fusion_forward_private.loom-test",
+        "launch_fusion_gather.loom-test",
         "launch_fusion_index_arguments.loom-test",
         "launch_fusion_local.loom-test",
         "launch_fusion_loop_fusion.loom-test",

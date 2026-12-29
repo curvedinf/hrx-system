@@ -1,0 +1,391 @@
+// RUN: with-checks emit command-program @index_rem_pair report
+
+// The producer writes each lane's value and the consumer reads the element
+// of lane modulo 32: the upper half of the wave gathers the lower half's
+// values while the lower half reads its own. The index is a function of the
+// lane alone and stays below 32, so it is a gather from a lane of the same
+// workgroup; it is no permutation, and none is needed. Within one wave64
+// subgroup an index-mode shuffle moves the value in registers.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @index_rem() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @index_rem_pair()launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @index_rem(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=6 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The fused body keeps the observable store, reuses the consumer's own index
+// computation and gathers through an index-mode shuffle.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @index_rem() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @index_rem_pair()launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @index_rem(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @index_rem() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @index_rem_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @__launch_fusion_0(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+kernel.def target(@target) @__launch_fusion_0() {
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 1 : index
+  %29 = index.constant 64 : index
+  %30 = index.constant 1 : index
+  %31 = index.constant 1 : index
+  kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
+} launch(%23: buffer, %25: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst$35 = buffer.view %23[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst$35[%lane] : i32, view<64xi32>
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %dst$39 = buffer.view %25[%zero] : buffer -> view<64xi32>
+  %42 = index.cast %src_lane : index to i32
+  %43 = scalar.constant 64 : i32
+  %44, %45 = kernel.subgroup.shuffle<index> %val, %42, %43 : i32, i32, i32
+  %sum = scalar.addi %44, %44 : i32
+  view.store %sum, %dst$39[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @lane_min_pair report
+
+// A minimum with a constant bounds the index the same way: every lane reads
+// lane min(lane, 10), so lanes from ten up all read lane ten's value.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @lane_min() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c10 = index.constant 10 : index
+  %src_lane = index.min %lane, %c10 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @lane_min_pair()launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @lane_min(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=6 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @fixed_lane_pair report
+
+// A constant index is the limit of the proof: every lane reads one fixed
+// lane's value.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @fixed_lane() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src_lane = index.constant 5 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @fixed_lane_pair()launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @fixed_lane(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=6 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @rem_wide_pair report
+
+// Control: the bound exceeds the lanes of the workgroup. A source lane past
+// the last one does not exist, and the exchange keeps its buffer.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @rem_wide() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c128 = index.constant 128 : index
+  %src_lane = index.rem %lane, %c128 : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @rem_wide_pair()launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @rem_wide(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @data_index_pair report
+
+// Control: an index read from memory depends on data, not on the lane alone.
+// The exchange keeps its buffer.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @data_index() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer, %bias: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bias_view = buffer.view %bias[%zero] : buffer -> view<64xi32>
+  %bias_v = view.load %bias_view[%lane] : view<64xi32> -> i32
+  %src_lane = index.cast %bias_v : i32 to index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%src_lane] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @data_index_pair()launch(%a: buffer, %b: buffer, %idx: buffer) {
+  %left, %right, %bias = buffer.assume.noalias %a, %b, %idx : buffer, buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @data_index(%left, %right, %bias) : (buffer, buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The gather's shape on gfx908: the index is the lane masked to 32, the
+// shuffle is one permutation through workgroup storage, and nothing loads
+// the intermediate from global memory.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @gather_fused() {
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 1 : index
+  %29 = index.constant 64 : index
+  %30 = index.constant 1 : index
+  %31 = index.constant 1 : index
+  kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
+} launch(%23: buffer, %25: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst$35 = buffer.view %23[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst$35[%lane] : i32, view<64xi32>
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %dst$39 = buffer.view %25[%zero] : buffer -> view<64xi32>
+  %42 = index.cast %src_lane : index to i32
+  %43 = scalar.constant 64 : i32
+  %44, %45 = kernel.subgroup.shuffle<index> %val, %42, %43 : i32, i32, i32
+  %sum = scalar.addi %44, %44 : i32
+  view.store %sum, %dst$39[%lane] : i32, view<64xi32>
+  kernel.return
+}
+// ----
+CHECK: *v_and_b32_src0_inline %val, 31*
+CHECK-COUNT-1: *ds_bpermute_b32*
+CHECK-COUNT-2: *global_store_dword_saddr*
+CHECK-NOT: *global_load*
+CHECK-NOT: *s_barrier*

@@ -68,6 +68,11 @@ typedef enum loom_kernel_lane_permute_e {
   LOOM_KERNEL_LANE_PERMUTE_NONE = 0,
   LOOM_KERNEL_LANE_PERMUTE_REVERSE,
   LOOM_KERNEL_LANE_PERMUTE_XOR,
+  // The index is a function of the local-x lane alone and of non-negative
+  // constants, and is provably below |permute_offset| for every lane. Any
+  // such index is a gather from another lane of the same workgroup; it need
+  // not be a permutation.
+  LOOM_KERNEL_LANE_PERMUTE_INDEX,
 } loom_kernel_lane_permute_t;
 
 typedef struct loom_kernel_lane_access_t {
@@ -75,7 +80,8 @@ typedef struct loom_kernel_lane_access_t {
   // Permutation of the local-x lane in |index|, or NONE for the identity.
   // Set only beside LOOM_KERNEL_LANE_INDEX_LOCAL_X.
   loom_kernel_lane_permute_t permute;
-  // The reversal constant or the xor constant of |permute|.
+  // The reversal constant, the xor constant, or for a lane-pure index the
+  // exclusive bound of |permute|.
   uint32_t permute_offset;
   uint16_t parameter;
   loom_scalar_type_t element;

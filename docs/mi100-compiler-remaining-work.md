@@ -603,6 +603,29 @@ test. No end-to-end performance claim is made in this revision.
   reference. No speedup has been measured on hardware. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_assumed_buffers`,
   plus the `chained_stages` scenario of `fusion_execution_test` (device).
+- **Phase 7 arbitrary lane-to-lane exchanges:** the shuffle recognized two
+  permutations of the lane range, a reversal and an xor with a constant, and
+  proved each a bijection over the launch width. An index-mode subgroup
+  shuffle gathers from any lane, so it needs less: that the index be a
+  function of the local lane alone and of non-negative constants, and that
+  it stay below a known bound for every lane whatever the launch width. The
+  lane-access proof now yields such a bound for a constant, for a remainder
+  by a positive constant, an op defined for non-negative values only, and
+  for a minimum of two bounded values; a kernel argument, a loaded value or
+  any other operation leaves the proof. The classification accepts the
+  exchange when the bound is at most the workgroup's lanes and the target
+  promotion holds as before, and the builder emits the shuffle in index mode
+  with the consumer's own index, which the fused body computed before the
+  load. A consumer reading the element of lane modulo 32, the upper half of
+  a wave gathering the lower half's values, of lane min(lane, 10) or of one
+  fixed lane each fuse to one dispatch with the intermediate's argument
+  gone, and lower on gfx908 to one `ds_bpermute_b32` with no barrier and no
+  global load. A remainder by 128 in a 64-lane workgroup and an index read
+  from memory both keep the memory exchange. On an MI100 the three fused
+  kernels produced bitwise-equal results to their references. No speedup has
+  been measured on hardware. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_gather`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 loop-contraction recognition:** a kernel that computes one row
   of a matrix-vector product, a loop that multiplies the activation by a
   weight row and accumulates, was filed as row-elementwise work, the class
@@ -801,7 +824,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **71 of 239 task items checked**, 168
+Checklist status after this revision: **72 of 239 task items checked**, 167
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -944,10 +967,13 @@ are deliberately retained, and general epilogue inlining stays open.
 The implemented broadcast cases, the workgroup-uniform reduction forward, the
 LDS lifetime sharing between the bodies of a vertical fusion, the seam's
 barrier minimization, the subgroup shuffle for reversed and xor-permuted
-exchanges and the workgroup-local intermediate for private materialized
-exchanges cover a limited subset of possible exchanges.
+exchanges, the index-mode shuffle for any index that is a function of the
+lane alone below a known bound and the workgroup-local intermediate for
+private materialized exchanges cover a limited subset of possible exchanges.
+An index whose bound depends on the launch width, one that is read from
+memory or one that crosses workgroups still keeps its buffer.
 
-- [ ] Arbitrary lane-to-lane exchange recognition.
+- [x] Arbitrary lane-to-lane exchange recognition.
 - [x] Shuffle and permutation selection.
 - [x] General reduction-result forwarding.
 - [x] Vector-valued subgroup exchanges.

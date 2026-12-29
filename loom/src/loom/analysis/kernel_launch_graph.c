@@ -1220,6 +1220,69 @@ static loom_kernel_lane_permute_t loom_launch_lane_permute(
   return permute;
 }
 
+// Yields an exclusive upper bound of |value| when the value is a function of
+// the local-x lane alone and of non-negative constants, and the bound holds
+// for every lane whatever the launch width. A lane id on its own has no
+// bound. A kernel argument, a loaded value or any other operation leaves the
+// proof, as does a negative constant: the remainder op is defined for
+// non-negative values only.
+static bool loom_launch_lane_index_bound(const loom_module_t* module,
+                                         loom_value_id_t value, uint8_t depth,
+                                         uint64_t* out_bound) {
+  if (depth == 0) {
+    return false;
+  }
+  const loom_value_t* definition = loom_module_value(module, value);
+  if (!definition || loom_value_is_block_arg(definition)) {
+    return false;
+  }
+  const loom_op_t* def = loom_launch_defining_op(definition);
+  if (!def) {
+    return false;
+  }
+  if (loom_kernel_workitem_id_isa(def)) {
+    *out_bound = UINT64_MAX;
+    return loom_kernel_workitem_id_dimension(def) == LOOM_KERNEL_DIMENSION_X;
+  }
+  if (loom_index_constant_isa(def)) {
+    const int64_t constant = loom_attr_as_i64(loom_index_constant_value(def));
+    if (constant < 0) {
+      return false;
+    }
+    *out_bound = (uint64_t)constant + 1;
+    return true;
+  }
+  const uint8_t inner = (uint8_t)(depth - 1);
+  if (loom_index_rem_isa(def)) {
+    const loom_op_t* divisor = loom_launch_defining_op(loom_module_value(
+        module, loom_index_rem_rhs(def)));
+    if (!divisor || !loom_index_constant_isa(divisor)) {
+      return false;
+    }
+    const int64_t count = loom_attr_as_i64(loom_index_constant_value(divisor));
+    uint64_t lhs = 0;
+    if (count <= 0 ||
+        !loom_launch_lane_index_bound(module, loom_index_rem_lhs(def), inner,
+                                      &lhs)) {
+      return false;
+    }
+    *out_bound = (uint64_t)count;
+    return true;
+  }
+  if (loom_index_min_isa(def)) {
+    uint64_t lhs = 0, rhs = 0;
+    if (!loom_launch_lane_index_bound(module, loom_index_min_lhs(def), inner,
+                                      &lhs) ||
+        !loom_launch_lane_index_bound(module, loom_index_min_rhs(def), inner,
+                                      &rhs)) {
+      return false;
+    }
+    *out_bound = iree_min(lhs, rhs);
+    return true;
+  }
+  return false;
+}
+
 loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
     bool store) {
@@ -1309,6 +1372,18 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
             loom_launch_lane_permute(module, id, &access.permute_offset);
         if (access.permute != LOOM_KERNEL_LANE_PERMUTE_NONE) {
           access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+        } else {
+          // Any other index that is a function of the lane alone and stays
+          // below a known bound gathers from a lane of the same workgroup.
+          uint64_t bound = 0;
+          if (loom_launch_lane_index_bound(module, indices.values[0],
+                                           LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH,
+                                           &bound) &&
+              bound != UINT64_MAX && bound <= UINT32_MAX) {
+            access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+            access.permute = LOOM_KERNEL_LANE_PERMUTE_INDEX;
+            access.permute_offset = (uint32_t)bound;
+          }
         }
       }
     }
@@ -3066,6 +3141,10 @@ void loom_kernel_launch_classify_pair(
     const bool permute_permutes_range =
         consumer.permute == LOOM_KERNEL_LANE_PERMUTE_REVERSE
             ? consumer.permute_offset + 1 == threads[0]
+        : consumer.permute == LOOM_KERNEL_LANE_PERMUTE_INDEX
+            // A gather, not a permutation: every source lane must exist.
+            ? consumer.permute_offset != 0 &&
+                  consumer.permute_offset <= threads[0]
             : consumer.permute == LOOM_KERNEL_LANE_PERMUTE_XOR &&
                   consumer.permute_offset < threads[0] &&
                   threads[0] != 0 && (threads[0] & (threads[0] - 1)) == 0;
