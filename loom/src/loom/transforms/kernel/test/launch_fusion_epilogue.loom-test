@@ -1,0 +1,170 @@
+// RUN: with-checks pass launch-fusion
+
+// An activation, a bias, a scaling and a residual add in the consumer, each
+// reading a buffer of its own besides the intermediate. The forwarded value
+// feeds the activation directly and the epilogue stays in registers.
+
+kernel.def @square_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %t = scalar.mulf %v, %v : f32
+  view.store %t, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @epilogue_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %bias: buffer, %scale: buffer, %res: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %bv = buffer.view %bias[%zero] : buffer -> view<64xf32>
+  %sv = buffer.view %scale[%zero] : buffer -> view<64xf32>
+  %rv = buffer.view %res[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<64xf32> -> f32
+  %a = scalar.expf %x : f32
+  %bias_v = view.load %bv[%lane] : view<64xf32> -> f32
+  %shifted = scalar.addf %a, %bias_v : f32
+  %scale_v = view.load %sv[%lane] : view<64xf32> -> f32
+  %scaled = scalar.mulf %shifted, %scale_v : f32
+  %res_v = view.load %rv[%lane] : view<64xf32> -> f32
+  %y = scalar.addf %scaled, %res_v : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @epilogue() launch(%a: buffer, %mid: buffer, %bias: buffer, %scale: buffer, %res: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @square_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @epilogue_read(%middle, %bias, %scale, %res, %right) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+// The activation consumes the producer's value; the intermediate's reload
+// survives only in the original consumer, while the epilogue's own loads do.
+CHECK: *%a = scalar.expf %t : f32*
+CHECK-COUNT-1: *view.load %src*[%lane*] : view<64xf32> -> f32*
+CHECK-COUNT-2: *view.load %bv*[%lane*] : view<64xf32> -> f32*
+CHECK-COUNT-2: *view.load %sv*[%lane*] : view<64xf32> -> f32*
+CHECK-COUNT-2: *view.load %rv*[%lane*] : view<64xf32> -> f32*
+CHECK-COUNT-2: *%y = scalar.addf %scaled, %res_v : f32*
+CHECK-NOT: *kernel.barrier*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// A normalization epilogue after a workgroup reduction: the producer reduces
+// a sum of squares and the consumer scales its own input by the reciprocal
+// root of the forwarded sum.
+
+kernel.def @sum_of_squares() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %sq = scalar.mulf %v, %v : f32
+  %sum = kernel.workgroup.reduce<addf> %sq : f32
+  view.store %sum, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @normalize_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %x: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %xv = buffer.view %x[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %mean = view.load %src[0] : view<1xf32> -> f32
+  %inv = scalar.rsqrtf %mean : f32
+  %value = view.load %xv[%lane] : view<64xf32> -> f32
+  %y = scalar.mulf %value, %inv : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @normalize() launch(%a: buffer, %mid: buffer, %x: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @sum_of_squares(%left, %middle) : (buffer, buffer)
+  kernel.launch @normalize_read(%middle, %x, %right) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK: *%inv = scalar.rsqrtf %sum : f32*
+CHECK-COUNT-1: *view.load %src*[0] : view<1xf32> -> f32*
+CHECK-COUNT-2: *view.load %xv*[%lane*] : view<64xf32> -> f32*
+CHECK-NOT: *kernel.barrier*
+
+// ====
+// RUN: with-checks emit command-program @quantize_pair report
+
+// A quantization and packing epilogue on vectors through a private
+// intermediate: the consumer quantizes the producer's scaled values against a
+// threshold table of its own and packs the codes. The intermediate's store
+// and load disappear with the allocation.
+
+kernel.def @scaled_write() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xf32>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf32>
+  %value = vector.load %in[0] : view<4xf32> -> vector<4xf32>
+  %scaled = vector.mulf %value, %value : vector<4xf32>
+  vector.store %scaled, %mid[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+kernel.def @quantize_read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xf32>, %thresholds: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %thr = buffer.view %thresholds[%zero] : buffer -> view<3xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xi8>
+  %table = vector.load %thr[0] : view<3xf32> -> vector<3xf32>
+  %value = vector.load %mid[0] : view<4xf32> -> vector<4xf32>
+  %codes = vector.table.quantize %value, %table {nan = zero, tie = lower} : vector<4xf32>, vector<3xf32> -> vector<4xi8>
+  %packed = vector.bitpack<2> %codes : vector<4xi8> -> vector<1xi8>
+  vector.store %packed, %out[0] : vector<1xi8>, view<1xi8>
+  kernel.return
+}
+
+command.def public @quantize_pair() launch(%input: buffer, %thresholds: buffer, %output: buffer) {
+  %bytes = index.constant 16 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(16) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<4xf32>
+  kernel.launch @scaled_write(%input, %mid_view) : (buffer, view<4xf32>)
+  kernel.launch @quantize_read(%mid_view, %thresholds, %output) : (view<4xf32>, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=5 * forward_count=1 * elided_stores=1 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *transient: none*

@@ -418,6 +418,28 @@ test. No end-to-end performance claim is made in this revision.
   is not selected, and a constant that leaves the lane range unpermuted keeps
   the memory exchange. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_shuffle`.
+- **Phase 6 epilogue fusion:** the general register forward refused a single
+  scalar binding unless a vector was involved, so a consumer that loaded a
+  bias, a scale or a residual of its own next to the intermediate could never
+  forward and its epilogue went through memory. A single scalar binding is as
+  sound as several under the conditions the path already checks: identical
+  geometry, a matching footprint, every other read of a producer-written
+  buffer bound and no consumer store into one. Relaxing it keeps an
+  activation, bias, scaling and residual epilogue in registers, lets a
+  normalization consume a forwarded workgroup reduction through `rsqrt`, and
+  with the private intermediate elided feeds a `vector.table.quantize` and
+  `vector.bitpack` epilogue straight from the producer's vector. Two hazards
+  surfaced while relaxing it and are now guards with regression fixtures: a
+  consumer that stores into a buffer the producer also writes would interleave
+  its store with other workitems' producer writes once the launch boundary is
+  gone, so such a pair keeps the memory exchange and its barrier; and a
+  lane-varying store to one element that every lane reads must not be
+  forwarded, since forwarding hands each lane its own value where the reload
+  picked a winner, so a binding between two constant elements now requires a
+  workgroup-uniform store. The first fusion example, a workgroup-indexed copy
+  chain, now forwards and its golden changed accordingly. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_epilogue`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_write_conflict`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -520,7 +542,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **60 of 239 task items checked**, 179
+Checklist status after this revision: **63 of 239 task items checked**, 176
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -639,8 +661,10 @@ hardware captures.
 
 **Status — Partial, critical remaining work**
 
-The current implementation supports narrow scalar forwarding proofs. It
-deliberately retains observable producer stores.
+Register forwarding covers scalar and vector pairs with identical footprints,
+epilogues that read buffers of their own, bodies that stage through private
+workgroup storage and exact conversion round trips. Observable producer stores
+are deliberately retained, and general epilogue inlining stays open.
 
 - [x] General vector store-to-load forwarding.
 - [x] Multiple forwarded values between kernels.
@@ -650,9 +674,9 @@ deliberately retains observable producer stores.
 - [ ] General epilogue inlining.
 - [x] Conversion folding across kernel boundaries.
 - [x] Precision-aware forwarding through reduced-width storage.
-- [ ] General activation, bias, scaling and residual fusion.
-- [ ] Normalization and reduction epilogue fusion.
-- [ ] Quantization and packing fusion.
+- [x] General activation, bias, scaling and residual fusion.
+- [x] Normalization and reduction epilogue fusion.
+- [x] Quantization and packing fusion.
 
 ### Phase 7. Subgroup and LDS fusion
 

@@ -64,7 +64,7 @@ kernel.def @consume() {
 }
 
 command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) launch() {
-  kernel.launch @__launch_fusion_0(%input, %mid, %mid, %output) : (buffer, buffer, buffer, buffer)
+  kernel.launch @__launch_fusion_0(%input, %mid, %output) : (buffer, buffer, buffer)
   command.return
 }
 
@@ -76,23 +76,19 @@ kernel.def @__launch_fusion_0() {
   %29 = index.constant 1 : index
   %30 = index.constant 1 : index
   kernel.launch.config workgroups(%25, %26, %27) workgroup_size(%28, %29, %30) : index
-} launch(%21: buffer, %22: buffer, %23: buffer, %24: buffer) {
+} launch(%21: buffer, %22: buffer, %24: buffer) {
   %origin$31 = index.constant 0 : offset
   %group$32 = kernel.workitem.id<x> : index
-  %in$33 = buffer.view %21[%origin$31] : buffer -> view<64xi32>
+  %in = buffer.view %21[%origin$31] : buffer -> view<64xi32>
   %out$34 = buffer.view %22[%origin$31] : buffer -> view<64xi32>
-  %value$35 = view.load %in$33[%group$32] : view<64xi32> -> i32
-  view.store %value$35, %out$34[%group$32] : i32, view<64xi32>
-  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %value = view.load %in[%group$32] : view<64xi32> -> i32
+  view.store %value, %out$34[%group$32] : i32, view<64xi32>
   %origin$36 = index.constant 0 : offset
   %group$37 = kernel.workitem.id<x> : index
-  %in$38 = buffer.view %23[%origin$36] : buffer -> view<64xi32>
   %out$39 = buffer.view %24[%origin$36] : buffer -> view<64xi32>
-  %value$40 = view.load %in$38[%group$37] : view<64xi32> -> i32
-  view.store %value$40, %out$39[%group$37] : i32, view<64xi32>
+  view.store %value, %out$39[%group$37] : i32, view<64xi32>
   kernel.return
 }
-
 // ====
 // RUN: pass launch-fusion
 

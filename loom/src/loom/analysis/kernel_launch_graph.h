@@ -119,6 +119,13 @@ typedef struct loom_kernel_memory_endpoint_t {
   uint64_t byte_count;
   // Zero-based position among top-level memory operations in the body block.
   uint16_t ordinal;
+  // True when any index of the access derives from a workitem or workgroup
+  // id, so different lanes address different elements. False covers both a
+  // static literal and an index computed from constants alone.
+  bool lane_varying_index;
+  // For a scalar store, true when its stored value is workgroup-uniform by
+  // contract, so every lane of a workgroup stores the same value.
+  bool uniform_value;
 } loom_kernel_memory_endpoint_t;
 
 // Storage used for the producer-consumer transfer.

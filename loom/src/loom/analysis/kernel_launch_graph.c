@@ -1159,6 +1159,39 @@ static bool loom_launch_endpoint_kind(const loom_module_t* module,
   }
 }
 
+static bool loom_launch_store_value_workgroup_uniform(
+    const loom_module_t* module, const loom_op_t* store);
+
+// True when an index value derives from a workitem or workgroup id, through
+// casts and arithmetic, so that different lanes address different elements.
+// Unresolved values count as varying.
+static bool loom_launch_index_depends_on_lane(const loom_module_t* module,
+                                              loom_value_id_t value,
+                                              uint8_t depth) {
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (def == NULL) {
+    return true;
+  }
+  if (loom_kernel_workitem_id_isa(def) ||
+      loom_kernel_workitem_dispatch_id_isa(def) ||
+      loom_kernel_workgroup_id_isa(def)) {
+    return true;
+  }
+  if (depth == 0) {
+    return true;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (operands[i] != LOOM_VALUE_ID_INVALID &&
+        loom_launch_index_depends_on_lane(module, operands[i],
+                                          (uint8_t)(depth - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
                                         const loom_block_t* block,
                                         const loom_op_t* op) {
@@ -1260,9 +1293,20 @@ static void loom_launch_record_endpoint(loom_launch_summary_context_t* context,
     }
     summary->memory_endpoints = endpoints;
   }
+  bool lane_varying = false;
+  for (iree_host_size_t i = 0; i < indices.count; ++i) {
+    lane_varying |= loom_launch_index_depends_on_lane(
+        context->module, indices.values[i],
+        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+  }
+  const bool uniform_value =
+      store && loom_view_store_isa(op) &&
+      loom_launch_store_value_workgroup_uniform(context->module, op);
   ((loom_kernel_memory_endpoint_t*)
        summary->memory_endpoints)[summary->memory_endpoint_count++] =
       (loom_kernel_memory_endpoint_t){
+          .lane_varying_index = lane_varying,
+          .uniform_value = uniform_value,
           .key_hash = key_hash,
           .layout_hash = layout_hash,
           .index_hash = index_hash,
@@ -2054,9 +2098,6 @@ void loom_kernel_launch_classify_pair(
         for (uint16_t q = 0; q < second->body.memory_endpoint_count; ++q) {
           const loom_kernel_memory_endpoint_t* consumer =
               &second->body.memory_endpoints[q];
-          if (consumer->store) {
-            continue;
-          }
           bool depends_on_producer = false;
           for (uint16_t p = 0; p < first->arguments.count; ++p) {
             if (!first->body.write_parameters[p]) {
@@ -2072,6 +2113,15 @@ void loom_kernel_launch_classify_pair(
           }
           if (!depends_on_producer) {
             continue;
+          }
+          if (consumer->store) {
+            // The consumer writes a buffer the producer also writes. With the
+            // launch boundary gone, this workitem's store interleaves with
+            // other workitems' producer stores to the same buffer, and the
+            // original program's final contents are not preserved. Keep the
+            // synchronization boundary.
+            all_forwarded = false;
+            break;
           }
           const loom_kernel_memory_endpoint_t* producer = NULL;
           for (uint16_t p = 0; p < first->body.memory_endpoint_count; ++p) {
@@ -2090,6 +2140,15 @@ void loom_kernel_launch_classify_pair(
             producer = candidate;
           }
           if (producer == NULL) {
+            all_forwarded = false;
+            break;
+          }
+          // A store and a load that both address one constant element meet in
+          // every lane. Forwarding then hands each lane its own stored value,
+          // which is the reloaded value only when the store is workgroup-
+          // uniform; otherwise the original's reload picks a winner.
+          if (threads[0] > 1 && !producer->lane_varying_index &&
+              !consumer->lane_varying_index && !producer->uniform_value) {
             all_forwarded = false;
             break;
           }
@@ -2113,8 +2172,12 @@ void loom_kernel_launch_classify_pair(
       // same SSA value to each load is the redundant-load elimination. Only
       // an ambiguous producer *store* footprint is unsafe; duplicate consumer
       // loads of one store are intentionally retained as separate bindings.
-      if (all_forwarded && binding_count != 0 &&
-          (binding_count > 1 || any_vector)) {
+      // A single scalar binding is as sound as several: the geometry is
+      // identical, the footprint matches, every other read of a producer-
+      // written buffer is bound and the consumer stores into none of them.
+      // It is what lets a consumer with its own bias, scale or residual
+      // loads keep an epilogue in registers.
+      if (all_forwarded && binding_count != 0) {
         out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
         out->scope = LOOM_KERNEL_DEPENDENCY_WORKITEM;
         out->exchange = any_vector ? LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER

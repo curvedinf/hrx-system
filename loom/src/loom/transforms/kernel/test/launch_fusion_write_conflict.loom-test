@@ -1,0 +1,161 @@
+// RUN: with-checks pass launch-fusion
+
+// The consumer stores into a buffer the producer also writes, at another
+// index. With the launch boundary gone, this workitem's store would interleave
+// with other workitems' producer stores, and the original program's final
+// contents would not be preserved. The pair keeps the memory exchange and the
+// workgroup barrier between the two bodies.
+
+kernel.def @two_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %z: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %zs = buffer.view %z[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  view.store %v, %dst[%lane] : i32, view<64xi32>
+  view.store %v, %zs[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @shift_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %z: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %one = index.constant 1 : index
+  %lane = kernel.workitem.id<x> : index
+  %next = index.add %lane, %one : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %zs = buffer.view %z[%zero] : buffer -> view<64xi32>
+  %x = view.load %src[%lane] : view<64xi32> -> i32
+  view.store %x, %zs[%next] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @write_conflict() launch(%a: buffer, %mid: buffer, %z: buffer, %b: buffer) {
+  %left, %middle, %zed, %right = buffer.assume.noalias %a, %mid, %z, %b : buffer, buffer, buffer, buffer
+  kernel.launch @two_write(%left, %middle, %zed) : (buffer, buffer, buffer)
+  kernel.launch @shift_write(%middle, %zed, %right) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+// The consumer reloads the intermediate behind the barrier.
+CHECK-COUNT-2: *view.load %src*[%lane*] : view<64xi32> -> i32*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-2: *view.store %x, %zs*[%next] : i32, view<64xi32>*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// Every lane stores its own value to one element and every lane reads that
+// element back. The reload picks a winner; forwarding would hand each lane
+// its own value instead. The pair keeps the memory exchange.
+
+kernel.def @racy_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @uniform_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<1xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[0] : view<1xf32> -> f32
+  %lane_i = index.cast %lane : index to i32
+  %lane_v = scalar.sitofp %lane_i : i32 to f32
+  %y = scalar.addf %x, %lane_v : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @racy_uniform() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @racy_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @uniform_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-2: *view.load %src*[0] : view<1xf32> -> f32*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// Control: the same consumer, storing into a buffer the producer does not
+// write. Both of its loads of producer-written buffers are forwarded, so
+// nothing it reads from memory depends on another workitem's producer part.
+
+kernel.def @two_write_control() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %z: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %zs = buffer.view %z[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  view.store %v, %dst[%lane] : i32, view<64xi32>
+  view.store %v, %zs[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @separate_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %z: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %zs = buffer.view %z[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %x = view.load %src[%lane] : view<64xi32> -> i32
+  %w = view.load %zs[%lane] : view<64xi32> -> i32
+  %sum = scalar.addi %x, %w : i32
+  view.store %sum, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @separate_output() launch(%a: buffer, %mid: buffer, %z: buffer, %b: buffer) {
+  %left, %middle, %zed, %right = buffer.assume.noalias %a, %mid, %z, %b : buffer, buffer, buffer, buffer
+  kernel.launch @two_write_control(%left, %middle, %zed) : (buffer, buffer, buffer)
+  kernel.launch @separate_write(%middle, %zed, %right) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %zed, %right) : (buffer, buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+// Both reloads survive only in the original consumer.
+CHECK-COUNT-1: *view.load %src*[%lane*] : view<64xi32> -> i32*
+CHECK-COUNT-1: *view.load %zs*[%lane*] : view<64xi32> -> i32*
+CHECK: *%sum = scalar.addi %v, %v : i32*
+CHECK-NOT: *kernel.barrier*
