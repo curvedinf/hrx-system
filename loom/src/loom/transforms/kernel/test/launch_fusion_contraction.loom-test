@@ -515,9 +515,9 @@ CHECK: *"second_contraction":"k=256 activation=0 weights=1 rows=lane"*
 
 // Recognition across differing geometry: a projection with 64 output rows
 // and one with 128 read the same activation over the same reduction
-// dimension. Their grids differ, and the pair still co-schedules in one
-// launch of three workgroups. The recognition does not yet change the
-// bodies: each reads the activation inside its own loop.
+// dimension. Their grids differ, which the recognition accepts on its own;
+// because both grids are one-dimensional, the pair also fuses its loops,
+// as the fixture on fused loops shows.
 
 kernel.def @project_narrow_rows() {
   %one = index.constant 1 : index
@@ -588,7 +588,8 @@ command.def public @projections_differing() launch(%act: buffer, %w1: buffer, %w
 // ----
 CHECK: *kind=horizontal reason=none first_idiom=loop-contraction second_idiom=loop-contraction match=loop-contraction-chain *
 CHECK: *grids=1x1x1,2x1x1 * shared_projection=true
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[3, 1, 1]
+CHECK: *exchange=7 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
 
 // ====
 // RUN: with-checks emit command-program @projections_separate report

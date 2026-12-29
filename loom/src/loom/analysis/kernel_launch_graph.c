@@ -2602,15 +2602,23 @@ static bool loom_launch_endpoint_argument_equal(
 }
 
 // True when the two contractions of a shared projection may run as one loop:
-// the same workgroup geometry, so each lane computes the same row of both,
-// and loops of the same constant bounds, step and number of carried values
-// whose bodies are straight-line and only load and compute.
+// the same workgroup size, so a lane computes the same row of both, loops
+// of the same constant bounds and step whose bodies are straight-line and
+// only load and compute, and either the same grid or one-dimensional grids,
+// where the workgroups the two launches share run the fused loop and the
+// rest run the larger projection alone.
 static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
                                    const loom_kernel_launch_site_t* second,
                                    const loom_target_workgroup_size_t* a,
                                    const loom_target_workgroup_size_t* b) {
   const loom_kernel_body_summary_t* p = &first->body;
   const loom_kernel_body_summary_t* q = &second->body;
+  const loom_target_dispatch_workgroup_count_t ga = first->workgroup_count;
+  const loom_target_dispatch_workgroup_count_t gb = second->workgroup_count;
+  const bool same_grid =
+      ga.x == gb.x && ga.y == gb.y && ga.z == gb.z;
+  const bool one_dimensional =
+      ga.y == 1 && ga.z == 1 && gb.y == 1 && gb.z == 1;
   // The loops may carry different numbers of values, as a loop that already
   // fused two projections carries two accumulators; the fused loop carries
   // them all, within what a candidate can bind.
@@ -2622,9 +2630,7 @@ static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
              LOOM_KERNEL_FUSION_MAX_FORWARDS &&
          p->contraction_body_straight && q->contraction_body_straight &&
          a->x == b->x && a->y == b->y && a->z == b->z &&
-         first->workgroup_count.x == second->workgroup_count.x &&
-         first->workgroup_count.y == second->workgroup_count.y &&
-         first->workgroup_count.z == second->workgroup_count.z;
+         (same_grid || one_dimensional);
 }
 
 // True when two independent contractions are projections of one activation:

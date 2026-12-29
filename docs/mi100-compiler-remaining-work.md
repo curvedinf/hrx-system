@@ -674,10 +674,30 @@ test. No end-to-end performance claim is made in this revision.
   same constant as a shared load, no speedup has been measured on hardware,
   and the scope is straight-line loop bodies reading kernel parameters: the
   staged production kernel, guarded and staging through workgroup storage,
-  does not qualify, and projections whose output rows differ in number
-  dispatch different workgroups per row and need a mixed form that "Differing
-  output geometry with common reduction dimensions" still lacks. Tests:
+  does not qualify. Projections whose output rows differ in number are the
+  subject of the next note. Tests:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_loop_fusion`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 8 differing output geometry with common reduction dimensions:** a
+  projection with 64 output rows and one with 128 read the same activation
+  over the same reduction dimension, but their grids differ, and loop
+  fusion required one geometry. With one-dimensional grids the fused kernel
+  now dispatches in the larger grid and branches on the workgroup id: the
+  workgroups the two launches share compute a row of both and run the fused
+  loop, and the workgroups beyond the smaller grid run the larger
+  projection's own loop as it was. Each body keeps its own row mapping, the
+  larger projection still receives the activation for its lone branch, so
+  the entry keeps six arguments, and the report counts the spared
+  activation loads over the shared workgroups alone. The order of the pair
+  decides which body the lone branch holds, and both orders fuse. When the
+  larger projection spreads its rows over a second grid dimension the
+  workgroups do not line up one to one, and the pair keeps the combined
+  grid. On gfx908 the fused kernel lowers to a workgroup-id guard between
+  the fused loop and the single one, with no barrier. On an MI100 the fused
+  kernel produced bitwise-equal results to a reference computing both
+  projections separately. No speedup has been measured on hardware. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_loop_fusion`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
@@ -781,7 +801,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **70 of 239 task items checked**, 169
+Checklist status after this revision: **71 of 239 task items checked**, 168
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -951,7 +971,7 @@ to production projection geometry remains outstanding.
 - [x] Shared weight decoding and dequantization.
 - [x] Reuse of computed quantization scales.
 - [x] Fusion involving three or more operations.
-- [ ] Differing output geometry with common reduction dimensions.
+- [x] Differing output geometry with common reduction dimensions.
 - [ ] Cache-aware selection between staging and independent loads.
 - [ ] General competition among separate, combined-grid and computationally fused implementations.
 

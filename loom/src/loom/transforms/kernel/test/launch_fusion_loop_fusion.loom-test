@@ -953,3 +953,675 @@ CHECK-COUNT-12: *v_mul_f32*
 CHECK-COUNT-12: *v_add_f32*
 CHECK-COUNT-2: *global_store_dword_saddr*
 CHECK-NOT: *s_barrier*
+
+// ====
+// RUN: with-checks emit command-program @projections_differing report
+
+// A projection with 64 output rows and one with 128 read the same
+// activation over the same reduction dimension. Their one-dimensional grids
+// differ, so the fused kernel dispatches in the larger one: the workgroup
+// the two launches share runs both as one loop, and the other runs the
+// larger projection alone. The larger projection still reads the activation
+// in its own branch, so its argument stays.
+
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+
+kernel.def @proj_wide() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+
+command.def public @projections_differing() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @proj_first(%a, %p, %r) : (buffer, buffer, buffer)
+  kernel.launch @proj_wide(%a, %q, %s) : (buffer, buffer, buffer)
+  command.return
+}
+
+
+// ----
+CHECK: *kind=horizontal reason=none * fused=true * exchange=7 *grids=1x1x1,2x1x1 *
+// Only the shared workgroup's activation loads are spared.
+CHECK: *potential_load_bytes_saved=65536 *
+CHECK: *shared_projection=true
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+
+// ====
+// RUN: pass launch-fusion
+
+// The shared workgroup's branch holds both preparations and the fused loop;
+// the other branch holds the larger projection's loop as it was.
+
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+
+kernel.def @proj_wide() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+
+command.def public @projections_differing() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @proj_first(%a, %p, %r) : (buffer, buffer, buffer)
+  kernel.launch @proj_wide(%a, %q, %s) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @proj_wide() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @projections_differing() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%a, %p, %r, %a, %q, %s) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %67 = index.constant 2 : index
+  %68 = index.constant 1 : index
+  %69 = index.constant 1 : index
+  %70 = index.constant 64 : index
+  %71 = index.constant 1 : index
+  %72 = index.constant 1 : index
+  kernel.launch.config workgroups(%67, %68, %69) workgroup_size(%70, %71, %72) : index
+} launch(%61: buffer, %62: buffer, %63: buffer, %64: buffer, %65: buffer, %66: buffer) {
+  %73 = kernel.workgroup.id<x> : index
+  %74 = index.constant 1 : index
+  %75 = index.cmp ult, %73, %74 : index
+  scf.if %75 {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a$82 = buffer.view %61[%zero] : buffer -> view<256xf32>
+    %weights$83 = buffer.view %62[%zero] : buffer -> view<16384xf32>
+    %o$84 = buffer.view %63[%zero] : buffer -> view<64xf32>
+    %row_base$85 = index.mul %row, %limit : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %a$90 = buffer.view %64[%zero] : buffer -> view<256xf32>
+    %weights$91 = buffer.view %65[%zero] : buffer -> view<32768xf32>
+    %o$92 = buffer.view %66[%zero] : buffer -> view<128xf32>
+    %row_base$93 = index.mul %row_all, %limit : index
+    %97, %98 = scf.for %94 = [%start to %limit step %step](%95 = %zero_f : f32, %96 = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a$82[%94] : view<256xf32> -> f32
+      %widx$100 = index.add %row_base$85, %94 : index
+      %wv$101 = view.load %weights$83[%widx$100] : view<16384xf32> -> f32
+      %p$102 = scalar.mulf %x, %wv$101 : f32
+      %next$103 = scalar.addf %95, %p$102 : f32
+      %widx$104 = index.add %row_base$93, %94 : index
+      %wv$105 = view.load %weights$91[%widx$104] : view<32768xf32> -> f32
+      %p$106 = scalar.mulf %x, %wv$105 : f32
+      %next$107 = scalar.addf %96, %p$106 : f32
+      scf.yield %next$103, %next$107 : f32, f32
+    }
+    view.store %97, %o$84[%row] : f32, view<64xf32>
+    view.store %98, %o$92[%row_all] : f32, view<128xf32>
+  } else {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a = buffer.view %64[%zero] : buffer -> view<256xf32>
+    %weights = buffer.view %65[%zero] : buffer -> view<32768xf32>
+    %o = buffer.view %66[%zero] : buffer -> view<128xf32>
+    %row_base = index.mul %row_all, %limit : index
+    %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      scf.yield %next : f32
+    }
+    view.store %acc, %o[%row_all] : f32, view<128xf32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: pass launch-fusion
+
+// With the larger projection first, the alone branch is the first body's.
+
+kernel.def @proj_wide() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @projections_reversed() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @proj_wide(%a, %p, %r) : (buffer, buffer, buffer)
+  kernel.launch @proj_first(%a, %q, %s) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @proj_wide() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @projections_reversed() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%a, %p, %r, %a, %q, %s) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %67 = index.constant 2 : index
+  %68 = index.constant 1 : index
+  %69 = index.constant 1 : index
+  %70 = index.constant 64 : index
+  %71 = index.constant 1 : index
+  %72 = index.constant 1 : index
+  kernel.launch.config workgroups(%67, %68, %69) workgroup_size(%70, %71, %72) : index
+} launch(%61: buffer, %62: buffer, %63: buffer, %64: buffer, %65: buffer, %66: buffer) {
+  %73 = kernel.workgroup.id<x> : index
+  %74 = index.constant 1 : index
+  %75 = index.cmp ult, %73, %74 : index
+  scf.if %75 {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a$86 = buffer.view %61[%zero] : buffer -> view<256xf32>
+    %weights$87 = buffer.view %62[%zero] : buffer -> view<32768xf32>
+    %o$88 = buffer.view %63[%zero] : buffer -> view<128xf32>
+    %row_base$89 = index.mul %row_all, %limit : index
+    %a$90 = buffer.view %64[%zero] : buffer -> view<256xf32>
+    %weights$91 = buffer.view %65[%zero] : buffer -> view<16384xf32>
+    %o$92 = buffer.view %66[%zero] : buffer -> view<64xf32>
+    %row_base$93 = index.mul %row, %limit : index
+    %97, %98 = scf.for %94 = [%start to %limit step %step](%95 = %zero_f : f32, %96 = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a$86[%94] : view<256xf32> -> f32
+      %widx$100 = index.add %row_base$89, %94 : index
+      %wv$101 = view.load %weights$87[%widx$100] : view<32768xf32> -> f32
+      %p$102 = scalar.mulf %x, %wv$101 : f32
+      %next$103 = scalar.addf %95, %p$102 : f32
+      %widx$104 = index.add %row_base$93, %94 : index
+      %wv$105 = view.load %weights$91[%widx$104] : view<16384xf32> -> f32
+      %p$106 = scalar.mulf %x, %wv$105 : f32
+      %next$107 = scalar.addf %96, %p$106 : f32
+      scf.yield %next$103, %next$107 : f32, f32
+    }
+    view.store %97, %o$88[%row_all] : f32, view<128xf32>
+    view.store %98, %o$92[%row] : f32, view<64xf32>
+  } else {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a = buffer.view %61[%zero] : buffer -> view<256xf32>
+    %weights = buffer.view %62[%zero] : buffer -> view<32768xf32>
+    %o = buffer.view %63[%zero] : buffer -> view<128xf32>
+    %row_base = index.mul %row_all, %limit : index
+    %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      scf.yield %next : f32
+    }
+    view.store %acc, %o[%row_all] : f32, view<128xf32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @projections_grid_y report
+
+// Control: the larger projection spreads its rows over a second grid
+// dimension. The workgroups do not line up one to one, so the pair takes a
+// combined grid; the projections are still recognized.
+
+kernel.def @proj_first() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @proj_grid_y() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %two, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<y> : index
+  %rows = index.constant 64 : index
+  %row64 = index.mul %group, %rows : index
+  %row_all = index.add %row64, %row : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<32768xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row_all, %limit : index
+  %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    scf.yield %next : f32
+  }
+  view.store %acc, %o[%row_all] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @projections_grid_y() launch(%act: buffer, %w1: buffer, %w2: buffer, %y1: buffer, %y2: buffer) {
+  %a, %p, %q, %r, %s = buffer.assume.noalias %act, %w1, %w2, %y1, %y2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @proj_first(%a, %p, %r) : (buffer, buffer, buffer)
+  kernel.launch @proj_grid_y(%a, %q, %s) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kind=horizontal * fused=true * exchange=0 *shared_projection=true
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[3, 1, 1]
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The branched fused kernel on gfx908: a workgroup-id guard selects between
+// the fused loop and the single one, three stores result, and no barrier
+// appears.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @fused_wide() {
+  %67 = index.constant 2 : index
+  %68 = index.constant 1 : index
+  %69 = index.constant 1 : index
+  %70 = index.constant 64 : index
+  %71 = index.constant 1 : index
+  %72 = index.constant 1 : index
+  kernel.launch.config workgroups(%67, %68, %69) workgroup_size(%70, %71, %72) : index
+} launch(%61: buffer, %62: buffer, %63: buffer, %64: buffer, %65: buffer, %66: buffer) {
+  %73 = kernel.workgroup.id<x> : index
+  %74 = index.constant 1 : index
+  %75 = index.cmp ult, %73, %74 : index
+  scf.if %75 {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a$82 = buffer.view %61[%zero] : buffer -> view<256xf32>
+    %weights$83 = buffer.view %62[%zero] : buffer -> view<16384xf32>
+    %o$84 = buffer.view %63[%zero] : buffer -> view<64xf32>
+    %row_base$85 = index.mul %row, %limit : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %a$90 = buffer.view %64[%zero] : buffer -> view<256xf32>
+    %weights$91 = buffer.view %65[%zero] : buffer -> view<32768xf32>
+    %o$92 = buffer.view %66[%zero] : buffer -> view<128xf32>
+    %row_base$93 = index.mul %row_all, %limit : index
+    %97, %98 = scf.for %94 = [%start to %limit step %step](%95 = %zero_f : f32, %96 = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a$82[%94] : view<256xf32> -> f32
+      %widx$100 = index.add %row_base$85, %94 : index
+      %wv$101 = view.load %weights$83[%widx$100] : view<16384xf32> -> f32
+      %p$102 = scalar.mulf %x, %wv$101 : f32
+      %next$103 = scalar.addf %95, %p$102 : f32
+      %widx$104 = index.add %row_base$93, %94 : index
+      %wv$105 = view.load %weights$91[%widx$104] : view<32768xf32> -> f32
+      %p$106 = scalar.mulf %x, %wv$105 : f32
+      %next$107 = scalar.addf %96, %p$106 : f32
+      scf.yield %next$103, %next$107 : f32, f32
+    }
+    view.store %97, %o$84[%row] : f32, view<64xf32>
+    view.store %98, %o$92[%row_all] : f32, view<128xf32>
+  } else {
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %group = kernel.workgroup.id<x> : index
+    %rows = index.constant 64 : index
+    %row64 = index.mul %group, %rows : index
+    %row_all = index.add %row64, %row : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a = buffer.view %64[%zero] : buffer -> view<256xf32>
+    %weights = buffer.view %65[%zero] : buffer -> view<32768xf32>
+    %o = buffer.view %66[%zero] : buffer -> view<128xf32>
+    %row_base = index.mul %row_all, %limit : index
+    %acc = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32) -> (f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %wv = view.load %weights[%widx] : view<32768xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      scf.yield %next : f32
+    }
+    view.store %acc, %o[%row_all] : f32, view<128xf32>
+  }
+  kernel.return
+}
+// ----
+CHECK: *s_cmp_lt_u32*
+CHECK-COUNT-3: *global_store_dword_saddr*
+CHECK-NOT: *s_barrier*

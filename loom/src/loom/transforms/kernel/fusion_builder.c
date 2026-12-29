@@ -1545,28 +1545,23 @@ static iree_status_t loom_kernel_fusion_clone_or_reuse(
   return iree_ok_status();
 }
 
-// Runs the two contractions of a shared projection as one loop. The fused
-// workgroup computes the same row of both, so each body's own weight
-// indexing serves as it is. The loop takes the first body's bounds and both
-// bodies' carried values; its block holds the first body's loop body, then
-// the second's with the activation load replaced by the first body's, and it
-// yields both accumulators. Each accumulator sees its operations in their
-// original order, so the results are those of the separate loops.
-static iree_status_t loom_kernel_fusion_fuse_loops(
-    loom_module_t* module, loom_builder_t* builder, const loom_op_t* producer,
-    const loom_op_t* consumer, const loom_value_id_t* arguments,
-    const loom_kernel_body_summary_t* bodies, iree_arena_allocator_t* arena) {
-  const loom_op_t* kernels[2] = {producer, consumer};
-  const loom_block_t* entries[2] = {NULL, NULL};
-  const loom_op_t* loops[2] = {NULL, NULL};
+// Locates each body's contraction loop and its block, checking that it still
+// has the shape the summary recorded.
+static iree_status_t loom_kernel_fusion_find_contraction_loops(
+    const loom_op_t* const* kernels, const loom_kernel_body_summary_t* bodies,
+    const loom_block_t** entries, const loom_op_t** loops) {
+  for (int i = 0; i < 2; ++i) {
+    entries[i] = NULL;
+    loops[i] = NULL;
+  }
   for (int i = 0; i < 2; ++i) {
     entries[i] =
         loom_region_const_entry_block(loom_kernel_def_body(kernels[i]));
-    uint32_t ordinal = 0;
-    loom_op_t* op = NULL;
     if (entries[i] == NULL) {
       break;
     }
+    uint32_t ordinal = 0;
+    loom_op_t* op = NULL;
     loom_block_for_each_op((loom_block_t*)entries[i], op) {
       if (ordinal == bodies[i].contraction_loop_ordinal) {
         loops[i] = op;
@@ -1581,6 +1576,21 @@ static iree_status_t loom_kernel_fusion_fuse_loops(
                               "contraction loop not found in body %d", i);
     }
   }
+  return iree_ok_status();
+}
+
+// Emits the two contractions as one loop at the builder's insertion point,
+// through remaps that already map each body's arguments. The loop takes the
+// first body's bounds and both bodies' carried values; its block holds the
+// first body's loop body, then the second's with the activation load
+// replaced by the first body's, and it yields both accumulators. Each
+// accumulator sees its operations in their original order, so the results
+// are those of the separate loops.
+static iree_status_t loom_kernel_fusion_emit_fused_loops(
+    loom_module_t* module, loom_builder_t* builder,
+    const loom_block_t* const* entries, const loom_op_t* const* loops,
+    const loom_kernel_body_summary_t* bodies, loom_ir_remap_t* remap,
+    iree_arena_allocator_t* arena) {
   const loom_block_t* loop_entries[2];
   loom_value_slice_t iter[2], yields[2];
   uint16_t carries[2];
@@ -1598,15 +1608,6 @@ static iree_status_t loom_kernel_fusion_fuse_loops(
       return iree_make_status(IREE_STATUS_INTERNAL,
                               "contraction loop changed shape in body %d", i);
     }
-  }
-  loom_ir_remap_t remap[2];
-  for (int i = 0; i < 2; ++i) {
-    IREE_RETURN_IF_ERROR(
-        loom_ir_remap_initialize(module, module, arena, NULL, &remap[i]));
-    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
-        &remap[i], entries[i]->arg_ids,
-        arguments + (i == 0 ? 0 : entries[0]->arg_count),
-        entries[i]->arg_count));
   }
   loom_kernel_fusion_reuse_t outer = {0}, inner = {0};
   for (uint32_t slot = 0; slot < LOOM_KERNEL_FUSION_REUSE_CAPACITY; ++slot) {
@@ -1766,6 +1767,100 @@ static iree_status_t loom_kernel_fusion_fuse_loops(
   return iree_ok_status();
 }
 
+// Clones one body's preparation, its contraction loop as it was, and its
+// stores and epilogue, through a remap that maps its arguments.
+static iree_status_t loom_kernel_fusion_clone_whole_body(
+    loom_module_t* module, loom_builder_t* builder, const loom_block_t* entry,
+    const loom_op_t* loop, loom_ir_remap_t* remap) {
+  loom_op_t* op = NULL;
+  loom_block_for_each_op((loom_block_t*)entry, op) {
+    if (loom_kernel_return_isa(op)) {
+      break;
+    }
+    loom_op_t* clone = NULL;
+    IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, remap, &clone));
+    (void)loop;
+  }
+  return iree_ok_status();
+}
+
+// Runs the two contractions of a shared projection as one loop in every
+// workgroup the two launches share. With one-dimensional grids of different
+// sizes the first workgroups compute a row of both and run the fused loop,
+// and the workgroups beyond the smaller grid compute the larger
+// projection's rows alone, in a branch that runs its own loop as it was.
+// The fused kernel's grid is the larger one.
+static iree_status_t loom_kernel_fusion_fuse_loops(
+    loom_module_t* module, loom_builder_t* builder, const loom_op_t* producer,
+    const loom_op_t* consumer, const loom_value_id_t* arguments,
+    const loom_kernel_body_summary_t* bodies, const uint32_t first_counts[3],
+    const uint32_t second_counts[3], iree_arena_allocator_t* arena) {
+  const loom_op_t* kernels[2] = {producer, consumer};
+  const loom_block_t* entries[2];
+  const loom_op_t* loops[2];
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_find_contraction_loops(
+      kernels, bodies, entries, loops));
+  const uint16_t offset_b = entries[0]->arg_count;
+  loom_ir_remap_t remap[2];
+  for (int i = 0; i < 2; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_ir_remap_initialize(module, module, arena, NULL, &remap[i]));
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
+        &remap[i], entries[i]->arg_ids, arguments + (i == 0 ? 0 : offset_b),
+        entries[i]->arg_count));
+  }
+  const bool one_dimensional = first_counts[1] == 1 && first_counts[2] == 1 &&
+                               second_counts[1] == 1 && second_counts[2] == 1;
+  if (!one_dimensional || first_counts[0] == second_counts[0]) {
+    return loom_kernel_fusion_emit_fused_loops(module, builder, entries,
+                                               loops, bodies, remap, arena);
+  }
+  const int alone = first_counts[0] < second_counts[0] ? 1 : 0;
+  const uint32_t overlap =
+      first_counts[0] < second_counts[0] ? first_counts[0] : second_counts[0];
+  const loom_location_id_t location = loops[0]->location;
+  const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
+  loom_op_t* group_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_kernel_workgroup_id_build(
+      builder, LOOM_KERNEL_DIMENSION_X, index_type, location, &group_op));
+  loom_value_id_t overlap_value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+      builder, (int64_t)overlap, location, &overlap_value));
+  loom_op_t* condition_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_index_cmp_build(
+      builder, LOOM_INDEX_CMP_PREDICATE_ULT,
+      loom_kernel_workgroup_id_result(group_op), overlap_value, location,
+      &condition_op));
+  loom_op_t* branch_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_if_build(
+      builder, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION,
+      loom_index_cmp_result(condition_op), NULL, 0, NULL, 0, location,
+      &branch_op));
+  loom_builder_ip_t then_saved = loom_builder_enter_region(
+      builder, branch_op, loom_scf_if_then_region(branch_op));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_emit_fused_loops(
+      module, builder, entries, loops, bodies, remap, arena));
+  loom_op_t* then_yield = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_scf_yield_build(builder, NULL, 0, location, &then_yield));
+  loom_builder_restore(builder, then_saved);
+  loom_builder_ip_t else_saved = loom_builder_enter_region(
+      builder, branch_op, loom_scf_if_else_region(branch_op));
+  loom_ir_remap_t alone_remap;
+  IREE_RETURN_IF_ERROR(
+      loom_ir_remap_initialize(module, module, arena, NULL, &alone_remap));
+  IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
+      &alone_remap, entries[alone]->arg_ids,
+      arguments + (alone == 0 ? 0 : offset_b), entries[alone]->arg_count));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_clone_whole_body(
+      module, builder, entries[alone], loops[alone], &alone_remap));
+  loom_op_t* else_yield = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_scf_yield_build(builder, NULL, 0, location, &else_yield));
+  loom_builder_restore(builder, else_saved);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_module_t* source_module_a, loom_op_t* kernel_op_a,
     loom_module_t* source_module_b, loom_op_t* kernel_op_b,
@@ -1826,9 +1921,9 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
                                                     kernel_op_b, seam);
   iree_status_t status = iree_ok_status();
   if (exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
-    status = loom_kernel_fusion_fuse_loops(target_module, builder, kernel_op_a,
-                                           kernel_op_b, fused_entry->arg_ids,
-                                           bodies, arena);
+    status = loom_kernel_fusion_fuse_loops(
+        target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
+        bodies, first_counts, second_counts, arena);
   } else if (!memory_exchange) {
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
@@ -2422,10 +2517,15 @@ iree_status_t loom_kernel_fusion_build(
   (void)selected;
   const loom_target_workgroup_size_t host = {size[0], size[1], size[2]};
   uint32_t grid[3] = {ga.x, ga.y, ga.z};
-  // A shared traversal and a fused loop both run in the first body's grid.
   if (options->kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
-      options->exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
-      options->exchange != LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
+      options->exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
+    // Every workgroup of both launches: the shared ones run the fused loop.
+    grid[0] = iree_max(ga.x, gb.x);
+    grid[1] = iree_max(ga.y, gb.y);
+    grid[2] = iree_max(ga.z, gb.z);
+  } else if (options->kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
+             options->exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
+    // A combined grid runs each body in its own workgroups.
     grid[0] = ga.x * ga.y * ga.z + gb.x * gb.y * gb.z;
     grid[1] = grid[2] = 1;
   }

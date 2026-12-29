@@ -836,8 +836,13 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
   if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL ||
       exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD ||
       exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
+    // A fused loop dispatches every workgroup of both launches, so its
+    // grid is the larger when one-dimensional grids differ.
+    const bool fused_larger =
+        exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS &&
+        second_counts[0] > first_counts[0];
     const bool had_count[3] = {
-        first->counts.count > 0,
+        first->counts.count > 0 && !fused_larger,
         first->counts.count > 1,
         first->counts.count > 2,
     };
@@ -846,7 +851,9 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
         counts[dimension] = first->counts.values[dimension];
       } else {
         IREE_RETURN_IF_ERROR(loom_cmd_fusion_build_index_constant(
-            builder, 1, location, &counts[dimension]));
+            builder,
+            dimension == 0 && fused_larger ? (int64_t)second_counts[0] : 1,
+            location, &counts[dimension]));
       }
     }
   } else {
@@ -1023,12 +1030,20 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   }
   const uint64_t lanes =
       (uint64_t)b.workgroup_size.x * b.workgroup_size.y * b.workgroup_size.z;
+  // Only the workgroups the two launches share run the fused loop, so the
+  // spared activation loads are those of the smaller grid.
+  const uint64_t first_groups =
+      (uint64_t)first_counts[0] * first_counts[1] * first_counts[2];
   const uint64_t second_groups =
       (uint64_t)second_counts[0] * second_counts[1] * second_counts[2];
+  const uint64_t spared_groups =
+      row->exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS
+          ? iree_min(first_groups, second_groups)
+          : second_groups;
   if (spared_per_invocation && lanes &&
-      second_groups <= UINT64_MAX / lanes / spared_per_invocation) {
+      spared_groups <= UINT64_MAX / lanes / spared_per_invocation) {
     row->potential_load_bytes_saved =
-        second_groups * lanes * spared_per_invocation;
+        spared_groups * lanes * spared_per_invocation;
   }
   const uint64_t scratch =
       row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST &&
