@@ -1,0 +1,208 @@
+// RUN: with-checks pass launch-fusion
+
+// Both kernels stage their tile through workgroup storage. The fused product
+// keeps the memory exchange's global barrier for the intermediate and, when
+// both bodies carry workgroup storage, adds a workgroup barrier between them
+// so the producer's storage retires before the consumer's begins.
+
+kernel.def @stage_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @stage_read() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @staged_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @stage_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @stage_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %middle, %right) : (buffer, buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-2: *%tile = buffer.alloca<workgroup> align(4) %bytes : buffer*
+CHECK-COUNT-2: *%tile$* = buffer.alloca<workgroup> align(4) %bytes$* : buffer*
+// One workgroup barrier in each original kernel and three in the fused
+// product: each body's own and the one separating the two storage phases.
+CHECK-COUNT-5: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks emit command-program @staged_pair report
+
+kernel.def @stage_write() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @stage_read() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged, %staged : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @staged_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @stage_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @stage_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 *
+// The two 256-byte phases share one range; the sum would be 512.
+CHECK: *workgroup_storage_bytes=256 storage_known=true*
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The fused product's shape: the separating workgroup barrier lets the
+// storage interference proof retire the producer's range before the
+// consumer's begins, so both 256-byte allocations pack into one range.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @staged_pair_fused(%a: buffer, %mid: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile2 = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile2_view = buffer.view %tile2[%zero] : buffer -> view<64xf32>
+  %loaded = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %loaded, %tile2_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged2 = view.load %tile2_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged2, %staged2 : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK: *storage {byte_alignment = 4, byte_length = 256} : low.storage<workgroup>*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// Control: without the separating workgroup barrier the two phases overlap
+// for all the proof can tell, and the arena keeps the 512-byte sum. This is
+// the shape the fused product had before.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @unseparated_pair(%a: buffer, %mid: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %bytes = index.constant 256 : offset
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %tile = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile_view = buffer.view %tile[%zero] : buffer -> view<64xf32>
+  %value = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %value, %tile_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged = view.load %tile_view[%lane] : view<64xf32> -> f32
+  view.store %staged, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %tile2 = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %tile2_view = buffer.view %tile2[%zero] : buffer -> view<64xf32>
+  %loaded = view.load %src[%lane] : view<64xf32> -> f32
+  view.store %loaded, %tile2_view[%lane] : f32, view<64xf32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %staged2 = view.load %tile2_view[%lane] : view<64xf32> -> f32
+  %sum = scalar.addf %staged2, %staged2 : f32
+  view.store %sum, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK: *storage {byte_alignment = 4, byte_length = 512} : low.storage<workgroup>*

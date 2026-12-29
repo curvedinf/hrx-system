@@ -777,7 +777,8 @@ static iree_status_t loom_kernel_fusion_forward(
     const loom_op_t* consumer, const loom_value_id_t* arguments,
     loom_kernel_exchange_t exchange, uint32_t width,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, iree_arena_allocator_t* arena) {
+    bool elide_stores, bool share_workgroup_storage,
+    iree_arena_allocator_t* arena) {
   const loom_op_t* kernels[] = {producer, consumer};
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   // Source result of the load the simple forward replaced, for conversion
@@ -795,6 +796,16 @@ static iree_status_t loom_kernel_fusion_forward(
                                              elide_stores, folds);
   }
   for (unsigned i = 0; i < 2; ++i) {
+    if (i == 1 && share_workgroup_storage) {
+      // The producer's workgroup storage retires here and the consumer's
+      // begins. A workgroup acquire-release barrier separates the two
+      // lifetimes, so lowering can pack both bodies' ranges into one.
+      loom_op_t* barrier = NULL;
+      IREE_RETURN_IF_ERROR(loom_kernel_barrier_build(
+          builder, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
+          LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL,
+          consumer->location, &barrier));
+    }
     const loom_block_t* entry =
         loom_region_const_entry_block(loom_kernel_def_body(kernels[i]));
     loom_ir_remap_t remap = {0};
@@ -999,8 +1010,8 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_op_t* fused_kernel_op, const loom_block_t* fused_entry,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, const uint32_t first_counts[3],
-    const uint32_t second_counts[3],
+    bool elide_stores, bool share_workgroup_storage,
+    const uint32_t first_counts[3], const uint32_t second_counts[3],
     const loom_target_workgroup_size_t* first_size,
     const loom_target_workgroup_size_t* second_size,
     const loom_target_workgroup_size_t* host_size, loom_module_t* target_module,
@@ -1015,7 +1026,8 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   if (exchange != LOOM_KERNEL_EXCHANGE_MEMORY) {
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
-        exchange, host_size->x, bindings, binding_count, elide_stores, arena);
+        exchange, host_size->x, bindings, binding_count, elide_stores,
+        share_workgroup_storage, arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     status = loom_kernel_fusion_clone_body(source_module_a, kernel_op_a,
                                            target_module, builder,
@@ -1026,6 +1038,15 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
           builder, LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
           LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
           &barrier_op);
+    }
+    if (iree_status_is_ok(status) && share_workgroup_storage) {
+      // The global barrier orders the intermediate; a workgroup barrier
+      // additionally separates the two bodies' storage lifetimes.
+      loom_op_t* storage_barrier_op = NULL;
+      status = loom_kernel_barrier_build(
+          builder, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
+          LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
+          &storage_barrier_op);
     }
     if (iree_status_is_ok(status)) {
       status = loom_kernel_fusion_clone_body(
@@ -1435,10 +1456,21 @@ iree_status_t loom_kernel_fusion_build(
       &pb, &nb));
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_set_kernel_predicates(
       module, kernel, pa, na, pb, nb, arena));
+  // A producer-then-consumer fusion runs every use of the first body's
+  // workgroup storage before the second body allocates its own. Separating
+  // the two lifetimes with a barrier lets lowering share their ranges, so
+  // the fused product needs the larger body's storage rather than the sum.
+  // A horizontal fusion runs both bodies at once and keeps the sum.
+  const bool share_workgroup_storage =
+      kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
+      (first->body.workgroup_storage_bytes != 0 ||
+       first->body.has_dynamic_workgroup_storage) &&
+      (second->body.workgroup_storage_bytes != 0 ||
+       second->body.has_dynamic_workgroup_storage);
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_fused_kernel_body(
       module, a, module, b, kernel, entry, kind, exchange, bindings,
-      binding_count, elide_stores, grid_a, grid_b, &sa, &sb, &host, module,
-      &builder, arena));
+      binding_count, elide_stores, share_workgroup_storage, grid_a, grid_b,
+      &sa, &sb, &host, module, &builder, arena));
   if (!prune_unused_arguments || out_used_argument_indices == NULL ||
       out_used_argument_count == NULL) {
     return iree_ok_status();

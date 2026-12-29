@@ -329,6 +329,25 @@ test. No end-to-end performance claim is made in this revision.
   workgroup id are not yet recognized and stay with
   "Arbitrary lane-to-lane exchange recognition". Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_reduction`.
+- **Phase 7 LDS lifetime sharing between fused operations:** lowering
+  already packs two workgroup allocations into one range when a workgroup
+  acquire-release barrier separates their access phases, but a fused kernel
+  never had one between the producer's and the consumer's storage: the
+  register-forward path inserted no barrier and the memory exchange inserted
+  only a global one, which fences only global memory. The builder now
+  inserts `kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)`
+  between the two bodies of a vertical fusion whenever both carry workgroup
+  storage, so every use of the producer's storage retires before the
+  consumer's begins. The storage interference proof then shares the ranges
+  and the arena holds the larger body's storage instead of the sum; the
+  policy and the command-program report now cost a vertical fusion at that
+  larger body, while a horizontal fusion runs both bodies at once and keeps
+  the sum. Evidence: a single-workgroup pair staging 256 bytes each reports
+  `workgroup_storage_bytes=256` and lowers to a 256-byte arena, where the
+  same shape without the barrier lowers to 512. Dynamic storage still
+  rejects. No occupancy gain has been measured on hardware. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_storage`,
+  `//loom/src/loom/analysis:kernel_fusion_policy_test`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -431,7 +450,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **55 of 239 task items checked**, 184
+Checklist status after this revision: **56 of 239 task items checked**, 183
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -569,15 +588,16 @@ deliberately retains observable producer stores.
 
 **Status — Early implementation**
 
-The implemented broadcast cases and the workgroup-uniform reduction forward
-cover a limited subset of possible exchanges.
+The implemented broadcast cases, the workgroup-uniform reduction forward and
+the LDS lifetime sharing between the bodies of a vertical fusion cover a
+limited subset of possible exchanges.
 
 - [ ] Arbitrary lane-to-lane exchange recognition.
 - [ ] Shuffle and permutation selection.
 - [x] General reduction-result forwarding.
 - [x] Vector-valued subgroup exchanges.
 - [ ] Workgroup-local intermediate allocation.
-- [ ] LDS lifetime sharing between fused operations.
+- [x] LDS lifetime sharing between fused operations.
 - [ ] Bank-conflict-aware intermediate placement.
 - [ ] Barrier minimization across fused regions.
 - [ ] Resource-aware selection between registers, shuffles and LDS.

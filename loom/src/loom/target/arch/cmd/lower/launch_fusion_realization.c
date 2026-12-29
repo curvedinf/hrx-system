@@ -937,14 +937,24 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
               lanes <= UINT64_MAX / access_lanes / access_width
           ? lanes * access_lanes * access_width
           : 0;
+  // A vertical fusion separates the two bodies' workgroup storage with a
+  // barrier, so the product needs the larger body's storage; a horizontal
+  // fusion runs both at once and needs the sum. Exchange scratch is reserved
+  // for the product's whole lifetime and always adds to it.
+  const uint64_t first_storage = a.body.workgroup_storage_bytes;
+  const uint64_t second_storage = b.body.workgroup_storage_bytes;
+  const bool vertical = kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
+  const uint64_t body_storage =
+      vertical ? iree_max(first_storage, second_storage) : 0;
+  const bool storage_fits =
+      vertical ? body_storage <= UINT64_MAX - scratch
+               : first_storage <= UINT64_MAX - second_storage &&
+                     first_storage + second_storage <= UINT64_MAX - scratch;
   if (a.body.valid && b.body.valid && !a.body.has_dynamic_workgroup_storage &&
-      !b.body.has_dynamic_workgroup_storage &&
-      a.body.workgroup_storage_bytes <= UINT64_MAX - scratch &&
-      b.body.workgroup_storage_bytes <=
-          UINT64_MAX - scratch - a.body.workgroup_storage_bytes) {
+      !b.body.has_dynamic_workgroup_storage && storage_fits) {
     row->storage_known = true;
-    row->workgroup_storage_bytes = a.body.workgroup_storage_bytes +
-                                   b.body.workgroup_storage_bytes + scratch;
+    row->workgroup_storage_bytes =
+        (vertical ? body_storage : first_storage + second_storage) + scratch;
   }
   if ((kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
        source->fusion.disable_vertical) ||

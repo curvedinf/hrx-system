@@ -818,8 +818,16 @@ iree_status_t loom_kernel_fusion_policy_decide(
       out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF;
       return iree_ok_status();
     }
+    // A vertical fusion separates the two bodies' workgroup storage
+    // lifetimes with a barrier, so lowering packs them into one range and the
+    // fused product needs the larger body's storage. A horizontal fusion runs
+    // both bodies at once and needs the sum.
     const uint64_t storage_bytes =
-        first->workgroup_storage_bytes + second->workgroup_storage_bytes;
+        kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL
+            ? iree_max(first->workgroup_storage_bytes,
+                       second->workgroup_storage_bytes)
+            : first->workgroup_storage_bytes +
+                  second->workgroup_storage_bytes;
     // Compare the LDS-limited resident workgroups before and after
     // fusion. Gate a transition to a single resident workgroup even if
     // both allocations fit the target's absolute capacity.

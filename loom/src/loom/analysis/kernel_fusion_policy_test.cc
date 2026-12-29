@@ -335,6 +335,52 @@ TEST(KernelFusionPolicyTest, RejectsOccupancyAndResourceRegressions) {
   EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
 }
 
+TEST(KernelFusionPolicyTest, SharesWorkgroupStorageAcrossAVerticalFusion) {
+  // Two bodies that each stage 40 KiB through workgroup storage exceed the
+  // 64 KiB capacity together. A vertical fusion separates their lifetimes
+  // with a barrier, so the product needs only the larger body's storage.
+  FakeTarget target;
+  target.snapshot.subgroup_size = 64;
+  loom_kernel_body_summary_t first = RowSummary(false);
+  loom_kernel_body_summary_t second = RowSummary(false);
+  first.workgroup_storage_bytes = 40000;
+  second.workgroup_storage_bytes = 40000;
+  const uint32_t grid[3] = {1, 1, 1};
+  const uint32_t wave[] = {64, 1, 1};
+  loom_kernel_fusion_decision_t decision = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, wave, wave, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false,
+      false, &decision));
+  EXPECT_TRUE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE);
+  // The same pair fused horizontally runs both bodies at once and keeps the
+  // sum.
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+      grid, grid, wave, wave, LOOM_KERNEL_FUSION_SHAPE_ROW_SMALL, false, false,
+      &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+  // Sharing cannot rescue a body that alone exceeds the capacity.
+  target.snapshot.max_workgroup_storage_bytes = 32768;
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, wave, wave, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false,
+      false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+  // Dynamic storage has no bound to share.
+  target.snapshot.max_workgroup_storage_bytes = 65536;
+  second.has_dynamic_workgroup_storage = true;
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &first, &second, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, wave, wave, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false,
+      false, &decision));
+  EXPECT_FALSE(decision.allowed);
+  EXPECT_EQ(decision.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_OCCUPANCY_CLIFF);
+}
+
 TEST(KernelFusionPolicyTest, GuardResidentWorkgroupCountAndOverflow) {
   FakeTarget target;
   auto a = RowSummary(false), b = RowSummary(false);
