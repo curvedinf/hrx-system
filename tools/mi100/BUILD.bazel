@@ -372,6 +372,28 @@ iree_py_test(
 )
 
 iree_py_library(
+    name = "execution_frequency",
+    srcs = ["execution_frequency.py"],
+)
+
+iree_py_binary(
+    name = "execution_frequency_tool",
+    srcs = ["execution_frequency.py"],
+    main = "execution_frequency.py",
+    deps = [":execution_frequency"],
+)
+
+iree_py_test(
+    name = "execution_frequency_test",
+    srcs = ["execution_frequency_test.py"],
+    main = "execution_frequency_test.py",
+    deps = [
+        ":cost_model",
+        ":execution_frequency",
+    ],
+)
+
+iree_py_library(
     name = "track_qualification",
     srcs = ["track_qualification.py"],
     deps = [":served_gate"],
@@ -530,6 +552,7 @@ test_suite(
         ":reference_coverage_test",
         ":register_pressure_test",
         ":memory_hierarchy_test",
+        ":execution_frequency_test",
         ":served_experiment_test",
         ":track_qualification_test",
         ":tune_fusion_test",

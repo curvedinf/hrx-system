@@ -512,6 +512,50 @@ free, and a missing barrier count or wait plan is reported as missing evidence.
 The table is supplied by tuning; unlike the memory hierarchy it has no recorded
 hardware calibration. Test: `//tools/mi100:cost_model_test`.
 
+### Execution-frequency-weighted decisions
+
+A per-dispatch cost only matters in proportion to how often the dispatch runs.
+`tools/mi100/execution_frequency.py` joins the measured dispatch count of each
+kernel and grid in a `hardware_counters.py` summary to per-dispatch costs,
+measured or predicted, and reports each kernel's share of a step, the ranking
+by step time, and every row whose step rank differs from its per-dispatch rank.
+
+```bash
+python3 -m tools.mi100.execution_frequency \
+  /tmp/mi100_q8_counters/hardware-summary.json --json \
+  > tools/mi100/results/2026-12-29-execution-frequency.json
+```
+
+The [recorded weighting](results/2026-12-29-execution-frequency.json) uses the
+measured mean durations of the seven Q8 kernel and grid combinations, 1,846.9 ms
+of dispatch time in total:
+
+| Kernel | Grid | Dispatches | Per dispatch | Step | Share | Rank change |
+|---|---:|---:|---:|---:|---:|---|
+| `gemv_q8_0_longstaged` | 196608 | 6,664 | 116.2 µs | 774.4 ms | 41.9% | |
+| `gemv_q8_0_staged` | 786432 | 6,664 | 69.2 µs | 461.1 ms | 25.0% | |
+| `gemv_q8_0_tiled` | 196608 | 13,328 | 17.5 µs | 232.6 ms | 12.6% | 4 → 3 |
+| `gemv_q8_0_staged` | 262144 | 6,664 | 24.4 µs | 162.9 ms | 8.8% | 3 → 4 |
+| `gemv_q8_0_longstaged` | 512 | 6,664 | 12.3 µs | 82.2 ms | 4.5% | |
+| `gemv_q8_0_staged` | 49152 | 6,664 | 12.2 µs | 81.0 ms | 4.4% | |
+| `gemv_q8_0_rows1` | 6144 | 6,664 | 7.9 µs | 52.6 ms | 2.9% | |
+
+The two rank changes are the point: `gemv_q8_0_staged` at grid 262144 is slower
+per dispatch than `gemv_q8_0_tiled`, but the tiled kernel runs twice as often
+and costs 43% more per step, so an unweighted cost model would mis-rank the
+tuning priority.
+
+Joins are conservative. A cost with a grid joins exactly that kernel and grid; a
+cost without one joins only a function with a single measured grid, and is
+otherwise reported as ambiguous with its candidate grids. Frequencies without a
+cost are listed with their measured duration, and the result reports what share
+of the measured step time the weighted rows cover. `estimate_execution_cost`
+accepts a measured `execution_count` and reports the per-dispatch total weighted
+by it. Dispatch frequency is runtime information, so the compile-time fusion
+policy keeps its per-launch estimates; the weighting is the workload-level
+decision input where the frequency is known. Test:
+`//tools/mi100:execution_frequency_test`.
+
 ## Track qualification
 
 `tools/mi100/track_qualification.py` runs the served gate against every

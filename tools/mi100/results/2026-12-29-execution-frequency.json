@@ -1,0 +1,218 @@
+{
+  "format": "loom.mi100.execution_frequency.v0",
+  "frequency_source": "measured_dispatches",
+  "weighted_count": 7,
+  "rows": [
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608,
+      "dispatches": 6664,
+      "cost_ns": 116208.98853112673,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 774416699.5714285,
+      "measured_step_ns": 774416699.5714285,
+      "share": 0.4193072022974019,
+      "per_dispatch_rank": 1,
+      "step_rank": 1
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432,
+      "dispatches": 6664,
+      "cost_ns": 69198.03534985422,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 461135707.57142854,
+      "measured_step_ns": 461135707.57142854,
+      "share": 0.24968150031916272,
+      "per_dispatch_rank": 2,
+      "step_rank": 2
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "dispatches": 13328,
+      "cost_ns": 17452.52140499057,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 232607205.28571433,
+      "measured_step_ns": 232607205.28571433,
+      "share": 0.1259449551340341,
+      "per_dispatch_rank": 4,
+      "step_rank": 3
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144,
+      "dispatches": 6664,
+      "cost_ns": 24445.739945978392,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 162906411.0,
+      "measured_step_ns": 162906411.0,
+      "share": 0.0882055248427921,
+      "per_dispatch_rank": 3,
+      "step_rank": 4
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512,
+      "dispatches": 6664,
+      "cost_ns": 12333.644507803121,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 82191407.0,
+      "measured_step_ns": 82191407.0,
+      "share": 0.044502460937541226,
+      "per_dispatch_rank": 5,
+      "step_rank": 5
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152,
+      "dispatches": 6664,
+      "cost_ns": 12153.204681872749,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 80988956.0,
+      "measured_step_ns": 80988956.0,
+      "share": 0.043851394961060164,
+      "per_dispatch_rank": 6,
+      "step_rank": 6
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144,
+      "dispatches": 6664,
+      "cost_ns": 7900.568234436632,
+      "cost_basis": "measured_duration_mean",
+      "step_ns": 52649386.71428572,
+      "measured_step_ns": 52649386.71428572,
+      "share": 0.028506961508007793,
+      "per_dispatch_rank": 7,
+      "step_rank": 7
+    }
+  ],
+  "ranking": [
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144
+    }
+  ],
+  "per_dispatch_ranking": [
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144
+    }
+  ],
+  "rank_changes": [
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "per_dispatch_rank": 4,
+      "step_rank": 3
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144,
+      "per_dispatch_rank": 3,
+      "step_rank": 4
+    }
+  ],
+  "total_step_ns": 1846895773.142857,
+  "measured_step_ns_of_weighted": 1846895773.142857,
+  "measured_total_step_ns": 1846895773.142857,
+  "weighted_share_of_measured": 1.0,
+  "unweighted_frequencies": [],
+  "unjoined_costs": [],
+  "inputs": [
+    "/tmp/mi100_q8_counters/hardware-summary.json"
+  ],
+  "frequencies": [
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "dispatches": 13328,
+      "mean_duration_ns": 17452.52140499057
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512,
+      "dispatches": 6664,
+      "mean_duration_ns": 12333.644507803121
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608,
+      "dispatches": 6664,
+      "mean_duration_ns": 116208.98853112673
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144,
+      "dispatches": 6664,
+      "mean_duration_ns": 7900.568234436632
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152,
+      "dispatches": 6664,
+      "mean_duration_ns": 12153.204681872749
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144,
+      "dispatches": 6664,
+      "mean_duration_ns": 24445.739945978392
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432,
+      "dispatches": 6664,
+      "mean_duration_ns": 69198.03534985422
+    }
+  ]
+}

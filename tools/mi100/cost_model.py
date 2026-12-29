@@ -16,7 +16,9 @@ the instruction mix, occupancy-tier costs weight residency constraints,
 memory-hierarchy costs with a cache-reuse table split dispatch-issued bytes
 between L2 hits and DRAM at the hit rate measured for the same kernel and grid
 (see :mod:`tools.mi100.memory_hierarchy`), and synchronization-kind costs price
-execution barriers and wait actions by kind and wait counter.
+execution barriers and wait actions by kind and wait counter. A measured
+``execution_count`` reports the per-dispatch total weighted by how often the
+dispatch runs; see :mod:`tools.mi100.execution_frequency`.
 """
 
 from __future__ import annotations
@@ -899,6 +901,7 @@ def estimate_execution_cost(
     memory_hierarchy_costs: object = None,
     cache_reuse: object = None,
     synchronization_kind_costs: object = None,
+    execution_count: int | None = None,
 ) -> dict[str, object]:
     """Returns a source-traced linear cost breakdown or missing evidence.
 
@@ -907,7 +910,9 @@ def estimate_execution_cost(
     kernel and grid; without them the flat ``memory_ns`` coefficient applies.
     With ``synchronization_kind_costs`` barriers and wait actions are priced
     by kind and wait counter; without it the flat ``sync_ns`` coefficient
-    applies.
+    applies. With ``execution_count``, the measured number of times the
+    dispatch runs per step, the per-dispatch total is also reported weighted
+    by that frequency.
     """
     report = _object(report, "report")
     normalized_coefficients = validate_cost_coefficients(coefficients)
@@ -918,6 +923,12 @@ def estimate_execution_cost(
     normalized_sync_costs = validate_synchronization_kind_costs(
         synchronization_kind_costs
     )
+    if execution_count is not None and (
+        isinstance(execution_count, bool)
+        or not isinstance(execution_count, int)
+        or execution_count < 1
+    ):
+        raise CostModelError("execution_count: expected positive integer")
     entries_value = report.get("entries")
     if not isinstance(entries_value, Mapping):
         raise CostModelError("report.entries: expected object")
@@ -1103,6 +1114,15 @@ def estimate_execution_cost(
             "wait_actions": sync_breakdown["basis"]["wait_actions"],
             "uncosted_action_count": len(sync_breakdown["uncosted_actions"]),
         }
+    if execution_count is not None:
+        # The dispatch's cost per step is its per-dispatch cost times the
+        # measured number of times it runs.
+        result["execution_count"] = execution_count
+        result["frequency_weighted_ns"] = total_ns * execution_count
+        result["basis"]["execution_frequency"] = {
+            "count": execution_count,
+            "source": "supplied_dispatch_count",
+        }
     return result
 
 
@@ -1111,6 +1131,11 @@ def main() -> None:
     parser.add_argument("report", type=Path)
     parser.add_argument("table", type=Path)
     parser.add_argument("--entry", type=int, default=0)
+    parser.add_argument(
+        "--execution-count",
+        type=int,
+        help="measured number of times the dispatch runs per step",
+    )
     args = parser.parse_args()
     with args.report.open("r", encoding="utf-8") as handle:
         report = json.load(handle)
@@ -1131,6 +1156,7 @@ def main() -> None:
                 memory_hierarchy_costs=table.get("memory_hierarchy_costs"),
                 cache_reuse=table.get("cache_reuse"),
                 synchronization_kind_costs=table.get("synchronization_kind_costs"),
+                execution_count=args.execution_count,
             ),
             indent=2,
         )

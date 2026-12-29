@@ -238,6 +238,24 @@ test. No end-to-end performance claim is made in this revision.
   three memory-hierarchy cost tests execute for the first time and exposed a
   grid lookup that ignored report-level workloads. Test:
   `//tools/mi100:cost_model_test`.
+- **Phase 5 execution-frequency-weighted decisions:** every source row of the
+  captured Q8 reports has an unknown execution count, because the projection
+  loop bounds are runtime arguments, so the only real execution frequency is
+  the measured dispatch count per kernel and grid.
+  `tools/mi100/execution_frequency.py` joins those measured counts to
+  per-dispatch costs, measured or predicted by `estimate_execution_cost`, which
+  now accepts a measured `execution_count`. It reports each kernel's share of a
+  step, the step-time ranking and every row whose step rank differs from its
+  per-dispatch rank; joins are conservative and ambiguous or unweighted rows
+  are listed with reasons. On the seven measured Q8 combinations
+  (1,846.9 ms of dispatch time) `gemv_q8_0_staged` at grid 262144 is slower per
+  dispatch than `gemv_q8_0_tiled`, but the tiled kernel runs 13,328 times
+  against 6,664 and costs 43% more per step, moving it from fourth to third.
+  Dispatch frequency is runtime information, so the compile-time fusion policy
+  keeps its per-launch estimates; the weighting applies where the frequency is
+  known. The report is
+  `tools/mi100/results/2026-12-29-execution-frequency.json`. Test:
+  `//tools/mi100:execution_frequency_test`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -340,7 +358,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **50 of 239 task items checked**, 189
+Checklist status after this revision: **51 of 239 task items checked**, 188
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -449,7 +467,7 @@ geometry thresholds and measured heuristic bands.
 - [x] VGPR and AGPR occupancy-tier costing.
 - [x] Memory hierarchy and cache-reuse costing.
 - [x] Synchronization and communication costing.
-- [ ] Execution-frequency-weighted decisions.
+- [x] Execution-frequency-weighted decisions.
 - [ ] Multi-operation and independent-branch selection.
 - [ ] Automated calibration from hardware measurements.
 
