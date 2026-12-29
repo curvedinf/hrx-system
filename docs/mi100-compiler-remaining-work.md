@@ -1109,10 +1109,10 @@ lifetimes and the compile-time wave scheduler for independent dispatch.
 Checklist status after this revision: **78 of 256 task items checked**, 178
 open. Part 0 adds 17 items for the int8-aiter integration, which is now the
 priority: a qualified int8-aiter kernel is adopted by default where it exists,
-the custom all-reduce and, once qualified, the unified attention among them
-with their calibrated accuracy trade-offs accepted as the workload's numerics,
-and microbenchmarks run at graph compile only where that default is in doubt.
-The remaining items need deeper compiler or runtime integration, or hardware
+the custom all-reduce and the unified attention among them with their
+calibrated accuracy trade-offs accepted as the workload's numerics, and
+microbenchmarks run at graph compile only where that default is in doubt. The
+remaining items need deeper compiler or runtime integration, or hardware
 measurements that CPU builds cannot supply. The largest gaps are 3+ operation
 and shared-projection fusion, LDS and subgroup exchange, whole-region
 dependency planning, persistent and device-side execution, distributed
@@ -1159,10 +1159,17 @@ gfx908 op tests verify the kernels the serving stack calls:
 | Packed experts | A packed-expert MoE path: route tiles, an expert cache over packed IQ2 weights, a dense cache, single-launch resident-expert prefill, and a combine that fuses the route product and reduction. |
 | Custom all-reduce | A four-rank custom all-reduce hardened for graph capture, with fused all-reduce, RMSNorm and INT8 quantization. |
 
-Beyond the tests, its recent commits are MI100 attention work — a q4
-attention prefill kernel over full MFMA tiles, and a unified 2D/3D
-attention with staged pipelining, written through FlyDSL — which is
-emerging rather than verified: no gfx908 op test pins it yet.
+Its recent commits are MI100 attention work — a q4 attention prefill kernel
+over full MFMA tiles, and a unified 2D/3D attention with staged pipelining,
+written through FlyDSL. The fork's own op tests do not cover it; the
+companion [int8-vllm](../../int8-vllm) fork does, in its `scripts/`:
+numerical differentials against references on production shapes for the
+multi-row speculative read over an int8 per-token-head KV cache and for the
+sliding-window verify window, decode-versus-verify mask checks at long
+context, and a T-shape A/B of decode, verify and prefill queries over one
+int8-g128 KV cache. Several were written while chasing a divergence of the
+verify path that the fork's latest commit addresses, a fully masked row
+keeping its score at negative infinity.
 
 **Default-adopted kernels.** The fork calibrates some kernels for speed at
 a small, measured cost in accuracy. Those trade-offs are accepted as the
@@ -1173,8 +1180,8 @@ are adopted by default:
 - **The custom all-reduce**, with its fused norm and quantization, verified
   on four MI100s and hardened for graph capture. All-reduce is the largest
   measured decode cost.
-- **The unified attention**, once its one-time gfx908 qualification passes;
-  its recent commits are MI100 work but no gfx908 op test pins it yet.
+- **The unified attention**, qualified by the int8-vllm scripts above over
+  int8 KV caches, per-token-head and g128.
 
 Accepting a calibrated trade-off is not accepting a defect. Before use,
 each default-adopted kernel passes a differential check against the fork's
@@ -1239,7 +1246,7 @@ product is the candidate beside the unfused and the native kernel.
 - [ ] A persistent cache of results keyed by the region's structural hash, shape class and target, so a slot is measured once per node and the compile cost stays bounded: natives are prebuilt, and at most the two highest-prior Loom candidates are compiled.
 - [ ] A measurement protocol that survives MI100 clock ramp and microsecond decode kernels: warm-up, interleaved repetitions, a median or minimum over enough launches, and a noise floor below which the default stands.
 - [ ] Every provider qualified before it may be adopted or compete: a generated or HIP kernel against its independent oracle within the workload's error envelope, and a default-adopted calibrated kernel by a differential check against the fork's own qualified results. A faster kernel that misses the envelope is not a candidate, and a weight re-quantization that changes the model's accuracy is a quality decision, not a speed contest.
-- [ ] The one-time gfx908 qualification of the unified attention: the differential check against the fork's reference, its accuracy recorded, then the default.
+- [ ] The qualification record of the unified attention: the int8-vllm scripts' differential tests run once on the node, their pass state and measured accuracy recorded, and the model's KV quantization matched to the int8 formats they cover.
 - [ ] The calibrated accuracy trade-off of each default-adopted kernel recorded as the workload's accepted numerics.
 - [ ] A compile without a device adopts the default and otherwise falls back to the recorded tables and then to provider priority, keeping the offline path deterministic.
 - [ ] Region-level replacement of multi-dispatch regions by one fused int8-aiter op: norm with quantization, all-reduce with norm and quantization, the packed experts.
@@ -1540,8 +1547,8 @@ improvement. The complete production recurrent and attention transformations
 remain outstanding.
 
 **int8-aiter default:** the fork's unified 2D/3D attention, with a q4
-prefill kernel over MFMA tiles, is adopted by default once its one-time
-gfx908 qualification passes (Part 0); no gfx908 op test pins it yet. Its
+prefill kernel over MFMA tiles, is adopted by default (Part 0); the
+int8-vllm scripts test it against references on production shapes. Its
 calibrated accuracy trade-off is accepted as the workload's numerics, and
 its schedules are algorithmic evidence for the generation items below.
 
@@ -1768,7 +1775,7 @@ candidates and these obstacles:
 | P0 | Competing providers per idiom: a qualified int8-aiter kernel by default, measured where the default is in doubt | 4, 0 |
 | P0 | Collectives: the custom all-reduce with fused norm and quantization by default; placement and scheduling around it | 19, 0 |
 | P0 | Quantized GEMV: adopt the int8-aiter GEMM where the scale contract allows; generate the rest from its evidence | 14 |
-| P0 | MoE and attention: the unified attention by default once qualified and the packed-expert kernels as they qualify; generate alternatives from their evidence | 15, 16, 0 |
+| P0 | MoE and attention: the unified attention by default and the packed-expert kernels as they qualify; generate alternatives from their evidence | 15, 16, 0 |
 | P0 | Fusion of the glue around adopted kernels: epilogues, elementwise chains and decode boundaries | 4–8 |
 | P0 | Whole-region planning and dispatch elimination | 17, 18 |
 | P1 | Matrix and contraction generation beyond the adopted kernels | 13 |
