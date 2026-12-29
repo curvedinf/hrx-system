@@ -1,0 +1,237 @@
+// RUN: with-checks emit command-program @two_reductions report
+
+// Two kernels reduce the same row, one by sum and one by maximum. The fused
+// workgroup loads the row once and each reduction consumes that load, so the
+// traversal is shared instead of run once per kernel.
+
+kernel.def @sum_row() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %s = kernel.workgroup.reduce<addf> %v : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @max_row() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %m = kernel.workgroup.reduce<maxnumf> %v : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @two_reductions() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @sum_row(%left, %middle) : (buffer, buffer)
+  kernel.launch @max_row(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The fused body: one load feeds both reductions.
+
+kernel.def @sum_row_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %s = kernel.workgroup.reduce<addf> %v : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @max_row_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %m = kernel.workgroup.reduce<maxnumf> %v : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @two_reductions_body() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @sum_row_body(%left, %middle) : (buffer, buffer)
+  kernel.launch @max_row_body(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+// Exactly one load of the row in the fused body; the originals keep theirs.
+CHECK-COUNT-3: *%v = view.load %in[%lane] : view<64xf32> -> f32*
+CHECK-COUNT-2: *kernel.workgroup.reduce<addf> %v*
+CHECK-COUNT-2: *kernel.workgroup.reduce<maxnumf> %v*
+
+// ====
+// RUN: with-checks emit command-program @vector_reductions report
+
+// Vector payloads reduce the same way: one vector load feeds both reductions.
+
+kernel.def @sum_lanes() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4xf32>
+  %v = vector.load %in[0] : view<4xf32> -> vector<4xf32>
+  %s = kernel.workgroup.reduce<addf> %v : vector<4xf32>
+  vector.store %s, %out[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+kernel.def @max_lanes() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<4xf32>
+  %v = vector.load %in[0] : view<4xf32> -> vector<4xf32>
+  %m = kernel.workgroup.reduce<maxnumf> %v : vector<4xf32>
+  vector.store %m, %out[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+command.def public @vector_reductions() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @sum_lanes(%left, %middle) : (buffer, buffer)
+  kernel.launch @max_lanes(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @scan_control report
+
+// Control: a scan is a collective but not a reduction, so it does not share
+// the traversal. The pair takes the combined grid, each workgroup loading
+// the row for its own body.
+
+kernel.def @sum_row_scan() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %p = kernel.workgroup.scan<addf> %v {direction = forward, mode = inclusive} : f32
+  view.store %p, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @max_row_scan() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %m = kernel.workgroup.reduce<maxnumf> %v : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @scan_control() launch(%input: buffer, %prefix: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %prefix, %max : buffer, buffer, buffer
+  kernel.launch @sum_row_scan(%left, %middle) : (buffer, buffer)
+  kernel.launch @max_row_scan(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @other_payload_control report
+
+// Control: a reduction of a value that is not the shared load does not share
+// the traversal either. Only a reduction whose every payload is the loaded
+// value counts.
+
+kernel.def @sum_row_plain() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %s = kernel.workgroup.reduce<addf> %v : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @lane_reduce() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %lane_i = index.cast %lane : index to i32
+  %lane_v = scalar.sitofp %lane_i : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %lane_v : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @other_payload_control() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @sum_row_plain(%left, %middle) : (buffer, buffer)
+  kernel.launch @lane_reduce(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]

@@ -461,6 +461,18 @@ test. No end-to-end performance claim is made in this revision.
   and overflowed until a static assert tied the two together. No speedup has
   been measured on hardware. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_local`.
+- **Phase 8 shared reduction traversal:** two kernels that reduce the same
+  input, a sum and a maximum of one row, fused only as a combined grid in
+  which each workgroup loaded the row for its own body. The shared-load
+  exchange excluded any body with a collective. The body summary now counts
+  reductions whose every payload is the body's first load, and a pair whose
+  bodies have no other collective shares the traversal: the fused workgroup
+  loads the row once and each reduction consumes that load, for scalar and
+  vector payloads alike. Shared vector loads were never realized before,
+  since the classification counted only scalar loads and the builder captured
+  only a scalar load's result; both now accept a vector load. A scan and a
+  reduction of a value other than the shared load keep the combined grid.
+  Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_reduction_share`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -563,7 +575,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **64 of 239 task items checked**, 175
+Checklist status after this revision: **65 of 239 task items checked**, 174
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -728,7 +740,7 @@ The shared-projection fixture achieved a **1.76×** speedup. Generalization
 to production projection geometry remains outstanding.
 
 - [ ] Shared activation staging across output rows.
-- [ ] Shared reduction traversal.
+- [x] Shared reduction traversal.
 - [ ] Multi-output projection generation.
 - [ ] Shared weight decoding and dequantization.
 - [ ] Reuse of computed quantization scales.

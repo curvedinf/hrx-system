@@ -1247,6 +1247,9 @@ static iree_status_t loom_kernel_fusion_forward(
         if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
             loom_view_load_isa(op)) {
           value = loom_view_load_result(clone);
+        } else if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
+                   loom_vector_load_isa(op)) {
+          value = loom_vector_load_result(clone);
         } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
                    loom_view_store_isa(op)) {
           value = loom_view_store_value(clone);

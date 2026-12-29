@@ -40,6 +40,7 @@ loom_check_test_suite(
         "launch_fusion_local.loom-test",
         "launch_fusion_match.loom-test",
         "launch_fusion_reduction.loom-test",
+        "launch_fusion_reduction_share.loom-test",
         "launch_fusion_shared.loom-test",
         "launch_fusion_shuffle.loom-test",
         "launch_fusion_storage.loom-test",
