@@ -170,6 +170,11 @@ test. No end-to-end performance claim is made in this revision.
   conversion, control, register-move and other latency classes, scales the
   class breakdown by dispatch workitems, and retains the flat four-coefficient
   model as a fallback. Test: `//tools/mi100:cost_model_test`.
+- **Phase 5 occupancy-tier costing:** the cost model optionally prices each
+  residency constraint by resource name and independent tier, including VGPR,
+  AGPR, SGPR and LDS, and adds the tier total to the dispatch breakdown. The
+  per-constraint costs and uncosted resources stay explicit; the flat model
+  remains the fallback. Test: `//tools/mi100:cost_model_test`.
 - **Phase 22 fallback explanations:** the compile-report show view aggregates
   fallback and rejection reasons across fusion, boundary projection, memory,
   residency, scalarization, economics, suggestions, subgroup access, bank
@@ -246,7 +251,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **43 of 239 task items checked**, 196
+Checklist status after this revision: **44 of 239 task items checked**, 195
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -352,7 +357,7 @@ geometry thresholds and measured heuristic bands.
 - [ ] General execution-time cost model.
 - [x] Instruction latency and instruction-mix costing.
 - [ ] Actual register-pressure prediction.
-- [ ] VGPR and AGPR occupancy-tier costing.
+- [x] VGPR and AGPR occupancy-tier costing.
 - [ ] Memory hierarchy and cache-reuse costing.
 - [ ] Synchronization and communication costing.
 - [ ] Execution-frequency-weighted decisions.

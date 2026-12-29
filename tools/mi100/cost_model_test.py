@@ -10,8 +10,10 @@ from tools.mi100.cost_model import (
     CostModelError,
     estimate_execution_cost,
     instruction_mix_breakdown,
+    occupancy_tier_breakdown,
     validate_cost_coefficients,
     validate_instruction_class_costs,
+    validate_occupancy_tier_costs,
 )
 
 
@@ -53,6 +55,28 @@ def _report():
                 }
             ]
         },
+        "residency_constraints": {
+            "rows": [
+                {
+                    "function": "kernel",
+                    "name": "amdgpu.vgpr",
+                    "independent_tier": 5,
+                    "limiting": False,
+                },
+                {
+                    "function": "kernel",
+                    "name": "amdgpu.agpr",
+                    "independent_tier": 10,
+                    "limiting": False,
+                },
+                {
+                    "function": "kernel",
+                    "name": "amdgpu.lds",
+                    "independent_tier": 1,
+                    "limiting": True,
+                },
+            ]
+        },
     }
 
 
@@ -72,6 +96,12 @@ _CLASS_COSTS = {
     "control": 1.0,
     "register_move": 0.5,
     "other": 0.25,
+}
+
+_OCCUPANCY_COSTS = {
+    "amdgpu.vgpr": [10.0, 8.0, 6.0, 4.0, 2.0],
+    "amdgpu.agpr": [0.0] * 10,
+    "amdgpu.lds": [100.0, 50.0, 25.0],
 }
 
 
@@ -185,3 +215,53 @@ class CostModelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_occupancy_tier_costs_are_optional_and_traced(self):
+        entry = _report()["entries"]["rows"][0]
+        breakdown = occupancy_tier_breakdown(_report(), entry, _OCCUPANCY_COSTS)
+        self.assertEqual(
+            breakdown["constraints"],
+            [
+                {
+                    "resource": "amdgpu.vgpr",
+                    "tier": 5,
+                    "limiting": False,
+                    "cost_ns": 2.0,
+                },
+                {
+                    "resource": "amdgpu.agpr",
+                    "tier": 10,
+                    "limiting": False,
+                    "cost_ns": 0.0,
+                },
+                {
+                    "resource": "amdgpu.lds",
+                    "tier": 1,
+                    "limiting": True,
+                    "cost_ns": 100.0,
+                },
+            ],
+        )
+        self.assertEqual(breakdown["total_ns"], 102.0)
+        self.assertEqual(breakdown["uncosted_resources"], [])
+        result = estimate_execution_cost(
+            _report(), _COEFFICIENTS, occupancy_tier_costs=_OCCUPANCY_COSTS
+        )
+        self.assertTrue(result["available"])
+        self.assertEqual(result["breakdown_ns"]["occupancy"], 102.0)
+        self.assertEqual(result["occupancy_tier_breakdown"], breakdown)
+        flat = estimate_execution_cost(_report(), _COEFFICIENTS)
+        self.assertNotIn("occupancy", flat["breakdown_ns"])
+        with self.assertRaisesRegex(CostModelError, "non-empty array"):
+            validate_occupancy_tier_costs({"amdgpu.vgpr": []})
+        with self.assertRaisesRegex(CostModelError, "non-negative"):
+            validate_occupancy_tier_costs({"amdgpu.vgpr": [-1.0]})
+
+    def test_missing_residency_constraints_are_reported(self):
+        report = _report()
+        del report["residency_constraints"]
+        result = estimate_execution_cost(
+            report, _COEFFICIENTS, occupancy_tier_costs=_OCCUPANCY_COSTS
+        )
+        self.assertFalse(result["available"])
+        self.assertIn("occupancy_tiers", result["missing_evidence"])

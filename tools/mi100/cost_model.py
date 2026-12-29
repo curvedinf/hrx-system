@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from tools.mi100.kernel_tuning import COST_COEFFICIENT_KEYS
@@ -37,6 +37,39 @@ INSTRUCTION_CLASS_KEYS = (
     "register_move",
     "other",
 )
+
+
+def validate_occupancy_tier_costs(
+    value: object,
+) -> dict[str, list[float]] | None:
+    """Validates optional per-resource occupancy-tier costs, or returns None."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CostModelError("occupancy tier costs: expected object")
+    result: dict[str, list[float]] = {}
+    for resource, tiers in value.items():
+        if not isinstance(resource, str) or not resource:
+            raise CostModelError("occupancy tier costs: expected resource names")
+        if not isinstance(tiers, Sequence) or isinstance(tiers, str) or not tiers:
+            raise CostModelError(
+                f"occupancy tier costs.{resource}: expected a non-empty array"
+            )
+        costs: list[float] = []
+        for tier, cost in enumerate(tiers, 1):
+            if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+                raise CostModelError(
+                    f"occupancy tier costs.{resource}[{tier}]: expected number"
+                )
+            number = float(cost)
+            if not math.isfinite(number) or number < 0.0:
+                raise CostModelError(
+                    f"occupancy tier costs.{resource}[{tier}]: expected finite "
+                    "non-negative number"
+                )
+            costs.append(number)
+        result[resource] = costs
+    return result
 
 
 def validate_instruction_class_costs(
@@ -281,17 +314,82 @@ def instruction_mix_breakdown(
     }
 
 
+def occupancy_tier_breakdown(
+    report: Mapping[str, object],
+    entry: Mapping[str, object],
+    tier_costs: object,
+) -> dict[str, object]:
+    """Returns occupancy-tier costs from the report's residency constraints."""
+    normalized = validate_occupancy_tier_costs(tier_costs)
+    if normalized is None:
+        raise CostModelError("occupancy tier costs: expected object")
+    constraints = report.get("residency_constraints")
+    rows = constraints.get("rows") if isinstance(constraints, Mapping) else None
+    if not isinstance(rows, list):
+        rows = []
+    entry_names = {
+        entry.get(field)
+        for field in (
+            "function",
+            "source_function",
+            "target_export",
+            "target_export_symbol",
+        )
+        if isinstance(entry.get(field), str)
+    }
+    result: list[dict[str, object]] = []
+    uncosted: set[str] = set()
+    total = 0.0
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise CostModelError("residency_constraints.rows: expected objects")
+        function = row.get("function")
+        if isinstance(function, str) and entry_names and function not in entry_names:
+            continue
+        resource = row.get("name")
+        if not isinstance(resource, str) or not resource:
+            raise CostModelError("residency_constraints.rows[].name: expected string")
+        tier = row.get("independent_tier")
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier < 1:
+            raise CostModelError(
+                "residency_constraints.rows[].independent_tier: expected "
+                "positive integer"
+            )
+        costs = normalized.get(resource)
+        if costs is None or tier > len(costs):
+            uncosted.add(resource)
+            cost = 0.0
+        else:
+            cost = costs[tier - 1]
+        total += cost
+        result.append(
+            {
+                "resource": resource,
+                "tier": tier,
+                "limiting": bool(row.get("limiting", False)),
+                "cost_ns": cost,
+            }
+        )
+    return {
+        "constraints": result,
+        "total_ns": total,
+        "uncosted_resources": sorted(uncosted),
+    }
+
+
 def estimate_execution_cost(
     report: Mapping[str, object],
     coefficients: Mapping[str, object],
     *,
     entry_index: int = 0,
     instruction_class_costs: object = None,
+    occupancy_tier_costs: object = None,
 ) -> dict[str, object]:
     """Returns a source-traced linear cost breakdown or missing evidence."""
     report = _object(report, "report")
     normalized_coefficients = validate_cost_coefficients(coefficients)
     normalized_class_costs = validate_instruction_class_costs(instruction_class_costs)
+    normalized_occupancy_costs = validate_occupancy_tier_costs(occupancy_tier_costs)
     entries_value = report.get("entries")
     if not isinstance(entries_value, Mapping):
         raise CostModelError("report.entries: expected object")
@@ -332,6 +430,18 @@ def estimate_execution_cost(
             instruction_class_breakdown = instruction_mix_breakdown(
                 entry, normalized_class_costs
             )
+    occupancy_breakdown = None
+    if normalized_occupancy_costs is not None:
+        constraints = report.get("residency_constraints")
+        constraint_rows = (
+            constraints.get("rows") if isinstance(constraints, Mapping) else None
+        )
+        if not isinstance(constraint_rows, list) or not constraint_rows:
+            missing.append("occupancy_tiers")
+        else:
+            occupancy_breakdown = occupancy_tier_breakdown(
+                report, entry, normalized_occupancy_costs
+            )
     if missing:
         return {
             "available": False,
@@ -340,6 +450,7 @@ def estimate_execution_cost(
             "missing_evidence": missing,
             "cost_coefficients": normalized_coefficients,
             "instruction_class_costs": normalized_class_costs,
+            "occupancy_tier_costs": normalized_occupancy_costs,
         }
     assert workitems is not None and instruction_per_workitem is not None
     assert memory_bytes is not None and sync_per_workitem is not None
@@ -353,7 +464,21 @@ def estimate_execution_cost(
         instruction_ns = normalized_coefficients["instruction_ns"] * instruction_effects
     memory_ns = normalized_coefficients["memory_ns"] * memory_bytes
     sync_ns = normalized_coefficients["sync_ns"] * sync_effects
-    total_ns = fixed_ns + instruction_ns + memory_ns + sync_ns
+    occupancy_ns = (
+        float(occupancy_breakdown["total_ns"])
+        if occupancy_breakdown is not None
+        else 0.0
+    )
+    total_ns = fixed_ns + instruction_ns + memory_ns + sync_ns + occupancy_ns
+    breakdown: dict[str, float] = {
+        "fixed": fixed_ns,
+        "instruction": instruction_ns,
+        "memory": memory_ns,
+        "synchronization": sync_ns,
+        "total": total_ns,
+    }
+    if occupancy_breakdown is not None:
+        breakdown["occupancy"] = occupancy_ns
     result: dict[str, object] = {
         "available": True,
         "function": function,
@@ -367,13 +492,7 @@ def estimate_execution_cost(
             "synchronization_effects": sync_effects,
             "synchronization_effects_per_workitem": sync_per_workitem,
         },
-        "breakdown_ns": {
-            "fixed": fixed_ns,
-            "instruction": instruction_ns,
-            "memory": memory_ns,
-            "synchronization": sync_ns,
-            "total": total_ns,
-        },
+        "breakdown_ns": breakdown,
         "basis": {
             "instruction": instruction_basis,
             "memory": memory_basis,
@@ -390,9 +509,12 @@ def estimate_execution_cost(
         },
         "cost_coefficients": normalized_coefficients,
         "instruction_class_costs": normalized_class_costs,
+        "occupancy_tier_costs": normalized_occupancy_costs,
     }
     if instruction_class_breakdown is not None:
         result["instruction_class_breakdown"] = instruction_class_breakdown
+    if occupancy_breakdown is not None:
+        result["occupancy_tier_breakdown"] = occupancy_breakdown
     return result
 
 
@@ -417,6 +539,7 @@ def main() -> None:
                 table["cost_coefficients"],
                 entry_index=args.entry,
                 instruction_class_costs=table.get("instruction_class_costs"),
+                occupancy_tier_costs=table.get("occupancy_tier_costs"),
             ),
             indent=2,
         )
