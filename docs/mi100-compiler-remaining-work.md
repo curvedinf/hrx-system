@@ -222,6 +222,22 @@ test. No end-to-end performance claim is made in this revision.
   only for static workgroup counts. The report is
   `tools/mi100/results/2026-12-29-memory-hierarchy.json`. Test:
   `//tools/mi100:memory_hierarchy_test`.
+- **Phase 5 synchronization and communication costing:**
+  `synchronization_breakdown` in `tools/mi100/cost_model.py` prices execution
+  barriers from the instruction mix and wait actions from the wait plan by
+  kind (`full_drain`, `partial_wait`) and by wait counter, so waits on the
+  `lds` counter, which synchronize workgroup communication through shared
+  memory, are priced apart from `smem` and `vmem_*` global-memory waits. On
+  the captured Q8 `gemv_q8_0_staged` report the per-counter rows reconcile to
+  the wait plan's 33 actions per workitem, 24 of them `lds` waits, against 3
+  barriers. Actions without a cost are listed as uncosted, never assumed free,
+  and a missing barrier count or wait plan is reported as missing evidence. The
+  table is supplied by tuning and has no recorded hardware calibration. Moving
+  the module's `unittest.main()` block, which an earlier revision had left in
+  the middle of the test class, made the two occupancy-tier tests and the
+  three memory-hierarchy cost tests execute for the first time and exposed a
+  grid lookup that ignored report-level workloads. Test:
+  `//tools/mi100:cost_model_test`.
 - **Phase 22 fallback explanations:** the compile-report show view aggregates
   fallback and rejection reasons across fusion, boundary projection, memory,
   residency, scalarization, economics, suggestions, subgroup access, bank
@@ -314,7 +330,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **49 of 239 task items checked**, 190
+Checklist status after this revision: **50 of 239 task items checked**, 189
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -422,7 +438,7 @@ geometry thresholds and measured heuristic bands.
 - [x] Actual register-pressure prediction.
 - [x] VGPR and AGPR occupancy-tier costing.
 - [x] Memory hierarchy and cache-reuse costing.
-- [ ] Synchronization and communication costing.
+- [x] Synchronization and communication costing.
 - [ ] Execution-frequency-weighted decisions.
 - [ ] Multi-operation and independent-branch selection.
 - [ ] Automated calibration from hardware measurements.

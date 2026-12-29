@@ -483,6 +483,35 @@ static workgroup counts, so the Q8 projection kernels launched with
 runtime-dependent grids report it missing rather than being scored per dispatch.
 Test: `//tools/mi100:memory_hierarchy_test`.
 
+### Synchronization and communication costing
+
+`synchronization_breakdown` in `cost_model.py` replaces the flat `sync_ns` term
+with a per-kind, per-counter cost when a `synchronization_kind_costs` table is
+supplied. Execution barriers come from the instruction mix and wait actions
+from the wait plan. When `wait_reason_summary_rows` are recorded, each wait
+counter and reason is priced separately, which is where communication costing
+lives: waits on the `lds` counter synchronize workgroup communication through
+shared memory, `smem` waits cover scalar loads, and `vmem_*` waits synchronize
+global memory. A counter entry overrides the kind default only for the kinds it
+lists.
+
+```json
+"synchronization_kind_costs": {
+  "execution_barrier": 10.0,
+  "actions": {"full_drain": 2.0, "partial_wait": 0.5},
+  "counters": {"lds": {"full_drain": 3.0, "partial_wait": 0.8}}
+}
+```
+
+On the captured Q8 `gemv_q8_0_staged` report the breakdown reconciles exactly:
+the per-counter rows sum to the wait plan's 33 actions per workitem, of which
+24 are `lds` waits (17 partial, 7 drains) against 3 execution barriers, so
+shared-memory communication dominates this kernel's synchronization. Every
+action without a cost is listed under `uncosted_actions` rather than assumed
+free, and a missing barrier count or wait plan is reported as missing evidence.
+The table is supplied by tuning; unlike the memory hierarchy it has no recorded
+hardware calibration. Test: `//tools/mi100:cost_model_test`.
+
 ## Track qualification
 
 `tools/mi100/track_qualification.py` runs the served gate against every

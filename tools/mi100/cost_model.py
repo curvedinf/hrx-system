@@ -12,10 +12,11 @@ a predicted cost is traceable to evidence and never mistaken for a measured
 kernel time.
 
 Optional per-level tables refine the flat terms: instruction-class costs weight
-the instruction mix, occupancy-tier costs weight residency constraints, and
+the instruction mix, occupancy-tier costs weight residency constraints,
 memory-hierarchy costs with a cache-reuse table split dispatch-issued bytes
 between L2 hits and DRAM at the hit rate measured for the same kernel and grid
-(see :mod:`tools.mi100.memory_hierarchy`).
+(see :mod:`tools.mi100.memory_hierarchy`), and synchronization-kind costs price
+execution barriers and wait actions by kind and wait counter.
 """
 
 from __future__ import annotations
@@ -255,6 +256,83 @@ def validate_cache_reuse(value: object) -> dict[str, object] | None:
         "default_l2_hit_rate": default,
         "function_defaults": dict(sorted(function_defaults.items())),
         "rows": rows,
+    }
+
+
+SYNC_ACTION_KINDS = ("full_drain", "partial_wait")
+# Wait-plan summary field that counts each action kind.
+_SYNC_KIND_COUNTS = {
+    "full_drain": "full_drain_count",
+    "partial_wait": "partial_wait_count",
+}
+
+
+def _cost(value: object, path: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0.0
+    ):
+        raise CostModelError(f"{path}: expected finite non-negative number")
+    return float(value)
+
+
+def validate_synchronization_kind_costs(value: object) -> dict[str, object] | None:
+    """Validates optional per-kind synchronization costs, or returns None.
+
+    ``execution_barrier`` costs one execution barrier per workitem, ``actions``
+    costs one wait action of each kind, and ``counters`` overrides the action
+    cost per wait counter so LDS communication can be priced apart from global
+    memory waits.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CostModelError("synchronization kind costs: expected object")
+    if "execution_barrier" not in value:
+        raise CostModelError("synchronization kind costs: missing execution_barrier")
+    barrier = _cost(
+        value["execution_barrier"], "synchronization kind costs.execution_barrier"
+    )
+    actions_value = value.get("actions", {})
+    if not isinstance(actions_value, Mapping):
+        raise CostModelError("synchronization kind costs.actions: expected object")
+    actions: dict[str, float] = {}
+    for kind, cost in actions_value.items():
+        if kind not in SYNC_ACTION_KINDS:
+            raise CostModelError(
+                f"synchronization kind costs.actions.{kind}: unknown action kind"
+            )
+        actions[kind] = _cost(cost, f"synchronization kind costs.actions.{kind}")
+    counters_value = value.get("counters", {})
+    if not isinstance(counters_value, Mapping):
+        raise CostModelError("synchronization kind costs.counters: expected object")
+    counters: dict[str, dict[str, float]] = {}
+    for counter, kinds_value in counters_value.items():
+        if not isinstance(counter, str) or not counter:
+            raise CostModelError(
+                "synchronization kind costs.counters: expected counter names"
+            )
+        if not isinstance(kinds_value, Mapping):
+            raise CostModelError(
+                f"synchronization kind costs.counters.{counter}: expected object"
+            )
+        kinds: dict[str, float] = {}
+        for kind, cost in kinds_value.items():
+            if kind not in SYNC_ACTION_KINDS:
+                raise CostModelError(
+                    f"synchronization kind costs.counters.{counter}.{kind}: "
+                    "unknown action kind"
+                )
+            kinds[kind] = _cost(
+                cost, f"synchronization kind costs.counters.{counter}.{kind}"
+            )
+        counters[counter] = dict(sorted(kinds.items()))
+    return {
+        "execution_barrier": barrier,
+        "actions": dict(sorted(actions.items())),
+        "counters": {name: counters[name] for name in sorted(counters)},
     }
 
 
@@ -543,8 +621,11 @@ def occupancy_tier_breakdown(
     }
 
 
-def _entry_grid_size(entry: Mapping[str, object]) -> int | None:
-    workload_value = entry.get("workload")
+def _entry_grid_size(
+    report: Mapping[str, object], entry: Mapping[str, object]
+) -> int | None:
+    """Returns the static dispatch grid, which may be recorded at either level."""
+    workload_value = entry.get("workload", report.get("workload"))
     if not isinstance(workload_value, Mapping):
         return None
     count_value = workload_value.get("workgroup_count")
@@ -575,6 +656,7 @@ def lookup_l2_hit_rate(
 
 
 def memory_hierarchy_breakdown(
+    report: Mapping[str, object],
     entry: Mapping[str, object],
     hierarchy_costs: object,
     cache_reuse: object,
@@ -593,7 +675,7 @@ def memory_hierarchy_breakdown(
         raise CostModelError("memory hierarchy costs: expected object")
     levels = normalized_costs["levels"]
     function = entry.get("function") or entry.get("source_function")
-    grid_size = _entry_grid_size(entry)
+    grid_size = _entry_grid_size(report, entry)
     hit_rate, reuse_basis = lookup_l2_hit_rate(
         cache_reuse,
         function if isinstance(function, str) and function else None,
@@ -630,6 +712,183 @@ def memory_hierarchy_breakdown(
     }
 
 
+def _barrier_effects(entry: Mapping[str, object]) -> tuple[int | None, str | None]:
+    """Returns per-workitem execution barriers from the instruction mix."""
+    for field, basis in (
+        ("dynamic_instruction_mix", "dynamic"),
+        ("static_instruction_mix", "static"),
+    ):
+        mix_value = entry.get(field)
+        if isinstance(mix_value, Mapping) and "execution_barrier_count" in mix_value:
+            return (
+                _unsigned(
+                    mix_value["execution_barrier_count"],
+                    f"entry.{field}.execution_barrier_count",
+                ),
+                basis,
+            )
+    return None, None
+
+
+def _wait_reason_rows(
+    report: Mapping[str, object], entry: Mapping[str, object]
+) -> list[Mapping[str, object]]:
+    """Returns the wait reason rows recorded for this entry's function."""
+    rows_value = report.get("wait_reason_summary_rows")
+    rows = None
+    if isinstance(rows_value, Mapping):
+        rows = rows_value.get("rows")
+    elif isinstance(rows_value, list):
+        rows = rows_value
+    if not isinstance(rows, list):
+        return []
+    entry_names = {
+        entry.get(field)
+        for field in (
+            "function",
+            "source_function",
+            "target_export",
+            "target_export_symbol",
+        )
+        if isinstance(entry.get(field), str)
+    }
+    return [
+        row
+        for row in rows
+        if isinstance(row, Mapping)
+        and (not entry_names or row.get("function") in entry_names)
+    ]
+
+
+def _sync_counts(summary: object, path: str) -> tuple[int, dict[str, int]]:
+    """Returns (action_count, {kind: count}) from a wait-plan summary."""
+    summary = _object(summary, path)
+    action_count = _unsigned(summary.get("action_count"), f"{path}.action_count")
+    counts = {
+        kind: _unsigned(summary.get(field), f"{path}.{field}")
+        for kind, field in _SYNC_KIND_COUNTS.items()
+    }
+    return action_count, counts
+
+
+def synchronization_breakdown(
+    report: Mapping[str, object],
+    entry: Mapping[str, object],
+    kind_costs: object,
+    *,
+    workitems: int,
+) -> dict[str, object]:
+    """Costs execution barriers and wait actions by kind and wait counter.
+
+    Barriers come from the instruction mix and wait actions from the wait
+    plan. When wait reason rows are recorded, each counter and reason is
+    priced separately: waits on the ``lds`` counter synchronize workgroup
+    communication through shared memory while ``vmem_*`` waits synchronize
+    global memory. Every action without a cost is listed, never assumed free.
+    """
+    normalized = validate_synchronization_kind_costs(kind_costs)
+    if normalized is None:
+        raise CostModelError("synchronization kind costs: expected object")
+    barriers, barrier_basis = _barrier_effects(entry)
+    wait_plan_value = entry.get("wait_plan")
+    wait_plan = wait_plan_value if isinstance(wait_plan_value, Mapping) else None
+    missing: list[str] = []
+    if barriers is None:
+        missing.append("execution_barrier_count")
+    if wait_plan is None:
+        missing.append("wait_plan")
+    if missing:
+        return {
+            "available": False,
+            "missing_evidence": missing,
+            "synchronization_kind_costs": normalized,
+        }
+    assert barriers is not None and barrier_basis is not None
+    workitems = _unsigned(workitems, "workitems")
+    barrier_ns = normalized["execution_barrier"] * barriers * workitems
+    rows = _wait_reason_rows(report, entry)
+    groups: list[dict[str, object]] = []
+    if rows:
+        sources = [
+            (
+                row.get("counter"),
+                row.get("reason"),
+                row.get("summary"),
+                "wait_reason_summary_rows",
+            )
+            for row in rows
+        ]
+    else:
+        sources = [(None, None, wait_plan, "wait_plan")]
+    actions_total = 0.0
+    uncosted: list[dict[str, object]] = []
+    for counter, reason, summary, basis in sources:
+        path = (
+            f"wait_reason_summary_rows[{len(groups)}].summary"
+            if rows
+            else "entry.wait_plan"
+        )
+        action_count, counts = _sync_counts(summary, path)
+        cost_ns = 0.0
+        for kind, count in counts.items():
+            per_action = None
+            overrides = normalized["counters"].get(counter)
+            if overrides is not None and kind in overrides:
+                per_action = overrides[kind]
+            elif kind in normalized["actions"]:
+                per_action = normalized["actions"][kind]
+            if per_action is None:
+                if count:
+                    uncosted.append(
+                        {
+                            "counter": counter,
+                            "reason": reason,
+                            "kind": kind,
+                            "count": count,
+                        }
+                    )
+                continue
+            cost_ns += per_action * count * workitems
+        leftover = action_count - sum(counts.values())
+        if leftover > 0:
+            uncosted.append(
+                {
+                    "counter": counter,
+                    "reason": reason,
+                    "kind": "other",
+                    "count": leftover,
+                }
+            )
+        actions_total += cost_ns
+        groups.append(
+            {
+                "counter": counter,
+                "reason": reason,
+                **counts,
+                "cost_ns": cost_ns,
+                "basis": basis,
+            }
+        )
+    return {
+        "available": True,
+        "workitems": workitems,
+        "execution_barrier": {
+            "count": barriers,
+            "cost_ns": barrier_ns,
+            "basis": barrier_basis,
+        },
+        "wait_actions": groups,
+        "wait_action_cost_ns": actions_total,
+        "uncosted_actions": uncosted,
+        "total_ns": barrier_ns + actions_total,
+        "basis": {
+            "execution_barrier": barrier_basis,
+            "wait_actions": "wait_reason_summary_rows" if rows else "wait_plan",
+        },
+        "measurement": "predicted_not_measured",
+    }
+
+
 def estimate_execution_cost(
     report: Mapping[str, object],
     coefficients: Mapping[str, object],
@@ -639,12 +898,16 @@ def estimate_execution_cost(
     occupancy_tier_costs: object = None,
     memory_hierarchy_costs: object = None,
     cache_reuse: object = None,
+    synchronization_kind_costs: object = None,
 ) -> dict[str, object]:
     """Returns a source-traced linear cost breakdown or missing evidence.
 
     With ``memory_hierarchy_costs`` and ``cache_reuse`` the memory term is
     split into L2-hit and DRAM bytes at the measured hit rate of the same
     kernel and grid; without them the flat ``memory_ns`` coefficient applies.
+    With ``synchronization_kind_costs`` barriers and wait actions are priced
+    by kind and wait counter; without it the flat ``sync_ns`` coefficient
+    applies.
     """
     report = _object(report, "report")
     normalized_coefficients = validate_cost_coefficients(coefficients)
@@ -652,6 +915,9 @@ def estimate_execution_cost(
     normalized_occupancy_costs = validate_occupancy_tier_costs(occupancy_tier_costs)
     normalized_hierarchy_costs = validate_memory_hierarchy_costs(memory_hierarchy_costs)
     normalized_cache_reuse = validate_cache_reuse(cache_reuse)
+    normalized_sync_costs = validate_synchronization_kind_costs(
+        synchronization_kind_costs
+    )
     entries_value = report.get("entries")
     if not isinstance(entries_value, Mapping):
         raise CostModelError("report.entries: expected object")
@@ -720,18 +986,27 @@ def estimate_execution_cost(
         else:
             assert memory_read_bytes is not None and memory_write_bytes is not None
             hierarchy_breakdown = memory_hierarchy_breakdown(
+                report,
                 entry,
                 normalized_hierarchy_costs,
                 normalized_cache_reuse,
                 read_bytes=memory_read_bytes,
                 write_bytes=memory_write_bytes,
             )
+    sync_breakdown = None
+    if normalized_sync_costs is not None and workitems is not None:
+        sync_breakdown = synchronization_breakdown(
+            report, entry, normalized_sync_costs, workitems=workitems
+        )
+        if not sync_breakdown["available"]:
+            missing.extend(sync_breakdown["missing_evidence"])
     tables: dict[str, object] = {
         "cost_coefficients": normalized_coefficients,
         "instruction_class_costs": normalized_class_costs,
         "occupancy_tier_costs": normalized_occupancy_costs,
         "memory_hierarchy_costs": normalized_hierarchy_costs,
         "cache_reuse": normalized_cache_reuse,
+        "synchronization_kind_costs": normalized_sync_costs,
     }
     if missing:
         return {
@@ -757,7 +1032,14 @@ def estimate_execution_cost(
         memory_ns = float(hierarchy_breakdown["total_ns"])
     else:
         memory_ns = normalized_coefficients["memory_ns"] * memory_bytes
-    sync_ns = normalized_coefficients["sync_ns"] * sync_effects
+    if sync_breakdown is not None:
+        sync_ns = float(sync_breakdown["total_ns"])
+        sync_basis = (
+            f"{sync_breakdown['basis']['execution_barrier']}"
+            f"+{sync_breakdown['basis']['wait_actions']}_kind_weighted"
+        )
+    else:
+        sync_ns = normalized_coefficients["sync_ns"] * sync_effects
     occupancy_ns = (
         float(occupancy_breakdown["total_ns"])
         if occupancy_breakdown is not None
@@ -815,6 +1097,12 @@ def estimate_execution_cost(
             "reuse_basis": hierarchy_breakdown["reuse_basis"],
             "levels_separated": hierarchy_breakdown["levels_separated"],
         }
+    if sync_breakdown is not None:
+        result["synchronization_breakdown"] = sync_breakdown
+        result["basis"]["synchronization_kinds"] = {
+            "wait_actions": sync_breakdown["basis"]["wait_actions"],
+            "uncosted_action_count": len(sync_breakdown["uncosted_actions"]),
+        }
     return result
 
 
@@ -842,6 +1130,7 @@ def main() -> None:
                 occupancy_tier_costs=table.get("occupancy_tier_costs"),
                 memory_hierarchy_costs=table.get("memory_hierarchy_costs"),
                 cache_reuse=table.get("cache_reuse"),
+                synchronization_kind_costs=table.get("synchronization_kind_costs"),
             ),
             indent=2,
         )

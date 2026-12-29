@@ -12,11 +12,13 @@ from tools.mi100.cost_model import (
     instruction_mix_breakdown,
     lookup_l2_hit_rate,
     occupancy_tier_breakdown,
+    synchronization_breakdown,
     validate_cache_reuse,
     validate_cost_coefficients,
     validate_instruction_class_costs,
     validate_memory_hierarchy_costs,
     validate_occupancy_tier_costs,
+    validate_synchronization_kind_costs,
 )
 
 
@@ -106,6 +108,59 @@ _OCCUPANCY_COSTS = {
     "amdgpu.agpr": [0.0] * 10,
     "amdgpu.lds": [100.0, 50.0, 25.0],
 }
+
+# Barriers and wait actions priced apart; LDS waits override the drain default.
+_SYNC_KIND_COSTS = {
+    "execution_barrier": 10.0,
+    "actions": {"full_drain": 2.0, "partial_wait": 0.5},
+    "counters": {"lds": {"full_drain": 3.0, "partial_wait": 0.8}},
+}
+
+
+def _sync_report():
+    """Adds a wait plan and per-counter wait rows to the base report."""
+    report = _report()
+    report["entries"]["rows"][0]["wait_plan"] = {
+        "action_count": 5,
+        "full_drain_count": 2,
+        "partial_wait_count": 3,
+    }
+    report["wait_reason_summary_rows"] = {
+        "rows": [
+            {
+                "function": "kernel",
+                "counter": "vmem_load",
+                "reason": "amdgpu.ssa_use",
+                "summary": {
+                    "action_count": 3,
+                    "full_drain_count": 0,
+                    "partial_wait_count": 3,
+                },
+            },
+            {
+                "function": "kernel",
+                "counter": "lds",
+                "reason": "amdgpu.ssa_use",
+                "summary": {
+                    "action_count": 2,
+                    "full_drain_count": 2,
+                    "partial_wait_count": 0,
+                },
+            },
+            {
+                "function": "other",
+                "counter": "smem",
+                "reason": "amdgpu.barrier",
+                "summary": {
+                    "action_count": 9,
+                    "full_drain_count": 9,
+                    "partial_wait_count": 0,
+                },
+            },
+        ]
+    }
+    return report
+
 
 # A cache level that is cheaper than DRAM per byte.
 _HIERARCHY_COSTS = {
@@ -229,10 +284,6 @@ class CostModelTest(unittest.TestCase):
         with self.assertRaisesRegex(CostModelError, "expected object"):
             instruction_mix_breakdown(_report()["entries"]["rows"][0], None)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_occupancy_tier_costs_are_optional_and_traced(self):
         entry = _report()["entries"]["rows"][0]
         breakdown = occupancy_tier_breakdown(_report(), entry, _OCCUPANCY_COSTS)
@@ -326,7 +377,23 @@ if __name__ == "__main__":
             cache_reuse=_REUSE,
         )
         self.assertEqual(result["memory_hierarchy_breakdown"]["reuse_basis"], "row")
+        self.assertEqual(result["memory_hierarchy_breakdown"]["grid_size"], 3)
         self.assertAlmostEqual(result["breakdown_ns"]["memory"], 25.6 + 256.0)
+
+        # An entry-level workload outranks the report-level one, as in
+        # captured Q8 reports that record the shape only at the top level.
+        report = _report()
+        report["entries"]["rows"][0]["workload"] = {
+            "workgroup_size": {"flat": 64},
+            "workgroup_count": {"flat": 3},
+        }
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            memory_hierarchy_costs=_HIERARCHY_COSTS,
+            cache_reuse=_REUSE,
+        )
+        self.assertEqual(result["memory_hierarchy_breakdown"]["reuse_basis"], "row")
 
         # An unmeasured kernel inherits the global default.
         report = _report()
@@ -412,3 +479,195 @@ if __name__ == "__main__":
         self.assertEqual(lookup_l2_hit_rate(_REUSE, None, 3), (0.1, "default"))
         with self.assertRaisesRegex(CostModelError, "expected object"):
             lookup_l2_hit_rate(None, "kernel", 3)
+
+    def test_synchronization_kinds_price_barriers_and_each_wait_counter(self):
+        # One barrier per workitem at 10 ns, three vmem partial waits at 0.5 ns
+        # and two LDS drains at the counter override of 3 ns, all over 128
+        # workitems. The "other" function's row is not this entry's.
+        result = estimate_execution_cost(
+            _sync_report(), _COEFFICIENTS, synchronization_kind_costs=_SYNC_KIND_COSTS
+        )
+        self.assertTrue(result["available"])
+        breakdown = result["synchronization_breakdown"]
+        self.assertTrue(breakdown["available"])
+        self.assertEqual(
+            breakdown["execution_barrier"],
+            {"count": 1, "cost_ns": 1280.0, "basis": "dynamic"},
+        )
+        self.assertEqual(
+            breakdown["wait_actions"],
+            [
+                {
+                    "counter": "vmem_load",
+                    "reason": "amdgpu.ssa_use",
+                    "full_drain": 0,
+                    "partial_wait": 3,
+                    "cost_ns": 192.0,
+                    "basis": "wait_reason_summary_rows",
+                },
+                {
+                    "counter": "lds",
+                    "reason": "amdgpu.ssa_use",
+                    "full_drain": 2,
+                    "partial_wait": 0,
+                    "cost_ns": 768.0,
+                    "basis": "wait_reason_summary_rows",
+                },
+            ],
+        )
+        self.assertEqual(breakdown["wait_action_cost_ns"], 960.0)
+        self.assertEqual(breakdown["uncosted_actions"], [])
+        self.assertEqual(breakdown["total_ns"], 2240.0)
+        self.assertEqual(result["breakdown_ns"]["synchronization"], 2240.0)
+        self.assertEqual(
+            result["basis"]["synchronization"],
+            "dynamic+wait_reason_summary_rows_kind_weighted",
+        )
+        self.assertEqual(
+            result["basis"]["synchronization_kinds"],
+            {"wait_actions": "wait_reason_summary_rows", "uncosted_action_count": 0},
+        )
+        self.assertEqual(result["synchronization_kind_costs"], _SYNC_KIND_COSTS)
+        # Without the table the flat coefficient still applies.
+        flat = estimate_execution_cost(_sync_report(), _COEFFICIENTS)
+        self.assertEqual(flat["breakdown_ns"]["synchronization"], 1280.0)
+        self.assertNotIn("synchronization_breakdown", flat)
+        self.assertIsNone(flat["synchronization_kind_costs"])
+
+    def test_synchronization_kinds_fall_back_and_list_uncosted_actions(self):
+        report = _sync_report()
+        del report["wait_reason_summary_rows"]
+        # No per-counter rows: the wait plan's two drains and three partial
+        # waits use the kind defaults.
+        result = estimate_execution_cost(
+            report, _COEFFICIENTS, synchronization_kind_costs=_SYNC_KIND_COSTS
+        )
+        breakdown = result["synchronization_breakdown"]
+        self.assertEqual(breakdown["basis"]["wait_actions"], "wait_plan")
+        self.assertEqual(
+            breakdown["wait_actions"],
+            [
+                {
+                    "counter": None,
+                    "reason": None,
+                    "full_drain": 2,
+                    "partial_wait": 3,
+                    "cost_ns": 704.0,
+                    "basis": "wait_plan",
+                }
+            ],
+        )
+        self.assertEqual(result["breakdown_ns"]["synchronization"], 1280.0 + 704.0)
+        self.assertEqual(
+            result["basis"]["synchronization"], "dynamic+wait_plan_kind_weighted"
+        )
+
+        # A table without a drain default leaves every drain explicitly uncosted,
+        # and an action that is neither drain nor wait is reported as "other".
+        report["entries"]["rows"][0]["wait_plan"]["action_count"] = 6
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            synchronization_kind_costs={
+                "execution_barrier": 10.0,
+                "actions": {"partial_wait": 0.5},
+            },
+        )
+        breakdown = result["synchronization_breakdown"]
+        self.assertEqual(breakdown["wait_action_cost_ns"], 192.0)
+        self.assertEqual(
+            breakdown["uncosted_actions"],
+            [
+                {"counter": None, "reason": None, "kind": "full_drain", "count": 2},
+                {"counter": None, "reason": None, "kind": "other", "count": 1},
+            ],
+        )
+        self.assertEqual(
+            result["basis"]["synchronization_kinds"]["uncosted_action_count"], 2
+        )
+        # A counter override applies only to the kinds it lists; the LDS drain
+        # falls through to the kind default.
+        report = _sync_report()
+        result = estimate_execution_cost(
+            report,
+            _COEFFICIENTS,
+            synchronization_kind_costs={
+                "execution_barrier": 10.0,
+                "actions": {"full_drain": 2.0, "partial_wait": 0.5},
+                "counters": {"lds": {"partial_wait": 0.8}},
+            },
+        )
+        self.assertEqual(
+            result["synchronization_breakdown"]["wait_actions"][1]["cost_ns"], 512.0
+        )
+
+    def test_synchronization_kinds_need_barriers_and_a_wait_plan(self):
+        report = _sync_report()
+        del report["entries"]["rows"][0]["wait_plan"]
+        result = estimate_execution_cost(
+            report, _COEFFICIENTS, synchronization_kind_costs=_SYNC_KIND_COSTS
+        )
+        self.assertFalse(result["available"])
+        self.assertEqual(result["missing_evidence"], ["wait_plan"])
+        self.assertIn("synchronization_kind_costs", result)
+
+        report = _sync_report()
+        del report["entries"]["rows"][0]["dynamic_instruction_mix"][
+            "execution_barrier_count"
+        ]
+        result = estimate_execution_cost(
+            report, _COEFFICIENTS, synchronization_kind_costs=_SYNC_KIND_COSTS
+        )
+        self.assertFalse(result["available"])
+        self.assertEqual(result["missing_evidence"], ["execution_barrier_count"])
+
+        with self.assertRaisesRegex(CostModelError, "expected object"):
+            synchronization_breakdown(
+                _sync_report(), _report()["entries"]["rows"][0], None, workitems=128
+            )
+        malformed = _sync_report()
+        del malformed["wait_reason_summary_rows"]["rows"][0]["summary"][
+            "partial_wait_count"
+        ]
+        with self.assertRaisesRegex(CostModelError, "partial_wait_count"):
+            estimate_execution_cost(
+                malformed, _COEFFICIENTS, synchronization_kind_costs=_SYNC_KIND_COSTS
+            )
+
+    def test_synchronization_kind_costs_are_validated(self):
+        with self.assertRaisesRegex(CostModelError, "missing execution_barrier"):
+            validate_synchronization_kind_costs({"actions": {"full_drain": 1.0}})
+        with self.assertRaisesRegex(CostModelError, "unknown action kind"):
+            validate_synchronization_kind_costs(
+                {"execution_barrier": 1.0, "actions": {"drain": 1.0}}
+            )
+        with self.assertRaisesRegex(CostModelError, "unknown action kind"):
+            validate_synchronization_kind_costs(
+                {
+                    "execution_barrier": 1.0,
+                    "counters": {"lds": {"wait": 1.0}},
+                }
+            )
+        with self.assertRaisesRegex(CostModelError, "non-negative"):
+            validate_synchronization_kind_costs({"execution_barrier": -1.0})
+        with self.assertRaisesRegex(CostModelError, "expected object"):
+            validate_synchronization_kind_costs(
+                {"execution_barrier": 1.0, "counters": {"lds": 1.0}}
+            )
+        with self.assertRaisesRegex(CostModelError, "counter names"):
+            validate_synchronization_kind_costs(
+                {"execution_barrier": 1.0, "counters": {"": {"full_drain": 1.0}}}
+            )
+        self.assertIsNone(validate_synchronization_kind_costs(None))
+        self.assertEqual(
+            validate_synchronization_kind_costs(_SYNC_KIND_COSTS),
+            {
+                "execution_barrier": 10.0,
+                "actions": {"full_drain": 2.0, "partial_wait": 0.5},
+                "counters": {"lds": {"full_drain": 3.0, "partial_wait": 0.8}},
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
