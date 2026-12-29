@@ -1,0 +1,279 @@
+{
+  "format": "loom.mi100.calibration.v0",
+  "base_coefficients": {
+    "identifiability": {
+      "observation_count": 4,
+      "required_rank": 4,
+      "rank": 3,
+      "identifiable": false,
+      "identifiable_coefficients": [
+        "fixed_ns"
+      ],
+      "unidentifiable_coefficients": [
+        "instruction_ns",
+        "memory_ns",
+        "sync_ns"
+      ]
+    },
+    "coefficients": null,
+    "status": "unidentifiable"
+  },
+  "memory_hierarchy": {
+    "status": "calibrated",
+    "model": {
+      "format": "loom.mi100.memory_hierarchy.v0",
+      "fixed_ns": 6484.437312792039,
+      "levels": {
+        "l2_hit": {
+          "byte_ns": 0.0011219200898331782,
+          "bytes_per_ns": 891.3290786589739
+        },
+        "dram": {
+          "byte_ns": 0.0011219200898331782,
+          "bytes_per_ns": 891.3290786589739
+        }
+      },
+      "active_constraints": [
+        "l2_hit_byte_ns = dram_byte_ns"
+      ],
+      "levels_separated": false,
+      "observation_count": 7,
+      "measurement": "calibrated_from_hardware_counters"
+    },
+    "memory_hierarchy_costs": {
+      "line_bytes": 64.0,
+      "levels": {
+        "l2_hit": {
+          "byte_ns": 0.0011219200898331782
+        },
+        "dram": {
+          "byte_ns": 0.0011219200898331782
+        }
+      }
+    },
+    "cache_reuse": {
+      "default_l2_hit_rate": 0.45372203447980397,
+      "function_defaults": {
+        "llm.portable.gemv_q8_0_longstaged": 0.4855985656637964,
+        "llm.portable.gemv_q8_0_rows1": 0.7654306354036444,
+        "llm.portable.gemv_q8_0_staged": 0.45554329391726356,
+        "llm.portable.gemv_q8_0_tiled": 0.15618489308575867
+      },
+      "rows": [
+        {
+          "function": "llm.portable.gemv_q8_0_longstaged",
+          "grid_size": 512,
+          "l2_hit_rate": 0.31480848279928564,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_longstaged",
+          "grid_size": 196608,
+          "l2_hit_rate": 0.48575714256800273,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_rows1",
+          "grid_size": 6144,
+          "l2_hit_rate": 0.7654306354036444,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 49152,
+          "l2_hit_rate": 0.4194343066936244,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 262144,
+          "l2_hit_rate": 0.45966135119527085,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 786432,
+          "l2_hit_rate": 0.4562862382174374,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_tiled",
+          "grid_size": 196608,
+          "l2_hit_rate": 0.15618489308575867,
+          "dispatch_count": 13328,
+          "basis": "measured"
+        }
+      ]
+    }
+  },
+  "dispatch_frequencies": [
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "dispatches": 13328,
+      "mean_duration_ns": 17452.52140499057
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512,
+      "dispatches": 6664,
+      "mean_duration_ns": 12333.644507803121
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608,
+      "dispatches": 6664,
+      "mean_duration_ns": 116208.98853112673
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_rows1",
+      "grid_size": 6144,
+      "dispatches": 6664,
+      "mean_duration_ns": 7900.568234436632
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 49152,
+      "dispatches": 6664,
+      "mean_duration_ns": 12153.204681872749
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 262144,
+      "dispatches": 6664,
+      "mean_duration_ns": 24445.739945978392
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_staged",
+      "grid_size": 786432,
+      "dispatches": 6664,
+      "mean_duration_ns": 69198.03534985422
+    }
+  ],
+  "unjoined_kernels": [
+    {
+      "function": "llm.portable.gemv_q8_0_tiled",
+      "grid_size": 196608,
+      "reason": "ambiguous_compile_reports",
+      "reports": [
+        "k4096_n3072.json",
+        "k768_n3072.json"
+      ]
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 512,
+      "reason": "ambiguous_compile_reports",
+      "reports": [
+        "k12288_n3072.json",
+        "k5120_n5.json"
+      ]
+    },
+    {
+      "function": "llm.portable.gemv_q8_0_longstaged",
+      "grid_size": 196608,
+      "reason": "ambiguous_compile_reports",
+      "reports": [
+        "k12288_n3072.json",
+        "k5120_n5.json"
+      ]
+    }
+  ],
+  "uncalibrated": [
+    "cost_coefficients"
+  ],
+  "tuning_table": {
+    "kind": "loom.mi100.kernel_tuning.calibrated",
+    "cost_coefficients": null,
+    "memory_hierarchy_costs": {
+      "line_bytes": 64.0,
+      "levels": {
+        "l2_hit": {
+          "byte_ns": 0.0011219200898331782
+        },
+        "dram": {
+          "byte_ns": 0.0011219200898331782
+        }
+      }
+    },
+    "cache_reuse": {
+      "default_l2_hit_rate": 0.45372203447980397,
+      "function_defaults": {
+        "llm.portable.gemv_q8_0_longstaged": 0.4855985656637964,
+        "llm.portable.gemv_q8_0_rows1": 0.7654306354036444,
+        "llm.portable.gemv_q8_0_staged": 0.45554329391726356,
+        "llm.portable.gemv_q8_0_tiled": 0.15618489308575867
+      },
+      "rows": [
+        {
+          "function": "llm.portable.gemv_q8_0_longstaged",
+          "grid_size": 512,
+          "l2_hit_rate": 0.31480848279928564,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_longstaged",
+          "grid_size": 196608,
+          "l2_hit_rate": 0.48575714256800273,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_rows1",
+          "grid_size": 6144,
+          "l2_hit_rate": 0.7654306354036444,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 49152,
+          "l2_hit_rate": 0.4194343066936244,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 262144,
+          "l2_hit_rate": 0.45966135119527085,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_staged",
+          "grid_size": 786432,
+          "l2_hit_rate": 0.4562862382174374,
+          "dispatch_count": 6664,
+          "basis": "measured"
+        },
+        {
+          "function": "llm.portable.gemv_q8_0_tiled",
+          "grid_size": 196608,
+          "l2_hit_rate": 0.15618489308575867,
+          "dispatch_count": 13328,
+          "basis": "measured"
+        }
+      ]
+    }
+  },
+  "inputs": {
+    "summary": "/tmp/mi100_q8_counters/hardware-summary.json",
+    "reports": [
+      "/tmp/mi100_q8_counters/control/k12288_n3072.json",
+      "/tmp/mi100_q8_counters/control/k3072_n12288.json",
+      "/tmp/mi100_q8_counters/control/k3072_n24.json",
+      "/tmp/mi100_q8_counters/control/k3072_n4096.json",
+      "/tmp/mi100_q8_counters/control/k3072_n768.json",
+      "/tmp/mi100_q8_counters/control/k4096_n3072.json",
+      "/tmp/mi100_q8_counters/control/k5120_n5.json",
+      "/tmp/mi100_q8_counters/control/k768_n3072.json"
+    ]
+  }
+}

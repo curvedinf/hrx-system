@@ -394,6 +394,33 @@ iree_py_test(
 )
 
 iree_py_library(
+    name = "calibration",
+    srcs = ["calibration.py"],
+    deps = [
+        ":execution_frequency",
+        ":kernel_tuning",
+        ":memory_hierarchy",
+    ],
+)
+
+iree_py_binary(
+    name = "calibration_tool",
+    srcs = ["calibration.py"],
+    main = "calibration.py",
+    deps = [":calibration"],
+)
+
+iree_py_test(
+    name = "calibration_test",
+    srcs = ["calibration_test.py"],
+    main = "calibration_test.py",
+    deps = [
+        ":calibration",
+        ":cost_model",
+    ],
+)
+
+iree_py_library(
     name = "track_qualification",
     srcs = ["track_qualification.py"],
     deps = [":served_gate"],
@@ -553,6 +580,7 @@ test_suite(
         ":register_pressure_test",
         ":memory_hierarchy_test",
         ":execution_frequency_test",
+        ":calibration_test",
         ":served_experiment_test",
         ":track_qualification_test",
         ":tune_fusion_test",

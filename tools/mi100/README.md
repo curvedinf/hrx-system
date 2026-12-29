@@ -556,6 +556,50 @@ policy keeps its per-launch estimates; the weighting is the workload-level
 decision input where the frequency is known. Test:
 `//tools/mi100:execution_frequency_test`.
 
+### Automated calibration
+
+`tools/mi100/calibration.py` is the join layer between measured kernels and
+compiled ones. It matches each measured kernel and grid of a hardware summary
+to compile reports by function and workgroup size, but only when every report
+of that function agrees on its per-workitem counts; otherwise the kernel is
+reported as ambiguous rather than joined to an arbitrary report. Per-dispatch
+features scale the per-workitem counts by the measured grid, which the reports
+lack for runtime-sized launches.
+
+Before fitting anything it reports which cost coefficients the joined evidence
+can identify. A coefficient is identifiable only when its column adds rank to
+the design, so instruction, memory and synchronization counts that all scale
+with one grid are named as collinear instead of being fitted to an arbitrary
+solution. When the design has full rank the base coefficients are fitted by
+exact non-negative least squares, so no cost comes out negative. The result
+carries the memory-hierarchy tables and dispatch frequencies calibrated from
+the same summary, and lists every uncalibrated part rather than filling it
+with a guess.
+
+```bash
+python3 -m tools.mi100.calibration \
+  /tmp/mi100_q8_counters/hardware-summary.json \
+  $(for f in /tmp/mi100_q8_counters/control/*.json; do echo --report $f; done) \
+  --json > tools/mi100/results/2026-12-29-calibration.json
+```
+
+The [recorded calibration](results/2026-12-29-calibration.json) does not
+calibrate the base coefficients, and says why. Four of the seven measured
+kernels join: the three `gemv_q8_0_staged` grids, whose reports agree because
+K fixes the loop body and N only sets the grid, and `gemv_q8_0_rows1`.
+`gemv_q8_0_tiled` and both `gemv_q8_0_longstaged` grids are ambiguous, because
+their reports were compiled for different K and disagree on per-workitem counts.
+Over the four joined rows the design has rank 3 of 4: the staged rows' per-workitem
+counts are identical, so instruction, memory and synchronization counts all
+scale with the grid and only `fixed_ns` is identifiable. The compiled counts
+are also lower bounds, since every loop in these reports has a runtime trip
+count. The memory hierarchy and cache reuse calibrate from the same summary.
+
+Closing this needs captures with static dispatch grids, which make `tiled` and
+`longstaged` joinable and let per-dispatch features vary independently, from
+more than one kernel family. The checklist item stays open until the base
+coefficients calibrate. Test: `//tools/mi100:calibration_test`.
+
 ## Track qualification
 
 `tools/mi100/track_qualification.py` runs the served gate against every

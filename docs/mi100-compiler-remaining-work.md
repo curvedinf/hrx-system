@@ -256,6 +256,23 @@ test. No end-to-end performance claim is made in this revision.
   known. The report is
   `tools/mi100/results/2026-12-29-execution-frequency.json`. Test:
   `//tools/mi100:execution_frequency_test`.
+- **Phase 5 automated calibration (still open):**
+  `tools/mi100/calibration.py` joins measured kernels to compile reports by
+  function and workgroup size, but only when every report of that function
+  agrees on its per-workitem counts, and scales those counts to a dispatch by
+  the measured grid. It reports which cost coefficients the joined evidence can
+  identify before fitting, names collinear ones instead of fitting them to an
+  arbitrary solution, and fits the base coefficients by exact non-negative
+  least squares when the design has full rank. On the current captures it does
+  not calibrate them: four of seven kernels join, the design has rank 3 of 4
+  because the three `gemv_q8_0_staged` grids share identical per-workitem
+  counts, and only `fixed_ns` is identifiable. `gemv_q8_0_tiled` and both
+  `gemv_q8_0_longstaged` grids are ambiguous, since their reports were compiled
+  for different K. The memory hierarchy and cache reuse do calibrate from the
+  same summary. Closing the item needs captures with static dispatch grids from
+  more than one kernel family. The report is
+  `tools/mi100/results/2026-12-29-calibration.json`. Test:
+  `//tools/mi100:calibration_test`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
