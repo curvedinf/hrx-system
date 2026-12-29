@@ -85,7 +85,8 @@ typedef struct loom_cmd_launch_fusion_row_t {
   // Producer stores removed from a fused body after proving the intermediate
   // allocation is private to the two launches.
   uint32_t elided_store_count;
-  // One-based product ordinal within the plan. Zero leaves both entries.
+  // One-based product ordinal within the plan. Zero leaves both entries, or
+  // names a product a later round fused again until nothing dispatches it.
   uint32_t product_id;
   bool product_reused;
   // True for two original dispatches placed together without fusion.
@@ -127,6 +128,9 @@ typedef struct loom_cmd_launch_fusion_kernel_t {
 
   // Number of original dispatches replaced by this generated entry.
   uint32_t launches_replaced;
+  // One-based class this product was adopted as for a later fusion round, or
+  // zero while no round has needed it.
+  uint32_t adopted_class_plus_one;
 } loom_cmd_launch_fusion_kernel_t;
 
 // Generated fusion products and decision statistics for one plan build.
@@ -149,7 +153,9 @@ typedef struct loom_cmd_launch_fusion_realization_t {
   // True when any dispatch was rewritten.
   bool changed;
 
-  // Scratch-backed decision rows in visitation order.
+  // Scratch-backed decision rows in visitation order, one round after
+  // another. Site ordinals of a row of a later round count the sites of the
+  // rounds before it as well, so they stay unique within the plan.
   loom_cmd_launch_fusion_row_t* rows;
 
   // Number of entries in |rows|.
@@ -159,7 +165,10 @@ typedef struct loom_cmd_launch_fusion_realization_t {
   iree_host_size_t row_capacity;
 
   // Decision statistics for diagnostics and reporting.
+  // Dispatches of the first round; later rounds see fewer.
   int64_t sites_visited;
+  // Rounds of pair fusion run; one when nothing fused again.
+  uint32_t rounds;
   int64_t candidates_considered;
   uint64_t source_groups;
   uint64_t source_classes;

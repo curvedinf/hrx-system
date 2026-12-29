@@ -38,8 +38,11 @@ CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @__laun
 
 // RUN: with-checks emit command-program @specialized report
 
-// Equal dispatch dimensions do not allow sharing across scalar classes.
-// Both ends of each pair refer to the same materialized source module.
+// Equal dispatch dimensions do not allow sharing across scalar classes, so
+// the two links of the chain build separate products. Both ends of each pair
+// refer to the same materialized source module. The round after fuses the
+// two links into one kernel through the buffer the first stores and the
+// second loads, so one product remains and nothing is reused.
 kernel.def @increment() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
@@ -61,6 +64,8 @@ command.def public @specialized() launch(%a: view<1xi32>, %b: view<1xi32>, %c: v
 }
 
 // ----
-CHECK: COMPILE-REPORT: fusion sources=1 classes=2 products=2 reused=0
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
-CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @__launch_fusion_entry_1 arguments=*
+CHECK: COMPILE-REPORT: fusion sources=1 classes=2 products=1 reused=0
+CHECK: *fusion_row[0] kind=vertical reason=none * fused=true *exchange=1 *sites=0,1 *
+CHECK: *fusion_row[2] kind=vertical reason=none * fused=true *exchange=1 *sites=2,3 *
+CHECK: *fusion_row[3] kind=vertical reason=none * fused=true *exchange=0 *sites=4,5 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_2 arguments=10 workgroups=[1, 1, 1]

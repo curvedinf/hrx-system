@@ -682,6 +682,190 @@ func.def @expected_offset_pair(%mid: buffer, %src: buffer, %out: buffer) {
   func.return
 }
 
+kernel.def target(@execution) @twice() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @product() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @difference() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.subi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// Three kernels read one row. Pairwise fusion composes through rounds, so
+// the plan dispatches one kernel that loads the row once.
+command.def target(@execution) @three_reads() launch(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z, %w = buffer.assume.noalias %input, %a, %b, %c : buffer, buffer, buffer, buffer
+  kernel.launch @twice(%x, %y) : (buffer, buffer)
+  kernel.launch @product(%x, %z) : (buffer, buffer)
+  kernel.launch @difference(%x, %w) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_three_reads(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %in = buffer.view %input[%offset] : buffer -> view<64xi32>
+  %first = buffer.view %a[%offset] : buffer -> view<64xi32>
+  %second = buffer.view %b[%offset] : buffer -> view<64xi32>
+  %third = buffer.view %c[%offset] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %v = view.load %in[%i] : view<64xi32> -> i32
+    %sum = scalar.addi %v, %v : i32
+    %product = scalar.muli %v, %v : i32
+    %difference = scalar.subi %v, %v : i32
+    view.store %sum, %first[%i] : i32, view<64xi32>
+    view.store %product, %second[%i] : i32, view<64xi32>
+    view.store %difference, %third[%i] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @three_readers {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32) step(1) : tensor<64xi32>
+    %a = check.generate.fill value(-1) : tensor<64xi32>
+    %b = check.generate.fill value(-2) : tensor<64xi32>
+    %c = check.generate.fill value(-3) : tensor<64xi32>
+    check.compare<@three_reads, @expected_three_reads>(%input, %a, %b, %c) : (tensor<64xi32>, tensor<64xi32>, tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<64xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<64xi32>
+      check.expect.bitwise actual(%c) expected(%c) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
+kernel.def target(@execution) @stage_in() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %d = scalar.addi %v, %one_i : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @stage_mid() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %d = scalar.muli %v, %two_i : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@execution) @stage_out() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %d = scalar.subi %v, %one_i : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// A three-stage chain through two private intermediates. Each round fuses
+// one link, so the plan dispatches one kernel.
+command.def target(@execution) @three_stage_chain() launch(%input: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid2 = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %mid2_view = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  kernel.launch @stage_in(%input, %mid_view) : (buffer, view<64xi32>)
+  kernel.launch @stage_mid(%mid_view, %mid2_view) : (view<64xi32>, view<64xi32>)
+  kernel.launch @stage_out(%mid2_view, %out) : (view<64xi32>, buffer)
+  command.return
+}
+
+func.def @expected_three_stage_chain(%input: buffer, %out: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %one = scalar.constant 1 : i32
+  %two = scalar.constant 2 : i32
+  %in = buffer.view %input[%offset] : buffer -> view<64xi32>
+  %o = buffer.view %out[%offset] : buffer -> view<64xi32>
+  scf.for %i = [%start to %end step %step] {
+    %v = view.load %in[%i] : view<64xi32> -> i32
+    %s = scalar.addi %v, %one : i32
+    %m = scalar.muli %s, %two : i32
+    %d = scalar.subi %m, %one : i32
+    view.store %d, %o[%i] : i32, view<64xi32>
+  }
+  func.return
+}
+
+check.scenario @chained_stages {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32) step(1) : tensor<64xi32>
+    %out = check.generate.fill value(-1) : tensor<64xi32>
+    check.compare<@three_stage_chain, @expected_three_stage_chain>(%input, %out) : (tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

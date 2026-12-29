@@ -545,6 +545,37 @@ test. No end-to-end performance claim is made in this revision.
   each row once. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_index_arguments`,
   plus the `offset_argument` scenario of `fusion_execution_test` (device).
+- **Phase 8 fusion involving three or more operations:** three kernels that
+  read the same row produced three candidate pairs of which the selection
+  took one, so the plan dispatched a lone kernel beside a fused pair. The
+  pair mechanism already composed, since a fused kernel is itself a kernel
+  the same analysis pairs with a neighbour, so both paths now repeat their
+  round until a round fuses nothing. The module pass loops its graph build,
+  selection and rewrite; the command-program realization loops its dispatch
+  collection, evaluation and rewrite, lets a dispatch that survived keep the
+  class the round before resolved so nothing is published twice, and adopts
+  each fused product as a borrowed class of its entry so the next round can
+  pair it with a neighbour. The report keeps every round's rows with site
+  ordinals that count the rounds before them, and a product that a later
+  round fused again is dropped rather than compiled or shipped, its rows
+  saying so. Three readers of one row now dispatch once with one load and
+  three stores; a three-stage chain through two private intermediates
+  dispatches once, and through the module pass it forwards both links in
+  registers with no barrier. Four dispatches of two maps of two buffers
+  collapse to one combined grid. Each round re-evaluates every pair of the
+  dispatches that remain, so compile time grows with the rounds; a round
+  that fuses removes a dispatch, which bounds the rounds by the dispatch
+  count and by a cap of sixteen. Through the command program, a chain link
+  through a view of a private allocation still fuses as a memory exchange
+  with a transient, as it did for two stages before this change, while the
+  module pass forwards the same link in registers; that asymmetry between
+  the two paths is recorded here and is not yet understood. On an MI100 the
+  fused three-reader kernel and the fused three-stage chain produced
+  bitwise-equal results to their reference functions. No speedup has been
+  measured on hardware. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_rounds`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_shared`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -647,7 +678,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **67 of 239 task items checked**, 172
+Checklist status after this revision: **68 of 239 task items checked**, 171
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -816,7 +847,7 @@ to production projection geometry remains outstanding.
 - [ ] Multi-output projection generation.
 - [x] Shared weight decoding and dequantization.
 - [x] Reuse of computed quantization scales.
-- [ ] Fusion involving three or more operations.
+- [x] Fusion involving three or more operations.
 - [ ] Differing output geometry with common reduction dimensions.
 - [ ] Cache-aware selection between staging and independent loads.
 - [ ] General competition among separate, combined-grid and computationally fused implementations.

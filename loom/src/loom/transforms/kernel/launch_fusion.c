@@ -25,6 +25,8 @@
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/kernel/fusion_builder.h"
 
+#define LOOM_LAUNCH_FUSION_MAX_ROUNDS 16
+
 static const loom_pass_statistic_field_t kLaunchFusionStatisticFields[] = {
     LOOM_LAUNCH_FUSION_STATISTICS(LOOM_PASS_STATISTIC_LAYOUT_FIELD_,
                                   loom_launch_fusion_statistics_t)};
@@ -244,9 +246,11 @@ static iree_status_t loom_launch_fusion_fuse_candidate(
   return iree_ok_status();
 }
 
-iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
-  IREE_ASSERT_ARGUMENT(pass);
-  IREE_ASSERT_ARGUMENT(module);
+// One round of pair fusion over the module as it stands.
+static iree_status_t loom_launch_fusion_run_round(
+    loom_pass_t* pass, loom_module_t* module, bool first_round,
+    uint32_t* next_name, bool* out_changed) {
+  *out_changed = false;
   loom_value_fact_table_t* facts = NULL;
   IREE_RETURN_IF_ERROR(loom_pass_value_facts_acquire(
       pass, module, loom_pass_value_fact_scope_module(), &facts));
@@ -255,7 +259,10 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
       loom_kernel_launch_graph_build(module, facts, pass->arena, &graph));
   loom_launch_fusion_statistics_t* statistics =
       loom_launch_fusion_statistics(pass);
-  statistics->sites_visited += (int64_t)graph.site_count;
+  // Later rounds visit fused kernels beside what earlier rounds left alone.
+  if (first_round) {
+    statistics->sites_visited += (int64_t)graph.site_count;
+  }
 
   loom_kernel_fusion_edge_t* edges = NULL;
   loom_kernel_fusion_decision_t* decisions = NULL;
@@ -271,7 +278,6 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
   loom_symbol_fact_table_initialize(&symbols, pass->arena);
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
-  uint32_t next_name = 0;
   bool changed = false;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
@@ -345,7 +351,7 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
     }
     bool fused = false;
     status = loom_launch_fusion_fuse_candidate(pass, module, &rewriter, &graph,
-                                               candidate, &next_name, &fused);
+                                               candidate, next_name, &fused);
     if (!iree_status_is_ok(status) || !fused) {
       ++statistics->rejected;
       if (iree_status_is_ok(status)) {
@@ -369,8 +375,36 @@ iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
   }
   loom_rewriter_deinitialize(&rewriter);
   if (iree_status_is_ok(status) && changed) {
-    loom_pass_mark_changed(pass);
+    // The next round must analyze the fused kernels beside the rest.
     loom_pass_value_fact_owner_invalidate(pass->value_facts);
+  }
+  *out_changed = changed;
+  return status;
+}
+
+iree_status_t loom_launch_fusion_run(loom_pass_t* pass, loom_module_t* module) {
+  IREE_ASSERT_ARGUMENT(pass);
+  IREE_ASSERT_ARGUMENT(module);
+  // Pairwise fusion composes: a fused kernel is a kernel a later round can
+  // pair with a neighbour, so three or more operations fuse through rounds
+  // until a round fuses nothing. Each round that fuses removes a launch, so
+  // the rounds end; the bound only keeps a pathological module bounded.
+  uint32_t next_name = 0;
+  bool changed = false;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t round = 0;
+       round < LOOM_LAUNCH_FUSION_MAX_ROUNDS && iree_status_is_ok(status);
+       ++round) {
+    bool fused_any = false;
+    status = loom_launch_fusion_run_round(pass, module, round == 0,
+                                          &next_name, &fused_any);
+    if (!iree_status_is_ok(status) || !fused_any) {
+      break;
+    }
+    changed = true;
+  }
+  if (iree_status_is_ok(status) && changed) {
+    loom_pass_mark_changed(pass);
   }
   return status;
 }

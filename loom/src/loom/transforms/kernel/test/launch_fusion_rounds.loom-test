@@ -1,0 +1,534 @@
+// RUN: with-checks emit command-program @three_reads report
+
+// Three kernels read the same row. One round fuses a pair and leaves the
+// third alone; the round after pairs the fused kernel with the third, so the
+// plan dispatches once and the row is loaded once for all three bodies.
+
+kernel.def @double() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @negate() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.subi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @three_reads() launch(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z, %w = buffer.assume.noalias %input, %a, %b, %c : buffer, buffer, buffer, buffer
+  kernel.launch @double(%x, %y) : (buffer, buffer)
+  kernel.launch @square(%x, %z) : (buffer, buffer)
+  kernel.launch @negate(%x, %w) : (buffer, buffer)
+  command.return
+}
+
+// ----
+// Two rounds: the first fuses one pair, the second the fused kernel with the
+// third. Its sites count the three of the first round. The first round's
+// product was fused again, so only the second remains.
+CHECK: *fusion sites=3 candidates=4 vertical=0 horizontal=2 *
+CHECK: *fusion_row[3] kind=horizontal reason=none * fused=true *exchange=4 *sites=3,4 *product_id=1 *
+CHECK: *fusion sources=3 classes=3 products=1 reused=0
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_1 arguments=4 workgroups=[1, 1, 1]
+
+// ====
+// RUN: pass launch-fusion
+
+// The same three readers through the module pass: one launch of a kernel
+// that loads the row once and stores each body's result.
+
+kernel.def @double_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @negate_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.subi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @three_reads_body() launch(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z, %w = buffer.assume.noalias %input, %a, %b, %c : buffer, buffer, buffer, buffer
+  kernel.launch @double_body(%x, %y) : (buffer, buffer)
+  kernel.launch @square_body(%x, %z) : (buffer, buffer)
+  kernel.launch @negate_body(%x, %w) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @double_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @negate_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.subi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @three_reads_body() launch(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z, %w = buffer.assume.noalias %input, %a, %b, %c : buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_1(%x, %y, %z, %w) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %42 = index.constant 1 : index
+  %43 = index.constant 1 : index
+  %44 = index.constant 1 : index
+  %45 = index.constant 64 : index
+  %46 = index.constant 1 : index
+  %47 = index.constant 1 : index
+  kernel.launch.config workgroups(%42, %43, %44) workgroup_size(%45, %46, %47) : index
+} launch(%38: buffer, %39: buffer, %41: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %38[%zero] : buffer -> view<64xi32>
+  %out$51 = buffer.view %39[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d$53 = scalar.muli %v, %v : i32
+  view.store %d$53, %out$51[%lane] : i32, view<64xi32>
+  %out$55 = buffer.view %41[%zero] : buffer -> view<64xi32>
+  %d$56 = scalar.subi %v, %v : i32
+  view.store %d$56, %out$55[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @__launch_fusion_1() {
+  %62 = index.constant 1 : index
+  %63 = index.constant 1 : index
+  %64 = index.constant 1 : index
+  %65 = index.constant 64 : index
+  %66 = index.constant 1 : index
+  %67 = index.constant 1 : index
+  kernel.launch.config workgroups(%62, %63, %64) workgroup_size(%65, %66, %67) : index
+} launch(%57: buffer, %58: buffer, %60: buffer, %61: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %57[%zero] : buffer -> view<64xi32>
+  %out$71 = buffer.view %58[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d$73 = scalar.addi %v, %v : i32
+  view.store %d$73, %out$71[%lane] : i32, view<64xi32>
+  %out$75 = buffer.view %60[%zero] : buffer -> view<64xi32>
+  %d$76 = scalar.muli %v, %v : i32
+  view.store %d$76, %out$75[%lane] : i32, view<64xi32>
+  %out$77 = buffer.view %61[%zero] : buffer -> view<64xi32>
+  %d$78 = scalar.subi %v, %v : i32
+  view.store %d$78, %out$77[%lane] : i32, view<64xi32>
+  kernel.return
+}
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+// The pass visits the three dispatches once and accounts both rounds' work.
+
+kernel.def @double_stats() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.addi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @square_stats() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.muli %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @negate_stats() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %d = scalar.subi %v, %v : i32
+  view.store %d, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @three_reads_stats() launch(%input: buffer, %a: buffer, %b: buffer, %c: buffer) {
+  %x, %y, %z, %w = buffer.assume.noalias %input, %a, %b, %c : buffer, buffer, buffer, buffer
+  kernel.launch @double_stats(%x, %y) : (buffer, buffer)
+  kernel.launch @square_stats(%x, %z) : (buffer, buffer)
+  kernel.launch @negate_stats(%x, %w) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"changed":true,*
+CHECK: *"sites-visited":3,"candidates-considered":4,"vertical-fused":0,"horizontal-fused":2,"rejected":2*
+
+// ====
+// RUN: pass launch-fusion
+
+// A three-stage chain through two private intermediates. Each round forwards
+// one link in registers, so the fused kernel adds, doubles and subtracts
+// without a barrier, and the first intermediate falls away entirely.
+
+kernel.def @stage_in() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_mid() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %mid2: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s = scalar.muli %v, %two_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_out() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid2: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.subi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @chain() launch(%a: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid2 = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %mid2_view = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  kernel.launch @stage_in(%a, %mid_view) : (buffer, view<64xi32>)
+  kernel.launch @stage_mid(%mid_view, %mid2_view) : (view<64xi32>, view<64xi32>)
+  kernel.launch @stage_out(%mid2_view, %out) : (view<64xi32>, buffer)
+  command.return
+}
+
+// ----
+kernel.def @stage_in() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_mid() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %mid2: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s = scalar.muli %v, %two_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_out() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid2: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.subi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @chain() launch(%a: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid2 = buffer.alloca<global> align(4) %bytes : buffer
+  %mid2_view = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  kernel.launch @__launch_fusion_1(%a, %mid2_view, %out) : (buffer, view<64xi32>, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %45 = index.constant 1 : index
+  %46 = index.constant 1 : index
+  %47 = index.constant 1 : index
+  %48 = index.constant 64 : index
+  %49 = index.constant 1 : index
+  %50 = index.constant 1 : index
+  kernel.launch.config workgroups(%45, %46, %47) workgroup_size(%48, %49, %50) : index
+} launch(%41: buffer, %42: buffer, %44: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %41[%zero] : buffer -> view<64xi32>
+  %dst$54 = buffer.view %42[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s$57 = scalar.muli %v, %two_i : i32
+  view.store %s$57, %dst$54[%lane] : i32, view<64xi32>
+  %dst$59 = buffer.view %44[%zero] : buffer -> view<64xi32>
+  %one_i = scalar.constant 1 : i32
+  %s$61 = scalar.subi %s$57, %one_i : i32
+  view.store %s$61, %dst$59[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @__launch_fusion_1() {
+  %67 = index.constant 1 : index
+  %68 = index.constant 1 : index
+  %69 = index.constant 1 : index
+  %70 = index.constant 64 : index
+  %71 = index.constant 1 : index
+  %72 = index.constant 1 : index
+  kernel.launch.config workgroups(%67, %68, %69) workgroup_size(%70, %71, %72) : index
+} launch(%62: buffer, %65: buffer, %66: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %62[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s$79 = scalar.addi %v, %one_i : i32
+  %dst$81 = buffer.view %65[%zero] : buffer -> view<64xi32>
+  %two_i = scalar.constant 2 : i32
+  %s$83 = scalar.muli %s$79, %two_i : i32
+  view.store %s$83, %dst$81[%lane] : i32, view<64xi32>
+  %dst$84 = buffer.view %66[%zero] : buffer -> view<64xi32>
+  %s$85 = scalar.subi %s$83, %one_i : i32
+  view.store %s$85, %dst$84[%lane] : i32, view<64xi32>
+  kernel.return
+}
+// ====
+// RUN: with-checks emit command-program @chain report
+
+// The same chain through the command program. Each round fuses one link as a
+// memory exchange through its intermediate, which is private and fits the
+// workgroup storage; the plan dispatches once.
+
+kernel.def @stage_in_plan() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_mid_plan() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %mid2: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s = scalar.muli %v, %two_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @stage_out_plan() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid2: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.subi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @chain() launch(%a: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid2 = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %mid2_view = buffer.view %mid2[%zero] : buffer -> view<64xi32>
+  kernel.launch @stage_in_plan(%a, %mid_view) : (buffer, view<64xi32>)
+  kernel.launch @stage_mid_plan(%mid_view, %mid2_view) : (view<64xi32>, view<64xi32>)
+  kernel.launch @stage_out_plan(%mid2_view, %out) : (view<64xi32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion sites=3 candidates=3 vertical=2 horizontal=0 *
+CHECK: *fusion_row[2] kind=vertical reason=none * fused=true *sites=3,4 *product_id=1 *
+CHECK: *fusion sources=3 classes=3 products=1 reused=0
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_1 arguments=6 workgroups=[1, 1, 1]
