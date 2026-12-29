@@ -224,6 +224,22 @@ static uint16_t loom_kernel_fusion_redundant_leading_barriers(
   return skip;
 }
 
+// True when the memory access at |ordinal| of a body reaches a kernel
+// parameter. Only such accesses are recorded as endpoints; accesses to
+// kernel-private staging never are.
+static bool loom_kernel_fusion_endpoint_is_parameter(
+    const loom_kernel_body_summary_t* body, uint16_t ordinal) {
+  if (body == NULL || ordinal == UINT16_MAX) {
+    return false;
+  }
+  for (uint16_t i = 0; i < body->memory_endpoint_count; ++i) {
+    if (body->memory_endpoints[i].ordinal == ordinal) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Clones a kernel body, omitting the |skip_leading| leading barriers that
 // the caller has proven redundant at a fusion seam.
 static iree_status_t loom_kernel_fusion_clone_body(
@@ -947,7 +963,8 @@ static iree_status_t loom_kernel_fusion_forward(
     loom_kernel_exchange_t exchange, uint32_t width,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, bool separate_workgroup_storage,
-    uint16_t skip_leading_consumer, iree_arena_allocator_t* arena) {
+    uint16_t skip_leading_consumer, const loom_kernel_body_summary_t* bodies,
+    iree_arena_allocator_t* arena) {
   loom_kernel_fusion_leading_skip_t leading_skip = {
       .remaining = skip_leading_consumer, .in_run = skip_leading_consumer != 0};
   const loom_op_t* kernels[] = {producer, consumer};
@@ -1080,7 +1097,11 @@ static iree_status_t loom_kernel_fusion_forward(
           }
         }
       } else if (i == 1 &&
-                 (loom_view_load_isa(op) || loom_vector_load_isa(op))) {
+                 (loom_view_load_isa(op) || loom_vector_load_isa(op)) &&
+                 loom_kernel_fusion_endpoint_is_parameter(&bodies[1],
+                                                         ordinal)) {
+        // The simple forward binds the one load that reaches a kernel
+        // parameter. A load from kernel-private staging is cloned as is.
         if (forwarded || value == LOOM_VALUE_ID_INVALID) {
           return iree_make_status(IREE_STATUS_INTERNAL,
                                   "invalid forwarding endpoints");
@@ -1160,7 +1181,10 @@ static iree_status_t loom_kernel_fusion_forward(
       }
       loom_op_t* clone = NULL;
       IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));
-      if (!general && i == 0) {
+      if (!general && i == 0 &&
+          loom_kernel_fusion_endpoint_is_parameter(&bodies[0], ordinal)) {
+        // The stored value comes from the one store that reaches a kernel
+        // parameter; a store into kernel-private staging is not it.
         if (exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
             loom_view_load_isa(op)) {
           value = loom_view_load_result(clone);
@@ -1187,6 +1211,7 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, bool share_workgroup_storage,
+    const loom_kernel_body_summary_t* bodies,
     const uint32_t first_counts[3], const uint32_t second_counts[3],
     const loom_target_workgroup_size_t* first_size,
     const loom_target_workgroup_size_t* second_size,
@@ -1232,7 +1257,7 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
         exchange, host_size->x, bindings, binding_count, elide_stores,
-        insert_workgroup, skip_leading_consumer, arena);
+        insert_workgroup, skip_leading_consumer, bodies, arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
     status = loom_kernel_fusion_clone_body(
         source_module_a, kernel_op_a, target_module, builder,
@@ -1666,6 +1691,7 @@ iree_status_t loom_kernel_fusion_build(
   // the two lifetimes with a barrier lets lowering share their ranges, so
   // the fused product needs the larger body's storage rather than the sum.
   // A horizontal fusion runs both bodies at once and keeps the sum.
+  const loom_kernel_body_summary_t bodies[2] = {first->body, second->body};
   const bool share_workgroup_storage =
       kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
       (first->body.workgroup_storage_bytes != 0 ||
@@ -1674,8 +1700,8 @@ iree_status_t loom_kernel_fusion_build(
        second->body.has_dynamic_workgroup_storage);
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_fused_kernel_body(
       module, a, module, b, kernel, entry, kind, exchange, bindings,
-      binding_count, elide_stores, share_workgroup_storage, grid_a, grid_b,
-      &sa, &sb, &host, module, &builder, arena));
+      binding_count, elide_stores, share_workgroup_storage, bodies, grid_a,
+      grid_b, &sa, &sb, &host, module, &builder, arena));
   if (!prune_unused_arguments || out_used_argument_indices == NULL ||
       out_used_argument_count == NULL) {
     return iree_ok_status();

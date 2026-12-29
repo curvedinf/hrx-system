@@ -1019,6 +1019,8 @@ typedef struct loom_launch_summary_context_t {
   uint8_t* loop_read_parameters;
   uint8_t* loop_write_parameters;
   uint16_t loop_depth;
+  // Set once the body's first load before any store has classified |input|.
+  bool input_recorded;
 } loom_launch_summary_context_t;
 
 static bool loom_launch_endpoint_kind(const loom_module_t* module,
@@ -1447,8 +1449,10 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
       }
 
       if (loom_view_store_isa(op)) {
-        ++summary->scalar_store_count;
         if (block == body_block) {
+          // The forwarded store is the body's last store. One to kernel-
+          // private storage classifies as unknown and keeps the pair on
+          // its synchronization boundary.
           summary->output =
               loom_kernel_launch_lane_access(module, body_block, op, true);
           summary->output_uniform =
@@ -1459,16 +1463,15 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           summary->output =
               loom_kernel_launch_lane_access(module, body_block, op, true);
         }
-      } else if (loom_view_load_isa(op)) {
-        ++summary->scalar_load_count;
-        if (block == body_block && !summary->stores) {
-          summary->input =
-              loom_kernel_launch_lane_access(module, body_block, op, false);
-        }
-      } else if (loom_vector_load_isa(op)) {
-        if (block == body_block && !summary->stores) {
-          summary->input =
-              loom_kernel_launch_lane_access(module, body_block, op, false);
+      } else if (loom_view_load_isa(op) || loom_vector_load_isa(op)) {
+        if (block == body_block && !context->input_recorded &&
+            !summary->stores) {
+          // The forwarded load is the body's first load before any store.
+          // Later loads, such as one from kernel-private staging, never
+          // replace it.
+          summary->input = loom_kernel_launch_lane_access(
+              module, body_block, op, false);
+          context->input_recorded = true;
         }
       }
       loom_launch_record_structure(module, op, summary);
@@ -1493,13 +1496,21 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
                 0) ||
             (!internal && argument_index >= summary->parameter_count)) {
           summary->has_opaque_memory = true;
+          // An access that cannot be traced keeps counting: it may reach the
+          // intermediate.
+          summary->scalar_load_count += loom_view_load_isa(op);
+          summary->scalar_store_count += loom_view_store_isa(op);
         } else if (internal) {
-          // Kernel-private allocation: no caller-visible parameter effect.
+          // Kernel-private allocation: no caller-visible parameter effect,
+          // and no part of the intermediate. Staging through it does not
+          // disqualify a body from register forwarding.
         } else {
           summary->loads +=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ);
           summary->stores +=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
+          summary->scalar_load_count += loom_view_load_isa(op);
+          summary->scalar_store_count += loom_view_store_isa(op);
           summary->write_parameters[argument_index] |=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_WRITE);
           summary->read_parameters[argument_index] |=

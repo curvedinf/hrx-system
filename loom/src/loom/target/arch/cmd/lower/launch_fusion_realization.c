@@ -592,13 +592,17 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
   status = loom_cmd_fusion_reserve_symbol(
       linked_module, "__launch_fusion_kernel_", next_fusion_name, &fused_ref);
   if (iree_status_is_ok(status)) {
+    // The bodies carry the plan analysis, whose endpoints identify the
+    // accesses that reach a kernel parameter in the linked kernels too.
     const loom_kernel_launch_site_t left = {
         .kernel_def_op = kernel_op_a,
+        .body = first->summary,
         .workgroup_size = first->workgroup_size_static,
         .workgroup_count = {first_counts[0], first_counts[1], first_counts[2]},
     };
     const loom_kernel_launch_site_t right = {
         .kernel_def_op = kernel_op_b,
+        .body = second->summary,
         .workgroup_size = second->workgroup_size_static,
         .workgroup_count = {second_counts[0], second_counts[1],
                             second_counts[2]},

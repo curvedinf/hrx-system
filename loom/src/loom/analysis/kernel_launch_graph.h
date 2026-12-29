@@ -151,8 +151,12 @@ typedef struct loom_kernel_body_summary_t {
   // workgroup-uniform operation, so every lane of a workgroup stores the same
   // value and a consumer may use each lane's own copy instead of reloading.
   bool output_uniform;
+  // Scalar view accesses that reach a kernel parameter, plus any access
+  // whose root cannot be traced. Accesses to kernel-private storage do not
+  // count: they are never the intermediate.
   uint32_t scalar_load_count;
   uint32_t scalar_store_count;
+  // Parameter accesses by read and write effect.
   uint32_t loads;
   uint32_t stores;
   uint32_t reductions;

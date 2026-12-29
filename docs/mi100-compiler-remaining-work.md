@@ -382,6 +382,26 @@ test. No end-to-end performance claim is made in this revision.
   identity, so no cached product changes. Tests:
   `//loom/src/loom/transforms/kernel/test:structural_equivalence_gate_test`,
   `//loom/src/loom/transforms/kernel/test:structural_equivalence`.
+- **Phase 11 register-resident reuse across larger computational regions:**
+  register forwarding required bodies with exactly one scalar store and one
+  scalar load, and those counts included accesses to kernel-private workgroup
+  storage. A kernel that staged its tile through LDS before writing the
+  intermediate could therefore never forward; the pair fell back to the
+  memory exchange and the intermediate round-tripped through global memory
+  behind a barrier. The body summary now counts only the accesses that reach
+  a kernel parameter, plus any access whose root cannot be traced, and the
+  forwarded load is the body's first load before any store, so a later load
+  from private staging no longer replaces it. The builder binds only the
+  accesses the analysis recorded as parameter endpoints and clones private
+  staging as is; the command-plan path now passes its plan-analysis summaries
+  into the builder, whose synthetic sites carried none. A single-workgroup
+  pair staging 256 bytes each now reports `exchange=1` with three arguments,
+  keeps the observable store and the separating workgroup barrier, and still
+  lowers to one shared 256-byte range. The scope is straight-line bodies: the
+  production `gemv_q8_0_staged` body contains loop control flow, is not
+  single-block and remains out of reach. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_storage`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_barrier`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -484,7 +504,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **58 of 239 task items checked**, 181
+Checklist status after this revision: **59 of 239 task items checked**, 180
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -692,7 +712,7 @@ hardware-qualifying those capabilities.
 **Status — Partial**
 
 - [ ] General cross-kernel layout propagation.
-- [ ] Register-resident reuse across larger computational regions.
+- [x] Register-resident reuse across larger computational regions.
 - [ ] Adaptive LDS staging.
 - [ ] Additional profitable swizzling and padding strategies.
 - [ ] Cache-aware traversal and cache-hint selection.
