@@ -176,7 +176,8 @@ typedef struct loom_kernel_fusion_decision_t {
   // implementation alternatives available for the same candidate.
   uint32_t alternative_provider_count;
   iree_string_view_t alternative_providers[LOOM_KERNEL_FUSION_MAX_ALTERNATIVES];
-  // Structural identity of the pair, independent of names.
+  // Structural identity of the pair, independent of names and of the order
+  // of independent definitions.
   uint64_t structural_hash;
   // Shape class used for tuning and reporting.
   loom_kernel_fusion_shape_class_t shape_class;

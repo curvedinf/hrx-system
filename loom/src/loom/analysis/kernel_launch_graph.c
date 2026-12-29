@@ -1473,9 +1473,12 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
       }
       loom_launch_record_structure(module, op, summary);
       ++summary->operation_count;
+      // The structural identity sums each op's canonical hash, so the order
+      // of independent definitions does not matter while the dataflow, the
+      // constant values and the accessed parameters do.
       uint64_t hash = summary->structural_hash;
-      hash ^= (uint64_t)op->kind;
-      hash *= UINT64_C(1099511628211);
+      hash += loom_launch_canonical_op_hash(
+          &context->canonical, op, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
 
       loom_value_id_t view_value = LOOM_VALUE_ID_INVALID;
       loom_view_access_flags_t access_flags = 0;
@@ -1513,10 +1516,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
             ++summary->load_counts_by_parameter[argument_index];
           }
         }
-        uint64_t access =
-            (uint64_t)access_flags | ((uint64_t)argument_index << 8);
-        hash ^= access;
-        hash *= UINT64_C(1099511628211);
       } else {
         const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
         if (iree_any_bit_set(traits, LOOM_TRAIT_UNKNOWN_EFFECTS |

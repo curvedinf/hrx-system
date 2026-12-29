@@ -364,6 +364,24 @@ test. No end-to-end performance claim is made in this revision.
   256-byte storage phases into one range. The minimization is local to the
   seam; barriers inside a body are the source program's. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_barrier`.
+- **Phase 4 equivalent-opportunity testing:** a gate test compiles six
+  independently authored programs and compares the fusion decisions the
+  compiler reports. Writing the test exposed that the structural identity was
+  an order-sensitive fold over op kinds: two programs with the same names
+  renamed, constants reordered and views built in another order received the
+  same decision but different identities, contrary to the header's claim. The
+  body summary now sums each op's canonical hash, which already existed for
+  endpoint index classification and covers op kinds, attribute values, operand
+  structure and the parameters an access reaches, with commutative operands
+  sorted. Neither names nor the order of independent definitions change the
+  identity; a different dataflow or constant still does. The gate test
+  asserts that the reference and its independent spelling, and an addition
+  with commuted operands, produce identical rows down to the hash, while an
+  added operation, a distinct operand and a changed constant do not; it fails
+  against the previous fold. The product cache never used the hash as
+  identity, so no cached product changes. Tests:
+  `//loom/src/loom/transforms/kernel/test:structural_equivalence_gate_test`,
+  `//loom/src/loom/transforms/kernel/test:structural_equivalence`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -466,7 +484,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **57 of 239 task items checked**, 182
+Checklist status after this revision: **58 of 239 task items checked**, 181
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -559,7 +577,7 @@ planned computational provider architecture remains open.
 - [x] Recurrent state-update recognition.
 - [ ] Distributed collective recognition.
 - [ ] Multiple competing executable providers per computational idiom.
-- [ ] Equivalent-opportunity testing for independently authored programs.
+- [x] Equivalent-opportunity testing for independently authored programs.
 
 ### Phase 5. Profitability planner
 

@@ -185,7 +185,10 @@ typedef struct loom_kernel_body_summary_t {
   uint64_t workgroup_storage_bytes;
   // True when a workgroup allocation has a dynamic byte length.
   bool has_dynamic_workgroup_storage;
-  // Canonical structural identity over operation kinds and memory accesses.
+  // Canonical structural identity: each op's kind, attributes, operand
+  // structure and accessed parameters, combined so that neither names nor the
+  // order of independent definitions matter. Commutative operand order is
+  // canonicalized. Bound by LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH.
   uint64_t structural_hash;
   // Number of launch arguments in the kernel signature.
   uint16_t parameter_count;

@@ -53,6 +53,7 @@ loom_check_test_suite(
         "promote_private_storage.loom-test",
         "stage_loop_carried_fragments.loom-test",
         "state_recurrence.loom-test",
+        "structural_equivalence.loom-test",
         "subgroup_match.loom-test",
         "upstream_fusion_fixture.loom-test",
         "workgroup_collective_fusion.loom-test",
@@ -76,6 +77,21 @@ loom_py_test(
         "//loom/src/loom/tools/loom-compile",
     ],
     main = "upstream_fixture_gate_test.py",
+)
+
+loom_py_test(
+    name = "structural_equivalence_gate_test",
+    size = "small",
+    srcs = ["structural_equivalence_gate_test.py"],
+    args = [
+        "$(rootpath //loom/src/loom/tools/loom-check:loom-check)",
+        "$(rootpath :structural_equivalence.loom-test)",
+    ],
+    data = [
+        "structural_equivalence.loom-test",
+        "//loom/src/loom/tools/loom-check",
+    ],
+    main = "structural_equivalence_gate_test.py",
 )
 
 loom_test(
