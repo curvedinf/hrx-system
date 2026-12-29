@@ -1709,6 +1709,19 @@ iree_status_t loom_target_compile_report_format_json(
               &row_object, IREE_SV("shape_class"), row->shape_class));
           IREE_RETURN_IF_ERROR(loom_json_object_write_string_field(
               &row_object, IREE_SV("provider"), row->provider));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
+              &row_object, IREE_SV("alternative_provider_count"),
+              row->alternative_provider_count));
+          IREE_RETURN_IF_ERROR(
+              loom_json_object_begin_field(&row_object,
+                                           IREE_SV("alternative_providers")));
+          loom_json_array_writer_t alternatives;
+          IREE_RETURN_IF_ERROR(loom_json_array_begin(stream, &alternatives));
+          for (uint32_t i = 0; i < row->alternative_provider_count; ++i) {
+            IREE_RETURN_IF_ERROR(loom_json_array_write_string_element(
+                &alternatives, row->alternative_providers[i]));
+          }
+          IREE_RETURN_IF_ERROR(loom_json_array_end(&alternatives));
           IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
               &row_object, IREE_SV("fused"), row->fused));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(

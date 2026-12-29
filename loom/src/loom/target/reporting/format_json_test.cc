@@ -875,6 +875,9 @@ TEST(CompileReportFormatTest, RecordsFusionAttributionForAnalysisOnly) {
   row.forward_count = 2;
   row.forwarded_bytes = 8;
   row.elided_store_count = 1;
+  row.alternative_provider_count = 2;
+  row.alternative_providers[0] = IREE_SV("portable-linear-horizontal");
+  row.alternative_providers[1] = IREE_SV("gfx908-wave64-row-horizontal");
   IREE_ASSERT_OK(
       loom_target_compile_report_record_fusion(&report, &summary, &row, 1));
   row = {};
@@ -904,6 +907,15 @@ TEST(CompileReportFormatTest, RecordsFusionAttributionForAnalysisOnly) {
   ExpectObjectUint64Equals(detail, IREE_SV("forward_count"), 2);
   ExpectObjectUint64Equals(detail, IREE_SV("forwarded_bytes"), 8);
   ExpectObjectUint64Equals(detail, IREE_SV("elided_store_count"), 1);
+  ExpectObjectUint64Equals(detail, IREE_SV("alternative_provider_count"), 2);
+  const auto alternatives = LookupObject(detail, IREE_SV("alternative_providers"));
+  ExpectArrayLength(alternatives, 2);
+  EXPECT_TRUE(iree_string_view_equal(
+      LookupArrayElement(alternatives, 0),
+      IREE_SV("portable-linear-horizontal")));
+  EXPECT_TRUE(iree_string_view_equal(
+      LookupArrayElement(alternatives, 1),
+      IREE_SV("gfx908-wave64-row-horizontal")));
   iree_string_builder_deinitialize(&builder);
   loom_target_compile_report_deinitialize(&report);
 }

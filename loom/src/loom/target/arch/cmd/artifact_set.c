@@ -57,6 +57,7 @@ static iree_status_t loom_cmd_program_artifact_set_record_fusion(
           .shape_class =
               loom_kernel_fusion_shape_class_name(source->shape_class),
           .provider = source->provider,
+          .alternative_provider_count = source->alternative_provider_count,
           .fused = source->fused,
           .launches_saved = source->launches_saved,
           .structural_hash = source->structural_hash,
@@ -83,6 +84,14 @@ static iree_status_t loom_cmd_program_artifact_set_record_fusion(
           .second_grid_y = source->second_grid_y,
           .second_grid_z = source->second_grid_z,
       };
+      rows[i].alternative_provider_count =
+          source->alternative_provider_count <
+                  LOOM_TARGET_COMPILE_REPORT_FUSION_MAX_ALTERNATIVES
+              ? source->alternative_provider_count
+              : LOOM_TARGET_COMPILE_REPORT_FUSION_MAX_ALTERNATIVES;
+      for (uint32_t j = 0; j < rows[i].alternative_provider_count; ++j) {
+        rows[i].alternative_providers[j] = source->alternative_providers[j];
+      }
     }
   }
   const iree_status_t status = loom_target_compile_report_record_fusion(

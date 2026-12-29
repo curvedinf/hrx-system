@@ -210,6 +210,16 @@ test. No end-to-end performance claim is made in this revision.
   capability families. Each row retains the producer's reason and evidence
   path; wait reasons stay in their dedicated view. Test:
   `//loom/py/loom/reporting:reporting_test`.
+- **Phase 22 implementation alternatives:** fusion decisions now enumerate the
+  capable providers other than the selected one. Module-pass report details
+  include the match, selected provider, alternative count and names;
+  command-program rows and JSON/text carry `alternative_provider_count` and
+  `alternative_providers`; the Python fusion view exposes per-row alternatives
+  and `candidates_with_alternatives`. Tests:
+  `//loom/src/loom/analysis:kernel_fusion_policy_test`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_broadcast`,
+  `//loom/src/loom/target/reporting:format_test`,
+  `//loom/py/loom/reporting:reporting_test`.
 - **Fusion prefill profile and policy:** a gfx908 dispatch profile of
   `--launch_fusion=off` versus `both` on `ep4r46` attributed the prefill
   regression to horizontal row-reduction epilogues whose source grids had more
@@ -285,7 +295,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **47 of 239 task items checked**, 192
+Checklist status after this revision: **48 of 239 task items checked**, 191
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -730,7 +740,7 @@ schedules remains incomplete.
 
 #### Diagnostics
 
-- [ ] Complete implementation alternatives for every candidate.
+- [x] Complete implementation alternatives for every candidate.
 - [x] Detailed predicted execution cost breakdown.
 - [x] Estimated versus observed memory savings.
 - [x] Predicted versus actual resource consumption.

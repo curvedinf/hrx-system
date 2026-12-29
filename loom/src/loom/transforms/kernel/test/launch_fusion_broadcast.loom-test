@@ -39,6 +39,7 @@ command.def public target(@target) @lane_pair() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *exchange=2 *
+CHECK: *provider=gfx908-wave64-vertical alternative_provider_count=1 alternative_providers=portable-single-workgroup-vertical*
 
 // ====
 

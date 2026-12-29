@@ -65,6 +65,10 @@ typedef struct loom_cmd_launch_fusion_row_t {
   loom_kernel_fusion_match_t match;
   // Provider name selected for the fused variant, empty on fallback.
   iree_string_view_t provider;
+  // Capable providers other than |provider|, in registry order.
+  uint32_t alternative_provider_count;
+  iree_string_view_t alternative_providers[
+      LOOM_KERNEL_FUSION_MAX_ALTERNATIVES];
   // Canonical structural identity of the pair.
   uint64_t structural_hash;
   // True when the pair was rewritten into one fused dispatch.

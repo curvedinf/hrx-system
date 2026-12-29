@@ -540,6 +540,12 @@ uint64_t loom_kernel_fusion_plan_pairs(loom_kernel_fusion_edge_t* edges,
   return savings;
 }
 
+static void loom_kernel_fusion_fill_alternatives(
+    const loom_target_facts_t* target_facts,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match,
+    const loom_kernel_fusion_provider_t* selected,
+    loom_kernel_fusion_decision_t* decision);
+
 iree_status_t loom_kernel_fusion_policy_decide(
     const loom_target_facts_t* target_facts,
     const loom_kernel_body_summary_t* first,
@@ -574,6 +580,8 @@ iree_status_t loom_kernel_fusion_policy_decide(
     return iree_ok_status();
   }
   out_decision->provider = provider;
+  loom_kernel_fusion_fill_alternatives(target_facts, kind, out_decision->match,
+                                       provider, out_decision);
 
   if ((first->has_collective || second->has_collective) &&
       !provider->allows_workgroup_collectives) {
@@ -926,6 +934,46 @@ iree_string_view_t loom_kernel_fusion_shape_class_name(
       return IREE_SV("tiled");
     default:
       return IREE_SV("unknown");
+  }
+}
+
+static void loom_kernel_fusion_fill_alternatives(
+    const loom_target_facts_t* target_facts,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_fusion_match_t match,
+    const loom_kernel_fusion_provider_t* selected,
+    loom_kernel_fusion_decision_t* decision) {
+  decision->alternative_provider_count = 0;
+  const iree_string_view_t target_family =
+      loom_kernel_fusion_target_family(target_facts);
+  const iree_string_view_t target_identity =
+      loom_kernel_fusion_target_identity(target_facts);
+  const loom_target_bundle_t* bundle = loom_target_facts_bundle(target_facts);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kFusionProviders); ++i) {
+    const loom_kernel_fusion_provider_t* provider = &kFusionProviders[i];
+    if (provider == selected || provider->kind != kind) {
+      continue;
+    }
+    if (provider->match != LOOM_KERNEL_FUSION_MATCH_UNKNOWN &&
+        provider->match != match) {
+      continue;
+    }
+    if (!loom_kernel_fusion_exact_or_wildcard(provider->target_family,
+                                              target_family) ||
+        !loom_kernel_fusion_exact_or_wildcard(provider->target_identity,
+                                              target_identity)) {
+      continue;
+    }
+    if (provider->subgroup_size && bundle && bundle->snapshot &&
+        bundle->snapshot->subgroup_size &&
+        provider->subgroup_size != bundle->snapshot->subgroup_size) {
+      continue;
+    }
+    if (decision->alternative_provider_count <
+        LOOM_KERNEL_FUSION_MAX_ALTERNATIVES) {
+      decision->alternative_providers[
+          decision->alternative_provider_count] = provider->name;
+    }
+    ++decision->alternative_provider_count;
   }
 }
 

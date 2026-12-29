@@ -1964,6 +1964,7 @@ typedef struct loom_target_compile_report_fusion_summary_t {
 } loom_target_compile_report_fusion_summary_t;
 
 // One launch-fusion decision row copied into a compile report.
+#define LOOM_TARGET_COMPILE_REPORT_FUSION_MAX_ALTERNATIVES 16
 typedef struct loom_target_compile_report_fusion_row_t {
   // Selected fusion kind spelling.
   iree_string_view_t kind;
@@ -1978,6 +1979,10 @@ typedef struct loom_target_compile_report_fusion_row_t {
   iree_string_view_t shape_class;
   // Selected provider spelling, or empty on fallback.
   iree_string_view_t provider;
+  // Capable providers other than |provider|, in registry order.
+  uint32_t alternative_provider_count;
+  iree_string_view_t alternative_providers[
+      LOOM_TARGET_COMPILE_REPORT_FUSION_MAX_ALTERNATIVES];
   // True when the pair was rewritten.
   bool fused;
   // Number of launches eliminated by the decision.

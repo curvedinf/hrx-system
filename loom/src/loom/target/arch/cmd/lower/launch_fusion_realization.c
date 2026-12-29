@@ -963,6 +963,15 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   row->provider = policy_decision.provider != NULL
                       ? policy_decision.provider->name
                       : iree_string_view_empty();
+  row->alternative_provider_count =
+      policy_decision.alternative_provider_count <
+              LOOM_KERNEL_FUSION_MAX_ALTERNATIVES
+          ? policy_decision.alternative_provider_count
+          : LOOM_KERNEL_FUSION_MAX_ALTERNATIVES;
+  for (uint32_t i = 0; i < row->alternative_provider_count; ++i) {
+    row->alternative_providers[i] =
+        policy_decision.alternative_providers[i];
+  }
 
   row->expected_savings_ns = policy_decision.expected_savings_ns;
   return iree_ok_status();

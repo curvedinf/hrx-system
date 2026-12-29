@@ -1022,7 +1022,24 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           builder,
           "COMPILE-REPORT: fusion_row[%" PRIhsz
           "] kind=%.*s reason=%.*s first_idiom=%.*s second_idiom=%.*s"
-          " match=%.*s shape_class=%.*s provider=%.*s fused=%s"
+          " match=%.*s shape_class=%.*s provider=%.*s"
+          " alternative_provider_count=%u alternative_providers=",
+          ordinal, (int)kind.size, kind.data, (int)reason.size, reason.data,
+          (int)row->first_idiom.size, row->first_idiom.data,
+          (int)row->second_idiom.size, row->second_idiom.data,
+          (int)row->match.size, row->match.data, (int)row->shape_class.size,
+          row->shape_class.data, (int)provider.size, provider.data,
+          row->alternative_provider_count));
+      for (uint32_t j = 0; j < row->alternative_provider_count; ++j) {
+        if (j != 0) {
+          IREE_RETURN_IF_ERROR(
+              iree_string_builder_append_cstring(builder, ","));
+        }
+        IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
+            builder, row->alternative_providers[j]));
+      }
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          builder, " fused=%s"
           " launches_saved=%" PRIu32 " structural_hash=%" PRIu64
           " exchange=%u expected_savings_ns=%u forward_count=%u "
           "forwarded_bytes=%" PRIu64 " elided_stores=%u "
@@ -1031,11 +1048,6 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           "grids=%ux%ux%u,%ux%ux%u product_id=%u product_reused=%s "
           "same_wave=%s potential_load_bytes_saved=%" PRIu64
           " workgroup_storage_bytes=%" PRIu64 " storage_known=%s\n",
-          ordinal, (int)kind.size, kind.data, (int)reason.size, reason.data,
-          (int)row->first_idiom.size, row->first_idiom.data,
-          (int)row->second_idiom.size, row->second_idiom.data,
-          (int)row->match.size, row->match.data, (int)row->shape_class.size,
-          row->shape_class.data, (int)provider.size, provider.data,
           row->fused ? "true" : "false", row->launches_saved,
           row->structural_hash, row->exchange, row->expected_savings_ns,
           row->forward_count, row->forwarded_bytes, row->elided_store_count,

@@ -35,6 +35,7 @@ _ROW_COUNTS = (
     "forward_count",
     "expected_savings_ns",
     "elided_store_count",
+    "alternative_provider_count",
 )
 
 _ROW_BYTES = (
@@ -98,6 +99,9 @@ def build_fusion_show(document: CompileReportDocument) -> dict[str, object] | No
         "rejected_by_reason": dict(sorted(by_reason.items())),
         "selected_by_provider": dict(sorted(by_provider.items())),
         "candidates_by_match": dict(sorted(by_match.items())),
+        "candidates_with_alternatives": sum(
+            1 for row in rows if row["alternative_provider_count"] > 0
+        ),
         "totals": {
             "expected_savings_ns": total_expected,
             "forwarded_bytes": total_forwarded,
@@ -140,6 +144,9 @@ def format_fusion_show_text(view: dict[str, object], *, indent: str = "") -> str
     if isinstance(by_match, dict) and by_match:
         rendered = ", ".join(f"{key}={value}" for key, value in by_match.items())
         lines.append(f"{indent}  matches: {rendered}")
+    alternatives = view.get("candidates_with_alternatives", 0)
+    if alternatives:
+        lines.append(f"{indent}  candidates_with_alternatives={alternatives}")
     return "\n".join(lines)
 
 
@@ -154,6 +161,12 @@ def _row(value: object, path: str) -> dict[str, object]:
         parsed[field] = _unsigned(row.get(field, 0), f"{path}.{field}")
     parsed["fused"] = _bool(row.get("fused"), f"{path}.fused")
     parsed["storage_known"] = _bool(row.get("storage_known"), f"{path}.storage_known")
+    alternatives = row.get("alternative_providers", [])
+    if not isinstance(alternatives, list) or not all(
+        isinstance(name, str) for name in alternatives
+    ):
+        raise CompileReportError(f"{path}.alternative_providers: expected string array")
+    parsed["alternative_providers"] = list(alternatives)
     return parsed
 
 

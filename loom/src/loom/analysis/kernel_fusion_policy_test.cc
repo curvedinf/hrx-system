@@ -291,6 +291,10 @@ TEST(KernelFusionPolicyTest, AcceptsRowHorizontalWithTargetProvider) {
   EXPECT_GT(decision.launches_saved, 0u);
   EXPECT_NE(decision.structural_hash, 0u);
   EXPECT_GT(decision.expected_savings_ns, 0u);
+  EXPECT_EQ(decision.alternative_provider_count, 1u);
+  EXPECT_TRUE(iree_string_view_equal(
+      decision.alternative_providers[0],
+      IREE_SV("portable-linear-horizontal")));
 }
 
 TEST(KernelFusionPolicyTest, RejectsOccupancyAndResourceRegressions) {

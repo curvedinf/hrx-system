@@ -58,7 +58,7 @@ command.def public @vertical_row() launch(%mid: buffer, %output: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion *
-CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * provider=portable-single-workgroup-vertical fused=true launches_saved=1 *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * provider=portable-single-workgroup-vertical alternative_provider_count=0 alternative_providers= fused=true launches_saved=1 *
 CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
 CHECK-NOT: kind=none
 
@@ -122,7 +122,7 @@ command.def public @horizontal_row() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion * horizontal=1 *
-CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * match=row-elementwise-chain shape_class=row-small provider=portable-linear-horizontal fused=true launches_saved=1 *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * match=row-elementwise-chain shape_class=row-small provider=portable-linear-horizontal alternative_provider_count=0 alternative_providers= fused=true launches_saved=1 *
 CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
 CHECK-NOT: command[1]
 
@@ -186,7 +186,7 @@ command.def public @guarded_geometry() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion * horizontal=1 *
-CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * shape_class=row-small provider=portable-linear-horizontal fused=true launches_saved=1 *
+CHECK: COMPILE-REPORT: fusion_row[*] kind=horizontal reason=none * shape_class=row-small provider=portable-linear-horizontal alternative_provider_count=0 alternative_providers= fused=true launches_saved=1 *
 CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=*
 CHECK-NOT: command[1]
 

@@ -113,6 +113,8 @@ typedef struct loom_kernel_fusion_tuning_row_t {
 } loom_kernel_fusion_tuning_row_t;
 
 // One policy decision for a candidate launch pair.
+#define LOOM_KERNEL_FUSION_MAX_ALTERNATIVES 16
+
 typedef struct loom_kernel_fusion_decision_t {
   // True when the candidate may be rewritten.
   bool allowed;
@@ -122,6 +124,10 @@ typedef struct loom_kernel_fusion_decision_t {
   const loom_kernel_fusion_provider_t* provider;
   // Canonical match class inferred from both bodies.
   loom_kernel_fusion_match_t match;
+  // Capable providers other than |provider|, in registry order. These are the
+  // implementation alternatives available for the same candidate.
+  uint32_t alternative_provider_count;
+  iree_string_view_t alternative_providers[LOOM_KERNEL_FUSION_MAX_ALTERNATIVES];
   // Structural identity of the pair, independent of names.
   uint64_t structural_hash;
   // Shape class used for tuning and reporting.

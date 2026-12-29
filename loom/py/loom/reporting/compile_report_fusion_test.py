@@ -68,7 +68,10 @@ def test_groups_decisions_and_sums_forwarding() -> None:
     fusion = {
         **_summary(),
         "rows": [
-            _row(),
+            _row(
+                alternative_provider_count=1,
+                alternative_providers=["gfx908-wave64-row-horizontal"],
+            ),
             _row(
                 reason="overlap",
                 provider="",
@@ -86,12 +89,15 @@ def test_groups_decisions_and_sums_forwarding() -> None:
     assert view["row_count"] == 2
     assert view["rejected_by_reason"] == {"none": 1, "overlap": 1}
     assert view["selected_by_provider"] == {"portable-single-workgroup-vertical": 1}
+    assert view["rows"][0]["alternative_providers"] == ["gfx908-wave64-row-horizontal"]
+    assert view["candidates_with_alternatives"] == 1
     assert view["totals"]["expected_savings_ns"] == 1500
     assert view["totals"]["forwarded_bytes"] == 8
     assert "cost_totals" not in view
     text = format_fusion_show_text(view)
     assert "sites=3" in text
     assert "rejections: none=1, overlap=1" in text
+    assert "candidates_with_alternatives=1" in text
     assert "cost_ns" not in text
     assert "forwarded_bytes=8" in text
 
