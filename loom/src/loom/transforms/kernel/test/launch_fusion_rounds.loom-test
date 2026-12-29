@@ -462,9 +462,11 @@ kernel.def @__launch_fusion_1() {
 // ====
 // RUN: with-checks emit command-program @chain report
 
-// The same chain through the command program. Each round fuses one link as a
-// memory exchange through its intermediate, which is private and fits the
-// workgroup storage; the plan dispatches once.
+// The same chain through the command program. The materialized kernels carry
+// alignment assumptions on their buffers, which the forwarding sees through
+// the way it sees a plain argument, so each round fuses one link in
+// registers and the plan dispatches once with three arguments: the input,
+// the intermediate the first product still stores, and the output.
 
 kernel.def @stage_in_plan() {
   %one = index.constant 1 : index
@@ -529,6 +531,8 @@ command.def public @chain() launch(%a: buffer, %out: buffer) {
 
 // ----
 CHECK: *fusion sites=3 candidates=3 vertical=2 horizontal=0 *
-CHECK: *fusion_row[2] kind=vertical reason=none * fused=true *sites=3,4 *product_id=1 *
+CHECK: *fusion_row[1] kind=vertical reason=none * fused=true *exchange=1 *sites=1,2 *
+CHECK: *fusion_row[2] kind=vertical reason=none * fused=true *exchange=1 *elided_stores=1 *sites=3,4 *product_id=1 *
 CHECK: *fusion sources=3 classes=3 products=1 reused=0
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_1 arguments=6 workgroups=[1, 1, 1]
+CHECK: *transient: root[2] bytes=256 alignment=4
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_1 arguments=3 workgroups=[1, 1, 1]

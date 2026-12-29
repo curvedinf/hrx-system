@@ -128,6 +128,10 @@ static iree_status_t loom_launch_canonical_hash_insert(
 static uint64_t loom_launch_canonical_value_hash(
     loom_launch_canonical_hash_t* map, loom_value_id_t value_id, uint8_t depth);
 
+static bool loom_launch_projection_source(const loom_op_t* def,
+                                          loom_value_id_t value,
+                                          loom_value_id_t* out_source);
+
 static uint64_t loom_launch_canonical_op_hash(loom_launch_canonical_hash_t* map,
                                               const loom_op_t* op,
                                               uint8_t depth) {
@@ -436,60 +440,19 @@ static bool loom_kernel_launch_graph_trace_view_root(
   if (!defining_op) {
     return false;
   }
-  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
-  switch (defining_op->kind) {
-    case LOOM_OP_BUFFER_VIEW:
-      source = loom_buffer_view_buffer(defining_op);
-      break;
-    case LOOM_OP_VIEW_SUBVIEW:
-      source = loom_view_subview_source(defining_op);
-      break;
-    case LOOM_OP_VIEW_REFINE:
-      source = loom_view_refine_source(defining_op);
-      break;
-    case LOOM_OP_VIEW_BITCAST:
-      source = loom_view_bitcast_source(defining_op);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
-      source = loom_buffer_assume_memory_space_buffer(defining_op);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
-      source = loom_buffer_assume_same_root_buffer(defining_op);
-      break;
-    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
-    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
-    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
-    case LOOM_OP_VIEW_DUPLICATE: {
-      const loom_value_id_t* operands = loom_op_const_operands(defining_op);
-      const loom_value_id_t* results = loom_op_const_results(defining_op);
-      bool found = false;
-      if (defining_op->result_count == defining_op->operand_count) {
-        for (uint16_t i = 0; i < defining_op->result_count; ++i) {
-          if (results[i] == value_id) {
-            source = operands[i];
-            found = true;
-            break;
-          }
-        }
-      }
-      if (!found) {
-        return false;
-      }
-      break;
+  if (defining_op->kind == LOOM_OP_BUFFER_ALLOCA ||
+      defining_op->kind == LOOM_OP_VIEW_ALLOCA) {
+    if (out_internal) {
+      *out_internal = true;
     }
-    case LOOM_OP_BUFFER_ALLOCA:
-    case LOOM_OP_VIEW_ALLOCA:
-      if (out_internal) {
-        *out_internal = true;
-      }
-      if (out_argument_index) {
-        *out_argument_index = UINT16_MAX;
-      }
-      return true;
-    default:
-      return false;
+    if (out_argument_index) {
+      *out_argument_index = UINT16_MAX;
+    }
+    return true;
   }
-  if (source == LOOM_VALUE_ID_INVALID) {
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  if (!loom_launch_projection_source(defining_op, value_id, &source) ||
+      source == LOOM_VALUE_ID_INVALID) {
     return false;
   }
   return loom_kernel_launch_graph_trace_view_root(
@@ -756,6 +719,64 @@ static bool loom_launch_is_local_x_lane(const loom_op_t* op) {
          loom_kernel_workitem_id_dimension(op) == LOOM_KERNEL_DIMENSION_X;
 }
 
+// Yields the entry argument behind |value| when only assumptions stand
+// between them: a projection of a formal buffer may carry assertions about
+// its alignment, aliasing or memory space, and a formal view may carry a
+// duplicate or an alignment assertion. Each names the same buffer or view,
+// so it addresses the same elements. Anything else leaves the proof.
+static bool loom_launch_assumed_argument(const loom_module_t* module,
+                                         const loom_block_t* entry,
+                                         loom_value_id_t value,
+                                         uint16_t* out_argument_index) {
+  for (uint8_t depth = 0; depth < LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH;
+       ++depth) {
+    if (loom_kernel_launch_graph_value_in_block(entry, value,
+                                                out_argument_index)) {
+      return true;
+    }
+    const loom_value_t* definition = loom_module_value(module, value);
+    if (!definition || loom_value_is_block_arg(definition)) {
+      return false;
+    }
+    const loom_op_t* op = loom_launch_defining_op(definition);
+    if (!op || op->region_count != 0) {
+      return false;
+    }
+    switch (op->kind) {
+      case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
+        value = loom_buffer_assume_memory_space_buffer(op);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
+        value = loom_buffer_assume_same_root_buffer(op);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+      case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+      case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+      case LOOM_OP_VIEW_DUPLICATE: {
+        const loom_value_id_t* operands = loom_op_const_operands(op);
+        const loom_value_id_t* results = loom_op_const_results(op);
+        bool found = false;
+        if (op->result_count == op->operand_count) {
+          for (uint16_t i = 0; i < op->result_count; ++i) {
+            if (results[i] == value) {
+              value = operands[i];
+              found = true;
+              break;
+            }
+          }
+        }
+        if (!found) {
+          return false;
+        }
+        break;
+      }
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
 // Classifies a lane permutation of a local-x access index: (C) - lane for a
 // reversal or lane xor (C) with C a non-negative constant. Whether C makes
 // the expression a permutation of the launch width is checked where the
@@ -865,8 +886,8 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     }
     argument = loom_buffer_view_buffer(def);
   }
-  if (!loom_kernel_launch_graph_value_in_block(entry, argument,
-                                               &access.parameter)) {
+  if (!loom_launch_assumed_argument(module, entry, argument,
+                                    &access.parameter)) {
     return access;
   }
   access.element = loom_type_element_type(type);
@@ -994,6 +1015,21 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
 // For a view that a projection op produced, yields the projected source: the
 // chain of views, subviews, refinements, bitcasts and assumptions that ends
 // at a buffer argument. False for any other producer.
+// True for an assumption op whose results pair one to one with its
+// operands. A result then names the same buffer or view as its own operand;
+// the other operands belong to the other results and say nothing about it.
+static bool loom_launch_projection_pairs_operands(const loom_op_t* def) {
+  switch (def->kind) {
+    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+    case LOOM_OP_VIEW_DUPLICATE:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static bool loom_launch_projection_source(const loom_op_t* def,
                                            loom_value_id_t value,
                                            loom_value_id_t* out_source) {
@@ -1070,8 +1106,9 @@ static uint64_t loom_launch_view_projection_hash(
         hash, loom_attribute_hash(&loom_op_const_attrs(def)[i]));
   }
   const loom_value_id_t* operands = loom_op_const_operands(def);
+  const bool paired = loom_launch_projection_pairs_operands(def);
   for (uint16_t i = 0; i < def->operand_count; ++i) {
-    if (operands[i] == source) {
+    if (paired || operands[i] == source) {
       continue;
     }
     const uint64_t operand_hash =
@@ -1156,8 +1193,10 @@ static bool loom_launch_view_argument_mask(const loom_module_t* module,
     return false;
   }
   const loom_value_id_t* operands = loom_op_const_operands(def);
+  const bool paired = loom_launch_projection_pairs_operands(def);
   for (uint16_t i = 0; i < def->operand_count; ++i) {
-    if (operands[i] == source || operands[i] == LOOM_VALUE_ID_INVALID) {
+    if (paired || operands[i] == source ||
+        operands[i] == LOOM_VALUE_ID_INVALID) {
       continue;
     }
     if (!loom_launch_value_argument_mask(module, entry, operands[i],

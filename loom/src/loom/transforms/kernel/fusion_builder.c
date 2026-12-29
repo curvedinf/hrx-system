@@ -1898,6 +1898,101 @@ static iree_status_t loom_kernel_fusion_set_kernel_predicates(
   return status;
 }
 
+// True for an assumption op whose results pair one to one with its operands.
+static bool loom_kernel_fusion_assumption_is_paired(const loom_op_t* op) {
+  if (op->region_count != 0 || op->operand_count != op->result_count) {
+    return false;
+  }
+  switch (op->kind) {
+    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+    case LOOM_OP_VIEW_DUPLICATE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// An assumption that pairs its operands with its results keeps only the pairs
+// whose results are still used. A fused body would otherwise carry an
+// argument that only fed a store or load the forwarding removed, because the
+// assumption still names it beside a buffer the body does use.
+static iree_status_t loom_kernel_fusion_prune_assumption(
+    loom_module_t* module, loom_op_t* op, loom_block_t* entry,
+    iree_arena_allocator_t* arena, bool* out_pruned) {
+  *out_pruned = false;
+  if (!loom_kernel_fusion_assumption_is_paired(op) || op->result_count < 2) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  const loom_value_id_t* results = loom_op_const_results(op);
+  uint16_t live = 0;
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    live += loom_module_value_has_uses(module, results[i]);
+  }
+  // Nothing to drop, or nothing left: the trivially dead pass erases the op.
+  if (live == 0 || live == op->result_count) {
+    return iree_ok_status();
+  }
+  loom_value_id_t* live_operands = NULL;
+  loom_type_t* live_types = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, live, sizeof(*live_operands), (void**)&live_operands));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, live, sizeof(*live_types), (void**)&live_types));
+  uint16_t kept = 0;
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    if (!loom_module_value_has_uses(module, results[i])) {
+      continue;
+    }
+    live_operands[kept] = operands[i];
+    live_types[kept] = loom_module_value_type(module, results[i]);
+    ++kept;
+  }
+  loom_builder_t builder;
+  loom_builder_initialize(module, &module->arena, entry, &builder);
+  loom_builder_set_before(&builder, op);
+  loom_op_t* replacement = NULL;
+  switch (op->kind) {
+    case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+      IREE_RETURN_IF_ERROR(loom_buffer_assume_alignment_build(
+          &builder, live_operands, live,
+          loom_buffer_assume_alignment_minimum_alignment(op), live_types,
+          live, op->location, &replacement));
+      break;
+    case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+      IREE_RETURN_IF_ERROR(loom_buffer_assume_noalias_build(
+          &builder, live_operands, live, live_types, live, op->location,
+          &replacement));
+      break;
+    case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+      IREE_RETURN_IF_ERROR(loom_view_assume_alignment_build(
+          &builder, live_operands, live,
+          loom_view_assume_alignment_minimum_alignment(op), live_types,
+          live, op->location, &replacement));
+      break;
+    default:
+      IREE_RETURN_IF_ERROR(loom_view_duplicate_build(
+          &builder, live_operands, live, live_types, live, op->location,
+          &replacement));
+      break;
+  }
+  const loom_value_id_t* replacement_results =
+      loom_op_const_results(replacement);
+  for (uint16_t i = 0, k = 0; i < op->result_count; ++i) {
+    if (!loom_module_value_has_uses(module, results[i])) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_value_replace_all_uses_with(module, results[i],
+                                         replacement_results[k++]));
+  }
+  IREE_RETURN_IF_ERROR(loom_op_erase(module, op));
+  *out_pruned = true;
+  return iree_ok_status();
+}
+
 iree_status_t loom_kernel_fusion_prune_unused_arguments(
     loom_module_t* module, loom_op_t* kernel_op, iree_arena_allocator_t* arena,
     const uint16_t** out_used_argument_indices,
@@ -1911,7 +2006,9 @@ iree_status_t loom_kernel_fusion_prune_unused_arguments(
   }
   // Forwarding can leave pure view/assume chains that only fed the removed
   // store/load. Erase those dead ops before deciding which entry arguments are
-  // still used.
+  // still used. A dead chain comes apart one op at a time, from its last use
+  // backwards, and each op that falls away may leave a paired assumption
+  // with a result nobody uses.
   bool changed = true;
   while (changed) {
     changed = false;
@@ -1926,6 +2023,15 @@ iree_status_t loom_kernel_fusion_prune_unused_arguments(
     if (dead != NULL) {
       IREE_RETURN_IF_ERROR(loom_op_erase(module, dead));
       changed = true;
+      continue;
+    }
+    for (loom_op_t* assumption = entry->first_op; assumption != NULL;) {
+      loom_op_t* next = assumption->next_op;
+      bool pruned = false;
+      IREE_RETURN_IF_ERROR(loom_kernel_fusion_prune_assumption(
+          module, assumption, entry, arena, &pruned));
+      changed |= pruned;
+      assumption = next;
     }
   }
   const uint16_t arg_count = entry->arg_count;
@@ -1971,6 +2077,32 @@ iree_status_t loom_kernel_fusion_erase_dead_intermediates(
     if (loom_buffer_alloca_isa(def) &&
         !loom_module_value_has_uses(rewriter->module, values[i])) {
       IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, def));
+      continue;
+    }
+    // The intermediate reached the launches through an assumption that
+    // names other buffers beside it. Drop its pair, then the allocation
+    // that only fed it.
+    if (loom_kernel_fusion_assumption_is_paired(def) &&
+        !loom_module_value_has_uses(rewriter->module, values[i])) {
+      const loom_value_id_t* operands = loom_op_const_operands(def);
+      const loom_value_id_t* results = loom_op_const_results(def);
+      loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+      for (uint16_t r = 0; r < def->result_count; ++r) {
+        if (results[r] == values[i]) {
+          source = operands[r];
+        }
+      }
+      bool pruned = false;
+      IREE_RETURN_IF_ERROR(loom_kernel_fusion_prune_assumption(
+          rewriter->module, def, def->parent_block, rewriter->arena,
+          &pruned));
+      (void)pruned;
+      loom_op_t* source_def =
+          loom_rewriter_value_defining_op(rewriter, source);
+      if (source_def != NULL && loom_buffer_alloca_isa(source_def) &&
+          !loom_module_value_has_uses(rewriter->module, source)) {
+        IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, source_def));
+      }
     }
   }
   return iree_ok_status();

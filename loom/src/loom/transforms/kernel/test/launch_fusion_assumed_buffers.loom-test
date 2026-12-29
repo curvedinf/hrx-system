@@ -1,0 +1,181 @@
+// RUN: pass launch-fusion
+
+// Both kernels assert the alignment of the intermediate beside another
+// buffer before using it. The fused kernel forwards the intermediate in
+// registers and elides the store, so each assumption keeps only the pair
+// whose result survives, and the private allocation falls away with the
+// argument that only fed it.
+
+kernel.def @wrap_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %m, %w = buffer.assume.alignment %mid, %a {minimum_alignment = 4} : buffer, buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %w[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @wrap_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %m, %o = buffer.assume.alignment %mid, %out {minimum_alignment = 4} : buffer, buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %o[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s = scalar.muli %v, %two_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @pair() launch(%a: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  kernel.launch @wrap_write(%a, %mid) : (buffer, buffer)
+  kernel.launch @wrap_read(%mid, %out) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @wrap_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %m, %w = buffer.assume.alignment %mid, %a {minimum_alignment = 4} : buffer, buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %w[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @wrap_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %m, %o = buffer.assume.alignment %mid, %out {minimum_alignment = 4} : buffer, buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %o[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %two_i = scalar.constant 2 : i32
+  %s = scalar.muli %v, %two_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @pair() launch(%a: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @__launch_fusion_0(%a, %out) : (buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %35 = index.constant 1 : index
+  %36 = index.constant 1 : index
+  %37 = index.constant 1 : index
+  %38 = index.constant 64 : index
+  %39 = index.constant 1 : index
+  %40 = index.constant 1 : index
+  kernel.launch.config workgroups(%35, %36, %37) workgroup_size(%38, %39, %40) : index
+} launch(%31: buffer, %34: buffer) {
+  %56 = buffer.assume.alignment %31 {minimum_alignment = 4} : buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %56[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s$49 = scalar.addi %v, %one_i : i32
+  %57 = buffer.assume.alignment %34 {minimum_alignment = 4} : buffer
+  %dst = buffer.view %57[%zero] : buffer -> view<64xi32>
+  %two_i = scalar.constant 2 : i32
+  %s$55 = scalar.muli %s$49, %two_i : i32
+  view.store %s$55, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The consumer loads the intermediate and a bias of its own, so the simple
+// forward does not apply and the general one must prove the store and the
+// load address one footprint. The producer assumes its buffer beside
+// another; the consumer assumes its buffer alone. Those other operands say
+// nothing about this view, and the footprints still agree.
+
+kernel.def @grouped_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %extra: buffer) {
+  %m, %x = buffer.assume.alignment %mid, %extra {minimum_alignment = 4} : buffer, buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %one_i = scalar.constant 1 : i32
+  %s = scalar.addi %v, %one_i : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def @alone_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %bias: buffer, %out: buffer) {
+  %m = buffer.assume.alignment %mid {minimum_alignment = 4} : buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %m[%zero] : buffer -> view<64xi32>
+  %b = buffer.view %bias[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xi32>
+  %v = view.load %in[%lane] : view<64xi32> -> i32
+  %w = view.load %b[%lane] : view<64xi32> -> i32
+  %s = scalar.addi %v, %w : i32
+  view.store %s, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @pair() launch(%a: buffer, %extra: buffer, %bias: buffer, %out: buffer) {
+  %bytes = index.constant 256 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %a2, %x2, %b2, %o2, %m2 = buffer.assume.noalias %a, %extra, %bias, %out, %mid : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @grouped_write(%a2, %m2, %x2) : (buffer, buffer, buffer)
+  kernel.launch @alone_read(%m2, %b2, %o2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+// The consumer's load of the intermediate is gone: two loads in the fused
+// kernel beside the three of the originals. The fused launch takes three
+// buffers, and the command's own assumption keeps only the three it still
+// passes, so the private allocation and the extra buffer fall away.
+CHECK: *kernel.launch @__launch_fusion_0(%*
+CHECK: * : (buffer, buffer, buffer)*
+CHECK-COUNT-5: *view.load *
+CHECK-NOT: *kernel.barrier*
+CHECK-NOT: *buffer.alloca<global>*
+CHECK: *buffer.assume.noalias %a, %bias, %out : buffer, buffer, buffer*

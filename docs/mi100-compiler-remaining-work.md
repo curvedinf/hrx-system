@@ -565,17 +565,44 @@ test. No end-to-end performance claim is made in this revision.
   collapse to one combined grid. Each round re-evaluates every pair of the
   dispatches that remain, so compile time grows with the rounds; a round
   that fuses removes a dispatch, which bounds the rounds by the dispatch
-  count and by a cap of sixteen. Through the command program, a chain link
-  through a view of a private allocation still fuses as a memory exchange
-  with a transient, as it did for two stages before this change, while the
-  module pass forwards the same link in registers; that asymmetry between
-  the two paths is recorded here and is not yet understood. On an MI100 the
-  fused three-reader kernel and the fused three-stage chain produced
-  bitwise-equal results to their reference functions. No speedup has been
-  measured on hardware. Tests:
+  count and by a cap of sixteen. On an MI100 the fused three-reader kernel
+  and the fused three-stage chain produced bitwise-equal results to their
+  reference functions. No speedup has been measured on hardware. Through the
+  command program the chain first fused as two memory exchanges with
+  barriers; the note below records why and the fix, after which both links
+  forward in registers there as they do through the module pass. Tests:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_rounds`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_shared`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Register forwarding through assumed buffers:** on the command-program
+  path a chain link through a private allocation fused as a memory exchange
+  while the module pass forwarded the same link in registers. Three causes,
+  all to do with the alignment assumptions the materialized kernels carry on
+  their buffers. The lane-access proof recognized a view of an entry argument
+  or of a zero-offset projection of one and nothing behind an assumption, so
+  the simple forward saw an unknown root; it now resolves the argument
+  through assumptions that name the same buffer or view, which is what an
+  alignment, aliasing, memory-space or duplicate assertion does. The
+  footprint hash and the argument-dependence walk mixed in every operand of
+  a multi-result assumption, so a buffer assumed beside a companion hashed
+  differently from the same buffer assumed alone and the general bindings
+  refused the pair; only the operand paired with a result counts now. A dead
+  result of such an assumption kept an argument alive after forwarding
+  removed its only use; the pruner rebuilds the assumption with the pairs
+  whose results survive, in the fused kernel and in the command for the
+  intermediate that reached the launches through an assumption, so the
+  allocation falls away too. The view-root tracer now shares the one walk
+  that defines the projection chain instead of carrying its own copy. A
+  three-stage chain through two private allocations now forwards both links
+  in registers on the command-program path, with one dispatch of three
+  arguments and the one transient the first product still stores, where it
+  took two memory exchanges, two barriers and two transients. Without the
+  operand fix a producer that assumes its buffer beside another and a
+  consumer that assumes its own alone take a memory exchange with a
+  barrier. On an MI100 the fused chain produced bitwise-equal results to its
+  reference. No speedup has been measured on hardware. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_assumed_buffers`,
+  plus the `chained_stages` scenario of `fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
