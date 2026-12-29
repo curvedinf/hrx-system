@@ -265,6 +265,16 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t selection_updates;
   uint32_t selection_chains;
   uint32_t routed_accumulations;
+  // Unrolled dots as dataflow: a chain of fused multiply-adds, or of adds of
+  // products, whose terms are lanes of two vectors, one the weights and one
+  // the activation. |unrolled_dot_terms| is the longest chain. A dot whose
+  // weight vector descends from an integer-to-float conversion is decoded;
+  // one whose result a loaded or constant scale multiplies is scaled.
+  uint32_t unrolled_dots;
+  uint32_t unrolled_dot_terms;
+  uint32_t unrolled_dot_decoded;
+  uint32_t unrolled_dot_scaled_loaded;
+  uint32_t unrolled_dot_scaled_constant;
   uint32_t loop_regions;
   uint32_t collective_ops;
   // Calls into local functions whose effects this summary carries: what the
@@ -288,7 +298,9 @@ typedef struct loom_kernel_body_summary_t {
   uint16_t contraction_right_parameter;
   // Where the builder finds the contraction: the loop's position among the
   // body block's live top-level operations and the activation load's
-  // position among the loop block's operations.
+  // position among the loop block's operations. A loop nested inside
+  // another, or inside a callee, has no position in the body block: its
+  // ordinal is UINT32_MAX and no fused loop may be built from it.
   uint32_t contraction_loop_ordinal;
   uint32_t contraction_load_ordinal;
   // The loop's constant lower bound and step, known when the count is.
@@ -309,6 +321,9 @@ typedef struct loom_kernel_body_summary_t {
   // |contraction_activation_lane_indexed| to be false in both.
   bool contraction_cooperative;
   bool contraction_activation_lane_indexed;
+  // The entry arguments the weight index depends on, one bit each, so that
+  // a caller can tell whether it passes a launch coordinate there.
+  uint32_t contraction_coordinate_args;
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;

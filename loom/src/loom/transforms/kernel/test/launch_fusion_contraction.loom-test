@@ -670,3 +670,93 @@ command.def public @projections_separate() launch(%act1: buffer, %act2: buffer, 
 CHECK: *kind=horizontal * match=loop-contraction-chain * fused=true *
 CHECK: *grids=1x1x1,2x1x1 * shared_projection=false
 
+// ====
+// RUN: with-checks emit command-program @nested_gemm_pair report
+
+// A matrix-vector product per lane spelled as nested loops: an outer loop
+// over the lane's rows around the contraction over the row. The inner loop
+// is the contraction, but it sits inside another loop, where the fused-loop
+// builder cannot find it; the pair names the contraction, co-schedules and
+// leaves the loops apart. Before the ordinal said so, this pair aborted
+// the pass.
+
+kernel.def @nested_gemm() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c256 = index.constant 256 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %c64 = index.constant 64 : index
+  %row0 = index.mul %lane, %c4 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %wv = buffer.view %w[%zero] : buffer -> view<65536xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<256xf32>
+  scf.for %i = [%c0 to %c4 step %c1] {
+    %row = index.add %row0, %i : index
+    %row_base = index.mul %row, %c256 : index
+    %acc = scf.for %k = [%c0 to %c256 step %c1](%carry = %zero_f : f32) -> (f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %w = view.load %wv[%widx] : view<65536xf32> -> f32
+      %p = scalar.mulf %x, %w : f32
+      %next = scalar.addf %carry, %p : f32
+      scf.yield %next : f32
+    }
+    %orow = index.mul %row, %c1 : index
+    view.store %acc, %o[%orow] : f32, view<256xf32>
+  }
+  kernel.return
+}
+
+kernel.def @nested_gemm_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c256 = index.constant 256 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %lane = kernel.workitem.id<x> : index
+  %c64 = index.constant 64 : index
+  %row0 = index.mul %lane, %c4 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %wv = buffer.view %w[%zero] : buffer -> view<65536xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<256xf32>
+  scf.for %i = [%c0 to %c4 step %c1] {
+    %row = index.add %row0, %i : index
+    %row_base = index.mul %row, %c256 : index
+    %acc = scf.for %k = [%c0 to %c256 step %c1](%carry = %zero_f : f32) -> (f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %w = view.load %wv[%widx] : view<65536xf32> -> f32
+      %p = scalar.mulf %x, %w : f32
+      %next = scalar.addf %carry, %p : f32
+      scf.yield %next : f32
+    }
+    %orow = index.mul %row, %c1 : index
+    view.store %acc, %o[%orow] : f32, view<256xf32>
+  }
+  kernel.return
+}
+
+command.def public @nested_gemm_pair() launch(%act: buffer, %w0: buffer, %w1: buffer, %o0: buffer, %o1: buffer) {
+  %na, %n0, %n1, %p0, %p1 = buffer.assume.noalias %act, %w0, %w1, %o0, %o1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @nested_gemm(%na, %n0, %p0) : (buffer, buffer, buffer)
+  kernel.launch @nested_gemm_again(%na, %n1, %p1) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=loop-contraction second_idiom=loop-contraction match=loop-contraction-chain * fused=true * exchange=0 *
+CHECK: *shared_projection=true
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+CHECK: *transient: none*

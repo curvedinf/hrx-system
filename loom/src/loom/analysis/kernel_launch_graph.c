@@ -815,6 +815,39 @@ static bool loom_launch_find_followed_load(
   return false;
 }
 
+static uint32_t loom_launch_argument_dependencies(
+    const loom_module_t* module, const loom_block_t* body_block,
+    loom_value_id_t value, uint8_t depth);
+
+// Collects the entry arguments a load's placement depends on: through its
+// indices and its view's byte offset, each block argument of the function
+// body sets its bit.
+static uint32_t loom_launch_load_argument_dependencies(
+    const loom_module_t* module, const loom_block_t* body_block,
+    const loom_op_t* load) {
+  const loom_value_slice_t indices = loom_view_load_isa(load)
+                                         ? loom_view_load_indices(load)
+                                         : loom_vector_load_indices(load);
+  uint32_t mask = 0;
+  for (iree_host_size_t i = 0; i <= indices.count; ++i) {
+    loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+    if (i < indices.count) {
+      value = indices.values[i];
+    } else {
+      const loom_op_t* view_def = loom_launch_defining_op(loom_module_value(
+          module, loom_view_load_isa(load) ? loom_view_load_view(load)
+                                           : loom_vector_load_view(load)));
+      if (!loom_buffer_view_isa(view_def)) {
+        continue;
+      }
+      value = loom_buffer_view_byte_offset(view_def);
+    }
+    mask |= loom_launch_argument_dependencies(
+        module, body_block, value, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+  }
+  return mask;
+}
+
 // Splits |yielded|, the value a loop carries forward from |carry|, into the
 // operands of the product it accumulates: a product added to the carried
 // value, or a fused multiply-add whose addend is the carried value.
@@ -876,6 +909,11 @@ static bool loom_launch_reaches_parameter_store(
         loom_use_user_op(loom_value_uses(definition)[use_index]);
     if (!user) {
       continue;
+    }
+    // A function returns what a kernel would store: a callee's contraction
+    // ends at its return, and the caller places the result.
+    if (loom_func_return_isa(user)) {
+      return true;
     }
     const bool scalar_store = loom_view_store_isa(user) &&
                               loom_view_store_value(user) == value;
@@ -979,7 +1017,8 @@ static bool loom_launch_load_is_decoded(const loom_module_t* module,
 // before contracting stays unrecognized.
 static void loom_launch_recognize_loop_contraction(
     const loom_module_t* module, const loom_block_t* body_block,
-    const loom_op_t* loop_op, loom_kernel_body_summary_t* summary) {
+    const loom_op_t* loop_op, bool top_level,
+    loom_kernel_body_summary_t* summary) {
   if (summary->has_loop_contraction || !loom_scf_for_isa(loop_op)) {
     return;
   }
@@ -1008,6 +1047,7 @@ static void loom_launch_recognize_loop_contraction(
   bool activation_lane_indexed = false;
   uint32_t activation_load_ordinal = 0;
   const loom_op_t* activation_load = NULL;
+  const loom_op_t* weights_load = NULL;
   for (uint16_t i = 0; i < carries; ++i) {
     loom_value_id_t left = LOOM_VALUE_ID_INVALID;
     loom_value_id_t right = LOOM_VALUE_ID_INVALID;
@@ -1053,6 +1093,7 @@ static void loom_launch_recognize_loop_contraction(
       activation_load_ordinal =
           loom_launch_op_ordinal(loop_entry, sequence->op);
       activation_load = sequence->op;
+      weights_load = rows->op;
     } else if (sequence->parameter != activation) {
       return;
     }
@@ -1094,12 +1135,16 @@ static void loom_launch_recognize_loop_contraction(
                          : 0;
   summary->has_loop_contraction = true;
   summary->contraction_row_varying = row_varying;
+  summary->contraction_coordinate_args = loom_launch_load_argument_dependencies(
+      module, body_block, weights_load);
   summary->contraction_cooperative = cooperative;
   summary->contraction_activation_lane_indexed = activation_lane_indexed;
   summary->contraction_left_parameter = activation;
   summary->contraction_right_parameter = weights;
+  // A loop inside another loop is still a contraction of the body, but the
+  // fused-loop builder walks the body block to find it.
   summary->contraction_loop_ordinal =
-      loom_launch_op_ordinal(body_block, loop_op);
+      top_level ? loom_launch_op_ordinal(body_block, loop_op) : UINT32_MAX;
   summary->contraction_load_ordinal = activation_load_ordinal;
   summary->contraction_lower = summary->contraction_count_known ? from : 0;
   summary->contraction_step = summary->contraction_count_known ? by : 0;
@@ -1228,6 +1273,34 @@ static bool loom_launch_is_float_typed(const loom_module_t* module,
                                        loom_value_id_t value) {
   return loom_scalar_type_is_float(
       loom_type_element_type(loom_module_value_type(module, value)));
+}
+
+// The bits of the entry arguments |value| descends from through pure
+// operations.
+static uint32_t loom_launch_argument_dependencies(
+    const loom_module_t* module, const loom_block_t* body_block,
+    loom_value_id_t value, uint8_t depth) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return 0;
+  }
+  uint16_t argument = UINT16_MAX;
+  if (loom_kernel_launch_graph_value_in_block(body_block, value, &argument)) {
+    return argument < 32 ? 1u << argument : 0;
+  }
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (!def || def->region_count != 0 ||
+      !iree_all_bits_set(loom_op_effective_traits(module, def),
+                         LOOM_TRAIT_PURE)) {
+    return 0;
+  }
+  uint32_t mask = 0;
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    mask |= loom_launch_argument_dependencies(module, body_block, operands[i],
+                                              (uint8_t)(depth - 1));
+  }
+  return mask;
 }
 
 // True when |value| is, or descends through the operations that only move a
@@ -1386,6 +1459,9 @@ static bool loom_launch_is_integer_to_float(const loom_op_t* op) {
   }
 }
 
+static loom_value_id_t loom_launch_lane_source(const loom_module_t* module,
+                                               loom_value_id_t value);
+
 // Follows a decoded value through the operations that only move it to the
 // multiplies that consume it, and records their scales. A multiply whose
 // every operand descends from the value has no scale to record.
@@ -1404,6 +1480,26 @@ static void loom_launch_record_scale_uses(const loom_module_t* module,
     const loom_op_t* user =
         loom_use_user_op(loom_value_uses(result)[use_index]);
     if (!user || user->result_count == 0 || user->operand_count == 0) {
+      continue;
+    }
+    // A converted lane that becomes a term of a dot carries its scale at the
+    // dot's end: a product with a lane of another vector, or a fused
+    // multiply-add taking it as a factor, passes the walk on.
+    if (loom_scalar_mulf_isa(user) && user->operand_count == 2 &&
+        loom_launch_lane_source(module, loom_op_const_operands(user)[0]) !=
+            LOOM_VALUE_ID_INVALID &&
+        loom_launch_lane_source(module, loom_op_const_operands(user)[1]) !=
+            LOOM_VALUE_ID_INVALID) {
+      loom_launch_record_scale_uses(
+          module, loom_op_const_results(user)[0], (uint8_t)(depth - 1),
+          summary);
+      continue;
+    }
+    if (loom_scalar_fmaf_isa(user) && user->operand_count == 3 &&
+        loom_op_const_operands(user)[2] != decoded) {
+      loom_launch_record_scale_uses(
+          module, loom_op_const_results(user)[0], (uint8_t)(depth - 1),
+          summary);
       continue;
     }
     if (user->operand_count == 2 &&
@@ -3069,6 +3165,188 @@ static uint32_t loom_launch_count_selection_chains(
   return chains;
 }
 
+// The vector a lane of which |value| is, through one extraction, or
+// INVALID when it is no lane.
+static loom_value_id_t loom_launch_lane_source(const loom_module_t* module,
+                                               loom_value_id_t value) {
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  return def && loom_vector_extract_isa(def) ? loom_op_const_operands(def)[0]
+                                             : LOOM_VALUE_ID_INVALID;
+}
+
+// True when a user of |value| continues a product chain from it: a fused
+// multiply-add taking it as the addend, or an add of it and a product.
+static bool loom_launch_continues_dot_chain(const loom_module_t* module,
+                                            loom_value_id_t value) {
+  const loom_value_t* definition = loom_module_value(module, value);
+  for (uint32_t use_index = 0; definition && use_index < definition->use_count;
+       ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(definition)[use_index]);
+    if (!user) {
+      continue;
+    }
+    const loom_value_id_t* operands = loom_op_const_operands(user);
+    if (loom_scalar_fmaf_isa(user) && operands[2] == value) {
+      return true;
+    }
+    if (loom_scalar_addf_isa(user) && user->operand_count == 2) {
+      const loom_value_id_t other = operands[0] == value ? operands[1]
+                                                        : operands[0];
+      const loom_op_t* other_def =
+          loom_launch_defining_op(loom_module_value(module, other));
+      if (other_def && loom_scalar_mulf_isa(other_def)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Splits one term of a product chain into its two lanes. A fused
+// multiply-add names them; an add names a product and the term before.
+static bool loom_launch_dot_chain_term(const loom_module_t* module,
+                                       const loom_op_t* op,
+                                       loom_value_id_t* out_left,
+                                       loom_value_id_t* out_right,
+                                       loom_value_id_t* out_before) {
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  if (loom_scalar_fmaf_isa(op) && op->operand_count == 3) {
+    *out_left = operands[0];
+    *out_right = operands[1];
+    *out_before = operands[2];
+    return true;
+  }
+  if (loom_scalar_addf_isa(op) && op->operand_count == 2) {
+    const loom_op_t* product =
+        loom_launch_defining_op(loom_module_value(module, operands[0]));
+    const bool first = product && loom_scalar_mulf_isa(product);
+    const loom_op_t* other_def =
+        loom_launch_defining_op(loom_module_value(module, operands[1]));
+    if (!first && !(other_def && loom_scalar_mulf_isa(other_def))) {
+      return false;
+    }
+    const loom_value_id_t product_value = first ? operands[0] : operands[1];
+    const loom_op_t* product_def =
+        loom_launch_defining_op(loom_module_value(module, product_value));
+    const loom_value_id_t* lanes = loom_op_const_operands(product_def);
+    *out_left = lanes[0];
+    *out_right = lanes[1];
+    *out_before = first ? operands[1] : operands[0];
+    return true;
+  }
+  return false;
+}
+
+// Recognizes an unrolled dot ending at |top|, the last of a chain of fused
+// multiply-adds or adds of products: every term is a product of a lane of
+// one vector and the corresponding lane of another, down to the first
+// product of two lanes. Records the chain.
+static void loom_launch_record_dot_chain(loom_launch_summary_context_t* context,
+                                         const loom_op_t* top) {
+  const loom_module_t* module = context->module;
+  if ((!loom_scalar_fmaf_isa(top) && !loom_scalar_addf_isa(top)) ||
+      loom_launch_continues_dot_chain(module, loom_op_const_results(top)[0])) {
+    return;
+  }
+  loom_value_id_t weights = LOOM_VALUE_ID_INVALID;
+  loom_value_id_t activation = LOOM_VALUE_ID_INVALID;
+  uint32_t terms = 0;
+  const loom_op_t* cursor = top;
+  while (terms < 64) {
+    loom_value_id_t left, right, before;
+    if (!loom_launch_dot_chain_term(module, cursor, &left, &right, &before)) {
+      return;
+    }
+    const loom_value_id_t left_source = loom_launch_lane_source(module, left);
+    const loom_value_id_t right_source =
+        loom_launch_lane_source(module, right);
+    if (left_source == LOOM_VALUE_ID_INVALID ||
+        right_source == LOOM_VALUE_ID_INVALID ||
+        left_source == right_source) {
+      return;
+    }
+    if (terms == 0) {
+      weights = left_source;
+      activation = right_source;
+    } else if (left_source != weights || right_source != activation) {
+      return;
+    }
+    ++terms;
+    const loom_op_t* before_def =
+        loom_launch_defining_op(loom_module_value(module, before));
+    if (!before_def) {
+      return;
+    }
+    if (loom_scalar_mulf_isa(before_def)) {
+      const loom_value_id_t* lanes = loom_op_const_operands(before_def);
+      if (loom_launch_lane_source(module, lanes[0]) != weights ||
+          loom_launch_lane_source(module, lanes[1]) != activation) {
+        return;
+      }
+      ++terms;
+      break;
+    }
+    if (!loom_scalar_fmaf_isa(before_def) &&
+        !loom_scalar_addf_isa(before_def)) {
+      return;
+    }
+    cursor = before_def;
+  }
+  if (terms < 2) {
+    return;
+  }
+  loom_kernel_body_summary_t* summary = context->summary;
+  ++summary->unrolled_dots;
+  // A dot is a dot to the idiom, however it was spelled.
+  ++summary->dots;
+  if (terms > summary->unrolled_dot_terms) {
+    summary->unrolled_dot_terms = terms;
+  }
+  const loom_op_t* weights_def =
+      loom_launch_defining_op(loom_module_value(module, weights));
+  const loom_op_t* activation_def =
+      loom_launch_defining_op(loom_module_value(module, activation));
+  // The weights are the decoded side; when neither is, the first stays.
+  bool decoded = false;
+  if (loom_launch_is_integer_to_float(weights_def)) {
+    decoded = true;
+  } else if (loom_launch_is_integer_to_float(activation_def)) {
+    decoded = true;
+    const loom_value_id_t swap = weights;
+    weights = activation;
+    activation = swap;
+  }
+  summary->unrolled_dot_decoded += decoded;
+  // The scale, when the dot's result is multiplied straight away.
+  const loom_value_t* result =
+      loom_module_value(module, loom_op_const_results(top)[0]);
+  for (uint32_t use_index = 0; result && use_index < result->use_count;
+       ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(result)[use_index]);
+    if (!user || !loom_scalar_mulf_isa(user) || user->operand_count != 2) {
+      continue;
+    }
+    const loom_value_id_t* operands = loom_op_const_operands(user);
+    const loom_value_id_t scale =
+        operands[0] == loom_op_const_results(top)[0] ? operands[1]
+                                                     : operands[0];
+    switch (loom_launch_scale_kind(module, scale)) {
+      case LOOM_LAUNCH_SCALE_CONSTANT:
+        ++summary->unrolled_dot_scaled_constant;
+        break;
+      case LOOM_LAUNCH_SCALE_LOADED:
+        ++summary->unrolled_dot_scaled_loaded;
+        break;
+      default:
+        break;
+    }
+    break;
+  }
+}
+
 // Records routing: a comparison that heads a selection update, an access at
 // a routed index, and the product of a routed load and a loaded weight
 // inside a loop.
@@ -3077,6 +3355,10 @@ static void loom_launch_record_routing(
   loom_kernel_body_summary_t* summary = context->summary;
   if (loom_launch_is_compare(op)) {
     loom_launch_record_selection(context, op);
+    return;
+  }
+  if (loom_scalar_fmaf_isa(op) || loom_scalar_addf_isa(op)) {
+    loom_launch_record_dot_chain(context, op);
     return;
   }
   if (loom_view_load_isa(op) || loom_vector_load_isa(op) ||
@@ -3345,7 +3627,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
                 module, body_block, op)) {
           summary->has_recurrent_update = true;
         }
-        loom_launch_recognize_loop_contraction(module, body_block, op, summary);
+        loom_launch_recognize_loop_contraction(module, body_block, op,
+                                               block == body_block, summary);
       }
 
       const bool is_loop = loom_scf_for_isa(op) || loom_scf_while_isa(op);
@@ -3460,6 +3743,57 @@ static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
         callee_summary->store_counts_by_parameter[j]);
   }
   loom_kernel_body_summary_t* summary = context->summary;
+  // A contraction inside the callee is the caller's when the caller has none
+  // of its own: its two parameters are placed like any other effect, and a
+  // private staging buffer leaves the weight side unplaced. The loop itself
+  // stays in the callee, so the ordinals the fused-loop builder would use
+  // are not set; the builder refuses bodies that call.
+  if (callee_summary->has_loop_contraction && !summary->has_loop_contraction) {
+    uint16_t left = UINT16_MAX, right = UINT16_MAX;
+    bool left_internal = false, right_internal = false;
+    const bool placed =
+        callee_summary->contraction_left_parameter < operands.count &&
+        callee_summary->contraction_right_parameter < operands.count &&
+        loom_kernel_launch_graph_trace_view_root(
+            module, context->body_block,
+            operands.values[callee_summary->contraction_left_parameter],
+            &left, &left_internal, 0) &&
+        loom_kernel_launch_graph_trace_view_root(
+            module, context->body_block,
+            operands.values[callee_summary->contraction_right_parameter],
+            &right, &right_internal, 0) &&
+        (left_internal || left < summary->parameter_count) &&
+        (right_internal || right < summary->parameter_count);
+    if (placed) {
+      summary->has_loop_contraction = true;
+      summary->contraction_loop_ordinal = UINT32_MAX;
+      summary->contraction_left_parameter = left_internal ? UINT16_MAX : left;
+      summary->contraction_right_parameter =
+          right_internal ? UINT16_MAX : right;
+      summary->contraction_row_varying |=
+          callee_summary->contraction_row_varying;
+      for (uint32_t mask = callee_summary->contraction_coordinate_args; mask;
+           mask &= mask - 1) {
+        const uint32_t argument = (uint32_t)__builtin_ctz(mask);
+        summary->contraction_row_varying |=
+            argument < operands.count &&
+            loom_launch_follows_thread(module, operands.values[argument],
+                                       LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      }
+      summary->contraction_count_known =
+          callee_summary->contraction_count_known;
+      summary->contraction_count = callee_summary->contraction_count;
+      summary->contraction_lower = callee_summary->contraction_lower;
+      summary->contraction_step = callee_summary->contraction_step;
+      summary->contraction_cooperative |=
+          callee_summary->contraction_cooperative;
+      summary->contraction_activation_lane_indexed |=
+          callee_summary->contraction_activation_lane_indexed;
+      summary->contraction_body_straight =
+          callee_summary->contraction_body_straight;
+      summary->contraction_carries = callee_summary->contraction_carries;
+    }
+  }
   summary->loads += callee_summary->loads;
   summary->stores += callee_summary->stores;
   summary->scalar_load_count += callee_summary->scalar_load_count;
@@ -3504,6 +3838,17 @@ static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
   summary->selection_updates += callee_summary->selection_updates;
   summary->selection_chains += callee_summary->selection_chains;
   summary->routed_accumulations += callee_summary->routed_accumulations;
+  // The callee's dots are its own; the caller adds them, the longest chain
+  // and the decoded and scaled counts.
+  summary->unrolled_dots += callee_summary->unrolled_dots;
+  if (callee_summary->unrolled_dot_terms > summary->unrolled_dot_terms) {
+    summary->unrolled_dot_terms = callee_summary->unrolled_dot_terms;
+  }
+  summary->unrolled_dot_decoded += callee_summary->unrolled_dot_decoded;
+  summary->unrolled_dot_scaled_loaded +=
+      callee_summary->unrolled_dot_scaled_loaded;
+  summary->unrolled_dot_scaled_constant +=
+      callee_summary->unrolled_dot_scaled_constant;
   ++summary->calls;
   return true;
 }
@@ -3828,7 +4173,10 @@ static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
   // which reads the same element only when the induction variable alone
   // selects it; a lane-strided activation may stride differently in the
   // two bodies.
-  return p->contraction_count_known && q->contraction_count_known &&
+  return p->calls == 0 && q->calls == 0 &&
+         p->contraction_loop_ordinal != UINT32_MAX &&
+         q->contraction_loop_ordinal != UINT32_MAX &&
+         p->contraction_count_known && q->contraction_count_known &&
          p->contraction_count == q->contraction_count &&
          p->contraction_lower == q->contraction_lower &&
          p->contraction_step == q->contraction_step &&

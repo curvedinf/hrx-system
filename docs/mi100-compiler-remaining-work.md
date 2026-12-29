@@ -793,6 +793,40 @@ test. No end-to-end performance claim is made in this revision.
   nothing is costed by these facts yet, and no speedup has been measured.
   Tests: `//loom/src/loom/transforms/kernel/test:launch_fusion_routing`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 4 contractions through callees and unrolled dots:** the staged Q8
+  GEMV's contraction is not a loop. Its row sums call a block dot per round,
+  and that block dot is straight-line: two staged words decoded to four
+  signed bytes, multiplied against four activation lanes through fused
+  multiply-adds and scaled once by the block's f16 scale. Nothing recognized
+  a straight-line dot, so the kernel read as a row reduction with twelve
+  decoded loads and no contraction. A chain of fused multiply-adds, or of
+  adds of products, whose terms are lanes of two vectors is now an unrolled
+  dot; it counts as a dot to the idiom, the summary keeps its length, and
+  records whether its weights were decoded and whether a loaded or constant
+  scale multiplies its result. A converted lane that becomes a term of a
+  dot carries its scale at the dot's end, so the pipeline's scale is found
+  through the chain. A loop contraction inside a callee is the caller's: the
+  helper's result may be returned rather than stored, its two parameters are
+  placed through the call's operands, and when its weight index reads an
+  argument the caller fills with a launch coordinate the weights follow that
+  coordinate; the loop stays in the callee, so no fused loop is built from
+  it. The staged Q8 GEMV now reads as a quantized contraction with twelve
+  four-term decoded dots scaled by loaded scales and twelve scaled
+  pipelines. A GEMM spelled as nested loops, its contraction inside a row
+  loop, aborted the pass with an internal error when paired, because the
+  builder searched the body block for a loop that sits in another; a nested
+  loop now has no ordinal and the pair co-schedules with its loops apart. On
+  an MI100 the straight-line block dot pair, a miniature of the staged
+  structure with a workgroup window behind a barrier read by a helper, and
+  the helper-loop projections each ran as one combined dispatch and produced
+  bitwise-equal results to references. The long-staged variant streams
+  weights through a loop in the kernel while each product is a callee's dot
+  and the activation slice is held in registers, a shape the contraction
+  model does not fit; complete GEMV and GEMM recognition stays open for it,
+  and no speedup has been measured. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_callees`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 shared-input projection recognition across differing geometry:**
   the classifier, which alone sees both launches' actual arguments, marks a
   horizontal pair as a shared projection when both bodies are lane-varying
