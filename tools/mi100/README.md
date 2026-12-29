@@ -333,7 +333,30 @@ The conventional throughput gate rejects speculative timing fields.
 and accepted drafts per second separately, using only tokens in the timed
 decode interval. It checks that all four ranks report matching counts.
 
-## Historical version 1 results on 2026-12-28
+## Reference coverage
+
+`tools/mi100/reference_coverage.py` audits the standalone external references
+for the major MI100 computational families. It checks that each reference
+source and recorded hardware result exists, that the result retains its
+measurement columns, and that at least one row is present. It does not rerun
+the reference; it protects the evidence trail from silent loss.
+
+| Family | Reference | Recorded result |
+|---|---|---|
+| Quantized GEMV | `q8_reference.hip` | `results/2026-12-28-q8-matched.csv` |
+| Grouped INT8 GEMM | `aiter_reference.hip` | `results/2026-12-28-aiter.csv` |
+| MoE | `moe_reference.py` | `results/2026-12-28-moe.csv` |
+| Attention | `attention_reference.hip` | `results/2026-12-28-attention-max.csv` |
+| Paged attention | `attention_reference.hip` | `results/2026-12-28-attention-source.csv` |
+| Collective all-reduce | `vllm_reference.hip` | `results/2026-12-28-allreduce.csv` |
+
+```bash
+python3 -m tools.mi100.reference_coverage --json \
+  > tools/mi100/results/2026-12-29-reference-coverage.json
+```
+
+The [recorded coverage report](results/2026-12-29-reference-coverage.json)
+passes all six families. Test: `//tools/mi100:reference_coverage_test`.
 
 These are greedy C1 rates in tokens per second at a reported power cap
 of 105 W per card. Each crossover had two fresh servers per mode, using

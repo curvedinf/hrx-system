@@ -1,0 +1,51 @@
+{
+  "families": [
+    {
+      "failures": [],
+      "family": "quantized-gemv",
+      "passed": true,
+      "reference": "tools/mi100/q8_reference.hip",
+      "results": "tools/mi100/results/2026-12-28-q8-matched.csv"
+    },
+    {
+      "failures": [],
+      "family": "grouped-int8-gemm",
+      "passed": true,
+      "reference": "tools/mi100/aiter_reference.hip",
+      "results": "tools/mi100/results/2026-12-28-aiter.csv"
+    },
+    {
+      "failures": [],
+      "family": "moe",
+      "passed": true,
+      "reference": "tools/mi100/moe_reference.py",
+      "results": "tools/mi100/results/2026-12-28-moe.csv"
+    },
+    {
+      "failures": [],
+      "family": "attention",
+      "passed": true,
+      "reference": "tools/mi100/attention_reference.hip",
+      "results": "tools/mi100/results/2026-12-28-attention-max.csv"
+    },
+    {
+      "failures": [],
+      "family": "paged-attention",
+      "passed": true,
+      "reference": "tools/mi100/attention_reference.hip",
+      "results": "tools/mi100/results/2026-12-28-attention-source.csv"
+    },
+    {
+      "failures": [],
+      "family": "collective-allreduce",
+      "passed": true,
+      "reference": "tools/mi100/vllm_reference.hip",
+      "results": "tools/mi100/results/2026-12-28-allreduce.csv"
+    }
+  ],
+  "family_count": 6,
+  "format": "loom.mi100.reference_coverage.v0",
+  "passed": true,
+  "passed_family_count": 6,
+  "root": "."
+}

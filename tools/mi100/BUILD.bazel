@@ -311,6 +311,25 @@ iree_py_test(
     deps = [":device_qualification"],
 )
 
+iree_py_library(
+    name = "reference_coverage",
+    srcs = ["reference_coverage.py"],
+)
+
+iree_py_binary(
+    name = "reference_coverage_tool",
+    srcs = ["reference_coverage.py"],
+    main = "reference_coverage.py",
+    deps = [":reference_coverage"],
+)
+
+iree_py_test(
+    name = "reference_coverage_test",
+    srcs = ["reference_coverage_test.py"],
+    main = "reference_coverage_test.py",
+    deps = [":reference_coverage"],
+)
+
 iree_py_test(
     name = "compiler_attribution_test",
     srcs = ["compiler_attribution_test.py"],
@@ -447,6 +466,7 @@ test_suite(
         ":kernel_tuning_test",
         ":memory_delta_test",
         ":q8_products_test",
+        ":reference_coverage_test",
         ":served_experiment_test",
         ":tune_fusion_test",
         ":tune_kernel_test",

@@ -35,6 +35,13 @@ test. No end-to-end performance claim is made in this revision.
   the capture command and the 32/64-byte request caveat are in
   `tools/mi100/README.md#hardware-counter-capture`. Test:
   `//tools/mi100:hardware_counters_test`.
+- **Phase 2 reference coverage:** `tools/mi100/reference_coverage.py` audits
+  the standalone references and recorded hardware results for quantized GEMV,
+  grouped INT8 GEMM, MoE, attention, paged attention and collective all-reduce.
+  It checks each reference source and result file, its measurement columns and
+  at least one data row; the report is recorded in
+  `tools/mi100/results/2026-12-29-reference-coverage.json`. Test:
+  `//tools/mi100:reference_coverage_test`.
 - **Phase 2 dispatch geometry:** `tools/mi100/dispatch_delta.py` preserves
   profiler event metadata, resolves native aliases and direct and indirect
   dispatches, classifies dynamic launch geometry and summarizes repeated
@@ -239,7 +246,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **42 of 239 task items checked**, 197
+Checklist status after this revision: **43 of 239 task items checked**, 196
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -295,7 +302,7 @@ analysis remains conservative on more complicated programs.
 - [x] Comprehensive generated-instruction breakdowns.
 - [x] Actual DRAM traffic and cache-hit measurements using hardware counters.
 - [x] Accurate dynamic dispatch geometry attribution.
-- [ ] Comparable external references for every major computational family.
+- [x] Comparable external references for every major computational family.
 - [ ] Automated qualification against both deployment tracks.
 - [x] Larger sample sizes and statistical confidence reporting.
 
