@@ -9,6 +9,22 @@ need broader integration or hardware qualification.
 The largest outstanding work is **automatic computational optimization,
 adaptive kernel generation, whole-region planning, and distributed execution**.
 
+**Revision 2026-12-29 — int8-aiter integration first.** The hand-tuned MI100
+kernels of the sibling
+[int8-aiter](../../int8-aiter) fork of ROCm's AITER reach a depth of
+optimization in the dense cores — matrix products, attention, packed experts,
+collectives — that a launch-level auto-fuser will not reproduce in most
+cases, and the served graph already loses most of its time in exactly those
+cores. The remaining work is therefore reorganized around adopting them:
+collect the graph, pick out the regions an int8-aiter kernel can implement,
+and adopt those first, while automatic fusion concentrates on the glue
+around the adopted kernels and automatic generation on the regions no
+kernel covers. Part 0 below is the new priority; the measured hotspots, the
+implementation order and the affected phases are reworked to match. The
+decision follows the Loom agent guide, under which a reference
+implementation supplies the instruction mix, data-reuse policy and
+performance baseline a workstream starts from, never accuracy requirements
+of its own.
 ## Implementation progress (2026-12-28)
 
 The following work landed after the checklist above was written. Each
@@ -1090,13 +1106,17 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **78 of 239 task items checked**, 161
-open. The remaining items need deeper compiler or runtime integration, or
-hardware measurements that CPU builds cannot supply. The largest gaps are 3+
-operation and shared-projection fusion, LDS and subgroup exchange,
-whole-region dependency planning, persistent and device-side execution,
-distributed collective generation, and the end-to-end 400/4,000 tok/s
-qualification gates.
+Checklist status after this revision: **78 of 256 task items checked**, 178
+open. Part 0 adds 17 items for the int8-aiter integration, which is now the
+priority: a qualified int8-aiter kernel is adopted by default where it exists,
+the custom all-reduce and, once qualified, the unified attention among them
+with their calibrated accuracy trade-offs accepted as the workload's numerics,
+and microbenchmarks run at graph compile only where that default is in doubt.
+The remaining items need deeper compiler or runtime integration, or hardware
+measurements that CPU builds cannot supply. The largest gaps are 3+ operation
+and shared-projection fusion, LDS and subgroup exchange, whole-region
+dependency planning, persistent and device-side execution, distributed
+collective generation, and the end-to-end 400/4,000 tok/s qualification gates.
 
 ## Current performance gap
 
@@ -1119,6 +1139,114 @@ cold-prefill gain included opt-in peer-memory placement. Each final
 comparison used two fresh servers per arm in A–B–B–A order. The
 [final compiler replay](../tools/mi100/README.md#final-compiler-replay)
 records all five rates and compilation measurements for both packages.
+
+## Part 0 — int8-aiter kernel integration
+
+### Phase 0. Adopt the MI100 kernels of int8-aiter
+
+**Status — Priority, not started**
+
+[int8-aiter](../../int8-aiter) is a downstream fork of
+[ROCm/aiter](https://github.com/ROCm/aiter) with one purpose: making
+AITER's inference path run correctly and fast on MI100 (gfx908, CDNA1),
+which upstream does not support. It tracks upstream by merges, and its
+gfx908 op tests verify the kernels the serving stack calls:
+
+| Kernel family | What is verified on MI100 |
+|---|---|
+| INT8 W8A8 GEMM | Composable Kernel instances; 1.8× at M = 64 to 6.8× at M = 8 faster than vLLM's Triton W8A8 path against a dequantized reference at mean relative error ~1.8e-4. Accepts per-token activation scales `[M, 1]` and per-channel weight scales `[N, 1]`, fp32; blockwise scales are not supported by these instances. |
+| Norm and quantization | A dual-output RMSNorm with a GS128 INT8 quantizer. |
+| Packed experts | A packed-expert MoE path: route tiles, an expert cache over packed IQ2 weights, a dense cache, single-launch resident-expert prefill, and a combine that fuses the route product and reduction. |
+| Custom all-reduce | A four-rank custom all-reduce hardened for graph capture, with fused all-reduce, RMSNorm and INT8 quantization. |
+
+Beyond the tests, its recent commits are MI100 attention work — a q4
+attention prefill kernel over full MFMA tiles, and a unified 2D/3D
+attention with staged pipelining, written through FlyDSL — which is
+emerging rather than verified: no gfx908 op test pins it yet.
+
+**Default-adopted kernels.** The fork calibrates some kernels for speed at
+a small, measured cost in accuracy. Those trade-offs are accepted as the
+workload's numerics for the regions they serve — an owner's decision under
+the Loom guide, where numerical acceptance comes from the workload and not
+from a competitor's errors or a convenient tolerance — and these kernels
+are adopted by default:
+- **The custom all-reduce**, with its fused norm and quantization, verified
+  on four MI100s and hardened for graph capture. All-reduce is the largest
+  measured decode cost.
+- **The unified attention**, once its one-time gfx908 qualification passes;
+  its recent commits are MI100 work but no gfx908 op test pins it yet.
+
+Accepting a calibrated trade-off is not accepting a defect. Before use,
+each default-adopted kernel passes a differential check against the fork's
+own qualified results; the accuracy it gives up is recorded; and the
+end-to-end gate of the serving stack, the KLD boot check and the iso-bench
+protocol, remains the final arbiter. Default-adopted kernels are not
+microbenchmarked against Loom's candidates except for the record.
+
+**The division of labor.** An int8-aiter kernel is adopted as a provider
+for the idiom it implements, and the compiler selects it as it selects a
+generated kernel. A native kernel is body-blind to launch fusion, so an
+epilogue cannot be fused into one; the gains fusion would have made across
+that boundary must come from the fork's own fused variants, which is why
+patterns that map to a fused op — norm with quantization, all-reduce with
+norm and quantization, the packed experts — rank above those that map to a
+single op. Launch fusion keeps the regions around the adopted kernels.
+
+**Decisions the integration needs.** The scale contract is the first: the
+production decode path is Q8_0, an f16 scale per 32 weights, where the
+verified GEMM takes per-channel weight scales; adopting it for the
+projections means re-quantizing weights, waiting for blockwise epilogue
+variants the fork lists as unwritten, or keeping Loom's generated GEMV,
+which already beat the fastest tested HIP reference on four of eight
+shapes. The weight format of the packed experts (IQ2) against the deployed
+MXFP4 experts is the second. Selection must be shape-aware rather than
+unconditional — a tuned GEMM library kernel often loses to a fused GEMV at
+decode's M of 1 to 16 — and every candidate region carries the cost of the
+adapters that feed a kernel its layout: transposes, padding and
+re-quantization can spend what the kernel saves.
+
+#### Inventory and decisions
+- [ ] Region coverage inventory of the production command programs against the int8-aiter op set.
+- [ ] Scale-contract reconciliation per region: per-channel INT8 against block-scaled Q8_0, and weight re-quantization where a kernel is adopted.
+- [ ] Adapter cost accounting for every candidate region: layouts, transposes and re-quantization.
+#### Build and packaging
+- [ ] A gfx908-only build profile of int8-aiter with a pinned, recorded artifact set; the fork's full build takes about six hours and its pruning plan is unimplemented.
+- [ ] Native-source packaging of int8-aiter code objects with their launch contracts in the kernel library.
+- [ ] An independent numerical oracle for every adopted kernel.
+#### Selection
+- [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.
+
+**Selection policy.** A qualified int8-aiter kernel is expected to win its
+region whenever it exists: its cores are tuned to a depth generated kernels
+will not reach, and the measured hotspots are those cores. So it is adopted
+by default, without a measurement, whenever its input layouts need no
+adapters. The microbenchmark is kept as a bounded check where the default is
+in doubt, and as the measured record of the gap that Loom's generation is
+held to. It runs at graph compile, for the slot's shape class, only for:
+- **Decode's small M.** At M of 1 to 16 a fused GEMV is bandwidth-bound on
+  the weights and can beat a tiled GEMM, above all when it fuses an epilogue
+  the native kernel cannot; Loom's GEMV already beat the fastest tested HIP
+  reference on four of eight shapes. The crossover is measured once per
+  node.
+- **Regions with adapters.** Transposes, padding or re-quantization in front
+  of a kernel can spend what it saves; the region is timed with them.
+- **The record.** Each adopted kernel's timing and instruction mix against
+  Loom's best candidate is the oracle evidence the Loom guide requires of a
+  tuning task.
+
+A slot is a region of the graph with a recognized idiom, and Loom's fused
+product is the candidate beside the unfused and the native kernel.
+- [ ] A persistent cache of results keyed by the region's structural hash, shape class and target, so a slot is measured once per node and the compile cost stays bounded: natives are prebuilt, and at most the two highest-prior Loom candidates are compiled.
+- [ ] A measurement protocol that survives MI100 clock ramp and microsecond decode kernels: warm-up, interleaved repetitions, a median or minimum over enough launches, and a noise floor below which the default stands.
+- [ ] Every provider qualified before it may be adopted or compete: a generated or HIP kernel against its independent oracle within the workload's error envelope, and a default-adopted calibrated kernel by a differential check against the fork's own qualified results. A faster kernel that misses the envelope is not a candidate, and a weight re-quantization that changes the model's accuracy is a quality decision, not a speed contest.
+- [ ] The one-time gfx908 qualification of the unified attention: the differential check against the fork's reference, its accuracy recorded, then the default.
+- [ ] The calibrated accuracy trade-off of each default-adopted kernel recorded as the workload's accepted numerics.
+- [ ] A compile without a device adopts the default and otherwise falls back to the recorded tables and then to provider priority, keeping the offline path deterministic.
+- [ ] Region-level replacement of multi-dispatch regions by one fused int8-aiter op: norm with quantization, all-reduce with norm and quantization, the packed experts.
+- [ ] Adoption of the custom all-reduce in the TP4 decode path with graph-capture-safe buffers.
+#### Oracle use
+- [ ] The instruction mix, tile sizes, data-reuse policy and timing of each adopted kernel recorded as oracle evidence for the generated alternative.
+- [ ] The FlyDSL and Triton sources of the fork used as algorithmic evidence for Loom's attention, MoE and GEMM generation.
 
 ## Part I — Compiler infrastructure
 
@@ -1182,7 +1310,9 @@ planned computational provider architecture remains open.
 - [x] Scatter, routing and top-k recognition.
 - [x] Recurrent state-update recognition.
 - [ ] Distributed collective recognition.
-- [ ] Multiple competing executable providers per computational idiom.
+- [ ] Multiple competing executable providers per computational idiom. This is
+  the mechanism Phase 0 adopts int8-aiter kernels through, and it is now
+  priority work.
 - [x] Equivalent-opportunity testing for independently authored programs.
 
 ### Phase 5. Profitability planner
@@ -1203,7 +1333,8 @@ hardware captures.
 - [x] Synchronization and communication costing.
 - [x] Execution-frequency-weighted decisions.
 - [ ] Multi-operation and independent-branch selection.
-- [ ] Automated calibration from hardware measurements.
+- [ ] Automated calibration from hardware measurements, through the
+  compile-time microbenchmarks of Part 0.
 
 ### Phase 6. Register-level producer-consumer fusion
 
@@ -1342,7 +1473,8 @@ hardware-qualifying those capabilities.
 - [ ] Multi-output matrix operations.
 - [ ] Specialized matrix tails.
 - [ ] Adaptive small-batch and irregular-shape implementations.
-- [ ] Hardware-derived selection tables.
+- [ ] Hardware-derived selection tables, recorded from the compile-time
+  microbenchmarks of Part 0.
 
 ## Part IV — Workload-driven compiler capabilities
 
@@ -1353,6 +1485,11 @@ hardware-qualifying those capabilities.
 The matched Q8 benchmark shows approximately **1% geometric-mean
 improvement** from the recent compiler changes. Loom beat the fastest
 tested HIP reference on four of eight shapes.
+
+**int8-aiter candidate:** the fork's verified INT8 W8A8 GEMM (Part 0). Its
+per-channel scale contract differs from the deployed Q8_0 blocks, and the
+measured crossover favours a fused GEMV at small M, so the choice is
+per shape class once Phase 0 settles the contract.
 
 - [ ] General activation reuse across output rows.
 - [ ] Optimized weight-streaming schedules.
@@ -1376,6 +1513,11 @@ win at different token counts. Loom still needs to discover and generate
 those alternatives automatically. The affine INT4 reference and the
 deployed MXFP4 experts require separate crossover measurements.
 
+**int8-aiter candidate:** the fork's packed-expert path — route tiles, an
+expert cache, resident-expert prefill and a fused combine — verified on
+IQ2 weights (Part 0). The deployed MXFP4 format needs adapters or its own
+instances, which the inventory decides.
+
 - [ ] General sparse execution recognition.
 - [ ] Live-row compaction.
 - [ ] Whole-dispatch empty-work elimination.
@@ -1396,6 +1538,12 @@ deployed MXFP4 experts require separate crossover measurements.
 The recurrent-state microbenchmarks achieved approximately **3.7×**
 improvement. The complete production recurrent and attention transformations
 remain outstanding.
+
+**int8-aiter default:** the fork's unified 2D/3D attention, with a q4
+prefill kernel over MFMA tiles, is adopted by default once its one-time
+gfx908 qualification passes (Part 0); no gfx908 op test pins it yet. Its
+calibrated accuracy trade-off is accepted as the workload's numerics, and
+its schedules are algorithmic evidence for the generation items below.
 
 #### Recurrent computation
 
@@ -1473,6 +1621,13 @@ Loom host-coherent implementation took **659.83 µs**. Placement and
 algorithm differences both contribute to that gap. The comparison does
 not predict the serving gain over Loom's opt-in peer placement.
 
+**int8-aiter default:** the fork's custom all-reduce, verified on four
+MI100s and hardened for graph capture, with a fused all-reduce, RMSNorm
+and INT8 quantization, is adopted by default (Part 0). All-reduce is the
+largest measured decode cost, so its adoption is first among the
+collectives, and the compiler's work turns to the placement and scheduling
+around it.
+
 #### Compiler
 
 - [ ] Sharding-aware dependency analysis.
@@ -1537,7 +1692,8 @@ schedules remains incomplete.
 - [x] Memory layout and placement tuning.
 - [x] Collective algorithm tuning.
 - [x] Hardware-derived cost coefficients.
-- [ ] General validated tuning tables consumed directly by the JIT.
+- [ ] General validated tuning tables consumed directly by the JIT: the seed
+  and offline fallback of the compile-time microbenchmarks in Part 0.
 - [x] Deterministic fallback for unseen workload classes.
 
 ### Phase 22. Diagnostics and regression prevention
@@ -1592,21 +1748,34 @@ Collective durations include rank waiting. The measured submissions showed
 no overlap. The three largest operations in each graph already exceed
 the entire latency budget for that graph.
 
+Mapped to the int8-aiter fork (Part 0), the same operations have these
+candidates and these obstacles:
+
+| Measured operation | int8-aiter candidate | What decides the adoption |
+|---|---|---|
+| All-reduce, 1.425 ms | The custom all-reduce with fused norm and quantization, verified on four GPUs | Graph-capture-safe buffers in the decode path; Loom's opt-in peer placement is the baseline to beat |
+| Tiled Q8 GEMV, 0.921 ms | The verified INT8 W8A8 GEMM | The scale contract: per-channel against Q8_0 blocks of 32, and the crossover against Loom's GEMV at small M |
+| Grouped MXFP4 GEMV, 0.832 ms | The packed-expert path, verified on IQ2 weights | The weight format: MXFP4 against IQ2, and the adapters between them |
+| Prefill grouped MXFP4 matrix multiplication, 64.436 ms | The GEMM, and the attention prefill kernels once they qualify | The scale contract and the weight format |
+| Prefill large all-reduce, 54.827 ms | The custom all-reduce | The same as decode |
+| Prefill chunked recurrence, 39.161 ms | None verified; the fork carries GDN modules untested on gfx908 | Stays with automatic generation |
+
 ## Recommended remaining implementation order
 
 | Priority | Work | Phases |
 |---|---|---|
-| P0 | Direct XGMI collectives and communication scheduling | 19 |
-| P0 | Quantized GEMV generation and adaptive execution geometry | 14 |
+| P0 | int8-aiter integration: the coverage inventory, the scale-contract decision, packaging, providers and oracle evidence | 0 |
+| P0 | Competing providers per idiom: a qualified int8-aiter kernel by default, measured where the default is in doubt | 4, 0 |
+| P0 | Collectives: the custom all-reduce with fused norm and quantization by default; placement and scheduling around it | 19, 0 |
+| P0 | Quantized GEMV: adopt the int8-aiter GEMM where the scale contract allows; generate the rest from its evidence | 14 |
+| P0 | MoE and attention: the unified attention by default once qualified and the packed-expert kernels as they qualify; generate alternatives from their evidence | 15, 16, 0 |
+| P0 | Fusion of the glue around adopted kernels: epilogues, elementwise chains and decode boundaries | 4–8 |
 | P0 | Whole-region planning and dispatch elimination | 17, 18 |
-| P0 | General computational fusion and intermediate elimination | 4–8 |
-| P0 | Adaptive grouped MXFP4 and sparse execution | 13, 15 |
-| P1 | Recurrent and attention algorithm generation | 16 |
-| P1 | MFMA pipeline and matrix tiling improvements | 13 |
+| P1 | Matrix and contraction generation beyond the adopted kernels | 13 |
 | P1 | Register allocation, scheduling and memory hierarchy | 9–12 |
 | P1 | Automatic schedule generation and hardware tuning | 21 |
 | P2 | Persistent execution and advanced decoding | 20 |
-| Continuous | Measurement, correctness and regression prevention | 1–3, 22 |
+| Continuous | Measurement, correctness and regression prevention | 1–3, 22, 0 |
 
 ## Evidence
 
@@ -1619,6 +1788,9 @@ the entire latency budget for that graph.
 - [Four-GPU collective comparisons](../tools/mi100/results/2026-12-28-allreduce.csv)
 - [MoE reference comparisons](../tools/mi100/results/2026-12-28-moe.csv)
 - [Paged attention reference and diagnostic results](../tools/mi100/README.md#paged-int8-attention-on-gfx908)
+- [int8-aiter fork: purpose, verified kernels and known limits](../../int8-aiter/README.md)
+- [int8-aiter gfx908 build plan](../../int8-aiter/GFX908_BUILD_PLAN.md)
+- [int8-aiter gfx908 op tests](../../int8-aiter/op_tests)
 
 The original plan is still substantially unfinished. The compiler now has
 useful foundations, several demonstrated optimizations, and much better
