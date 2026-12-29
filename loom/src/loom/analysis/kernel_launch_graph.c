@@ -132,6 +132,9 @@ static bool loom_launch_projection_source(const loom_op_t* def,
                                           loom_value_id_t value,
                                           loom_value_id_t* out_source);
 
+static uint32_t loom_launch_op_ordinal(const loom_block_t* block,
+                                       const loom_op_t* op);
+
 static uint64_t loom_launch_canonical_op_hash(loom_launch_canonical_hash_t* map,
                                               const loom_op_t* op,
                                               uint8_t depth) {
@@ -882,6 +885,8 @@ static void loom_launch_recognize_loop_contraction(
   uint16_t activation = UINT16_MAX;
   uint16_t weights = UINT16_MAX;
   bool row_varying = false;
+  uint32_t activation_load_ordinal = 0;
+  const loom_op_t* activation_load = NULL;
   for (uint16_t i = 0; i < carries; ++i) {
     loom_value_id_t left = LOOM_VALUE_ID_INVALID;
     loom_value_id_t right = LOOM_VALUE_ID_INVALID;
@@ -905,14 +910,17 @@ static void loom_launch_recognize_loop_contraction(
         weights_second ? &first : &second;
     const loom_launch_contraction_load_t* rows =
         weights_second ? &second : &first;
-    // Several carried values must contract the same two sequences, as two
-    // rows of one weight matrix do.
+    // Several carried values must contract the same activation; each may
+    // read its own weight matrix, as a fused loop's accumulators do. The
+    // weight parameter recorded is the first carry's.
     if (i == 0) {
       activation = sequence->parameter;
       weights = rows->parameter;
       row_varying = first_row || second_row;
-    } else if (sequence->parameter != activation ||
-               rows->parameter != weights) {
+      activation_load_ordinal =
+          loom_launch_op_ordinal(loop_entry, sequence->op);
+      activation_load = sequence->op;
+    } else if (sequence->parameter != activation) {
       return;
     }
     if (!loom_launch_reaches_parameter_store(module, body_block,
@@ -939,10 +947,82 @@ static void loom_launch_recognize_loop_contraction(
           ((uint64_t)(to - from) + (uint64_t)by - 1) / (uint64_t)by;
     }
   }
+  const int64_t from =
+      lower && loom_index_constant_isa(lower)
+          ? loom_attr_as_i64(loom_index_constant_value(lower))
+          : 0;
+  const int64_t by = step && loom_index_constant_isa(step)
+                         ? loom_attr_as_i64(loom_index_constant_value(step))
+                         : 0;
   summary->has_loop_contraction = true;
   summary->contraction_row_varying = row_varying;
   summary->contraction_left_parameter = activation;
   summary->contraction_right_parameter = weights;
+  summary->contraction_loop_ordinal =
+      loom_launch_op_ordinal(body_block, loop_op);
+  summary->contraction_load_ordinal = activation_load_ordinal;
+  summary->contraction_lower = summary->contraction_count_known ? from : 0;
+  summary->contraction_step = summary->contraction_count_known ? by : 0;
+  summary->contraction_carries = carries;
+  const loom_type_t loaded =
+      loom_module_value_type(module, loom_op_const_results(activation_load)[0]);
+  uint32_t elements = 1;
+  if (loom_type_is_vector(loaded)) {
+    uint64_t count = 0;
+    if (!loom_type_static_element_count(loaded, &count) ||
+        count > UINT32_MAX) {
+      elements = 0;
+    } else {
+      elements = (uint32_t)count;
+    }
+  }
+  const uint32_t bits = (uint32_t)loom_scalar_type_bitwidth(
+      loom_type_element_type(loaded));
+  summary->contraction_activation_bytes =
+      bits % 8 == 0 && elements <= UINT32_MAX / (bits / 8)
+          ? elements * (bits / 8)
+          : 0;
+  // A loop body that is straight-line and free of effects beyond its loads.
+  bool straight = true;
+  loom_op_t* body_op = NULL;
+  loom_block_for_each_op((loom_block_t*)loop_entry, body_op) {
+    if (loom_scf_yield_isa(body_op)) {
+      continue;
+    }
+    if (body_op->region_count != 0) {
+      straight = false;
+      break;
+    }
+    if (loom_view_load_isa(body_op) || loom_vector_load_isa(body_op)) {
+      continue;
+    }
+    const loom_trait_flags_t traits =
+        loom_op_effective_traits(module, body_op);
+    if (iree_any_bit_set(traits,
+                         LOOM_TRAIT_READS_MEMORY | LOOM_TRAIT_WRITES_MEMORY |
+                             LOOM_TRAIT_UNKNOWN_EFFECTS |
+                             LOOM_TRAIT_NON_DETERMINISTIC |
+                             LOOM_TRAIT_MEMORY_FENCE | LOOM_TRAIT_CONVERGENT |
+                             LOOM_TRAIT_OBSERVABLE_EFFECT)) {
+      straight = false;
+      break;
+    }
+  }
+  summary->contraction_body_straight = straight;
+}
+
+// The position of |op| among the live operations of its block.
+static uint32_t loom_launch_op_ordinal(const loom_block_t* block,
+                                       const loom_op_t* op) {
+  uint32_t ordinal = 0;
+  loom_op_t* cursor = NULL;
+  loom_block_for_each_op((loom_block_t*)block, cursor) {
+    if (cursor == op) {
+      break;
+    }
+    ++ordinal;
+  }
+  return ordinal;
 }
 
 static bool loom_kernel_launch_graph_op_is_atomic(const loom_op_t* op) {
@@ -2521,6 +2601,32 @@ static bool loom_launch_endpoint_argument_equal(
              second->arguments.values[consumer->parameter];
 }
 
+// True when the two contractions of a shared projection may run as one loop:
+// the same workgroup geometry, so each lane computes the same row of both,
+// and loops of the same constant bounds, step and number of carried values
+// whose bodies are straight-line and only load and compute.
+static bool loom_launch_loops_fuse(const loom_kernel_launch_site_t* first,
+                                   const loom_kernel_launch_site_t* second,
+                                   const loom_target_workgroup_size_t* a,
+                                   const loom_target_workgroup_size_t* b) {
+  const loom_kernel_body_summary_t* p = &first->body;
+  const loom_kernel_body_summary_t* q = &second->body;
+  // The loops may carry different numbers of values, as a loop that already
+  // fused two projections carries two accumulators; the fused loop carries
+  // them all, within what a candidate can bind.
+  return p->contraction_count_known && q->contraction_count_known &&
+         p->contraction_count == q->contraction_count &&
+         p->contraction_lower == q->contraction_lower &&
+         p->contraction_step == q->contraction_step &&
+         (uint32_t)p->contraction_carries + q->contraction_carries <=
+             LOOM_KERNEL_FUSION_MAX_FORWARDS &&
+         p->contraction_body_straight && q->contraction_body_straight &&
+         a->x == b->x && a->y == b->y && a->z == b->z &&
+         first->workgroup_count.x == second->workgroup_count.x &&
+         first->workgroup_count.y == second->workgroup_count.y &&
+         first->workgroup_count.z == second->workgroup_count.z;
+}
+
 // True when two independent contractions are projections of one activation:
 // each reads it as the sequence indexed by the induction variable alone, the
 // two read the same actual argument, and they reduce the same dimension.
@@ -3008,6 +3114,10 @@ void loom_kernel_launch_classify_pair(
       out->exchange = LOOM_KERNEL_EXCHANGE_SHARED_LOAD;
     }
     out->shared_projection = loom_launch_pair_shared_projection(first, second);
+    if (out->shared_projection &&
+        loom_launch_loops_fuse(first, second, &a, &b)) {
+      out->exchange = LOOM_KERNEL_EXCHANGE_FUSED_LOOPS;
+    }
     out->scope = LOOM_KERNEL_DEPENDENCY_INDEPENDENT;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL;
   }

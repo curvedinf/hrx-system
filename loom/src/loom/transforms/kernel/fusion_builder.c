@@ -1521,6 +1521,251 @@ static iree_status_t loom_kernel_fusion_forward(
   return iree_ok_status();
 }
 
+// Clones |op| through |remap|. With |reuse|, an op that an earlier body
+// already computed from the same tracked values takes the earlier results
+// instead, and each clone is remembered for the bodies that follow.
+static iree_status_t loom_kernel_fusion_clone_or_reuse(
+    loom_module_t* module, loom_builder_t* builder, const loom_op_t* op,
+    loom_ir_remap_t* remap, loom_kernel_fusion_reuse_t* reuse) {
+  const loom_op_t* earlier = NULL;
+  if (reuse != NULL &&
+      loom_kernel_fusion_reuse_match(reuse, op, remap, &earlier)) {
+    for (uint16_t r = 0; r < op->result_count; ++r) {
+      IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+          remap, loom_op_const_results(op)[r],
+          loom_op_const_results(earlier)[r]));
+    }
+    return iree_ok_status();
+  }
+  loom_op_t* clone = NULL;
+  IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, remap, &clone));
+  if (reuse != NULL) {
+    loom_kernel_fusion_reuse_record(reuse, op, clone, remap);
+  }
+  return iree_ok_status();
+}
+
+// Runs the two contractions of a shared projection as one loop. The fused
+// workgroup computes the same row of both, so each body's own weight
+// indexing serves as it is. The loop takes the first body's bounds and both
+// bodies' carried values; its block holds the first body's loop body, then
+// the second's with the activation load replaced by the first body's, and it
+// yields both accumulators. Each accumulator sees its operations in their
+// original order, so the results are those of the separate loops.
+static iree_status_t loom_kernel_fusion_fuse_loops(
+    loom_module_t* module, loom_builder_t* builder, const loom_op_t* producer,
+    const loom_op_t* consumer, const loom_value_id_t* arguments,
+    const loom_kernel_body_summary_t* bodies, iree_arena_allocator_t* arena) {
+  const loom_op_t* kernels[2] = {producer, consumer};
+  const loom_block_t* entries[2] = {NULL, NULL};
+  const loom_op_t* loops[2] = {NULL, NULL};
+  for (int i = 0; i < 2; ++i) {
+    entries[i] =
+        loom_region_const_entry_block(loom_kernel_def_body(kernels[i]));
+    uint32_t ordinal = 0;
+    loom_op_t* op = NULL;
+    if (entries[i] == NULL) {
+      break;
+    }
+    loom_block_for_each_op((loom_block_t*)entries[i], op) {
+      if (ordinal == bodies[i].contraction_loop_ordinal) {
+        loops[i] = op;
+        break;
+      }
+      ++ordinal;
+    }
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (loops[i] == NULL || !loom_scf_for_isa(loops[i])) {
+      return iree_make_status(IREE_STATUS_INTERNAL,
+                              "contraction loop not found in body %d", i);
+    }
+  }
+  const loom_block_t* loop_entries[2];
+  loom_value_slice_t iter[2], yields[2];
+  uint16_t carries[2];
+  for (int i = 0; i < 2; ++i) {
+    loop_entries[i] =
+        loom_region_const_entry_block(loom_scf_for_body(loops[i]));
+    iter[i] = loom_scf_for_iter_args(loops[i]);
+    yields[i] = loom_scf_yield_values(
+        loom_block_const_last_op(loop_entries[i]));
+    carries[i] = (uint16_t)iter[i].count;
+    if (loop_entries[i] == NULL ||
+        loom_scf_for_body(loops[i])->block_count != 1 ||
+        carries[i] != bodies[i].contraction_carries ||
+        yields[i].count != carries[i]) {
+      return iree_make_status(IREE_STATUS_INTERNAL,
+                              "contraction loop changed shape in body %d", i);
+    }
+  }
+  loom_ir_remap_t remap[2];
+  for (int i = 0; i < 2; ++i) {
+    IREE_RETURN_IF_ERROR(
+        loom_ir_remap_initialize(module, module, arena, NULL, &remap[i]));
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_values(
+        &remap[i], entries[i]->arg_ids,
+        arguments + (i == 0 ? 0 : entries[0]->arg_count),
+        entries[i]->arg_count));
+  }
+  loom_kernel_fusion_reuse_t outer = {0}, inner = {0};
+  for (uint32_t slot = 0; slot < LOOM_KERNEL_FUSION_REUSE_CAPACITY; ++slot) {
+    outer.tracked[slot] = LOOM_VALUE_ID_INVALID;
+    inner.tracked[slot] = LOOM_VALUE_ID_INVALID;
+  }
+  // Before the loop: both bodies' preparations. A pure op the first body
+  // already computed, such as the lane's row offset, is reused.
+  for (int i = 0; i < 2; ++i) {
+    loom_op_t* op = NULL;
+    loom_block_for_each_op((loom_block_t*)entries[i], op) {
+      if (op == (loom_op_t*)loops[i] || loom_kernel_return_isa(op)) {
+        break;
+      }
+      IREE_RETURN_IF_ERROR(
+          loom_kernel_fusion_clone_or_reuse(module, builder, op, &remap[i],
+                                             &outer));
+    }
+  }
+  // The loop takes the first body's bounds and every carried value's
+  // initial operand from its own body.
+  loom_value_id_t bounds[3] = {LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
+                               LOOM_VALUE_ID_INVALID};
+  const loom_value_id_t source_bounds[3] = {
+      loom_scf_for_lower_bound(loops[0]), loom_scf_for_upper_bound(loops[0]),
+      loom_scf_for_step(loops[0])};
+  for (int b = 0; b < 3; ++b) {
+    IREE_RETURN_IF_ERROR(
+        loom_ir_remap_resolve_value(&remap[0], source_bounds[b], &bounds[b]));
+  }
+  loom_value_id_t inits[2 * LOOM_KERNEL_FUSION_MAX_FORWARDS];
+  if ((uint32_t)carries[0] + carries[1] > IREE_ARRAYSIZE(inits)) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "too many carried values to fuse");
+  }
+  for (int i = 0; i < 2; ++i) {
+    for (uint16_t j = 0; j < carries[i]; ++j) {
+      IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+          &remap[i], iter[i].values[j],
+          &inits[i == 0 ? j : (uint16_t)(carries[0] + j)]));
+    }
+  }
+  loom_op_t* fused_loop = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_for_build(
+      builder, /*build_flags=*/0, bounds[0], bounds[1], bounds[2], inits,
+      (iree_host_size_t)carries[0] + carries[1], /*result_types=*/NULL, NULL,
+      0, /*pipeline_depth=*/LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID,
+      /*unroll_policy=*/0, /*unroll_schedule=*/0, loops[0]->location,
+      &fused_loop));
+  loom_region_t* fused_region = loom_op_regions(fused_loop)[0];
+  loom_builder_ip_t saved =
+      loom_builder_enter_region(builder, fused_loop, fused_region);
+  // Each body's induction variable and carried values are the fused loop's.
+  IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+      &remap[0], loop_entries[0]->arg_ids[0],
+      loom_region_entry_arg_id(fused_region, 0)));
+  IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+      &remap[1], loop_entries[1]->arg_ids[0],
+      loom_region_entry_arg_id(fused_region, 0)));
+  for (uint16_t j = 0; j < carries[0]; ++j) {
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+        &remap[0], loop_entries[0]->arg_ids[1 + j],
+        loom_region_entry_arg_id(fused_region, 1 + j)));
+  }
+  for (uint16_t j = 0; j < carries[1]; ++j) {
+    IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+        &remap[1], loop_entries[1]->arg_ids[1 + j],
+        loom_region_entry_arg_id(fused_region, 1 + carries[0] + j)));
+  }
+  // The loop's own arguments and every value computed before it are known
+  // inside it too, so the second body's index arithmetic, which reads the
+  // row offset computed before the loop, matches the first body's.
+  for (uint16_t j = 0; j < 1 + carries[0] + carries[1]; ++j) {
+    loom_kernel_fusion_reuse_track(&inner,
+                                   loom_region_entry_arg_id(fused_region, j));
+  }
+  for (uint32_t slot = 0; slot < LOOM_KERNEL_FUSION_REUSE_CAPACITY; ++slot) {
+    if (outer.tracked[slot] != LOOM_VALUE_ID_INVALID) {
+      loom_kernel_fusion_reuse_track(&inner, outer.tracked[slot]);
+    }
+  }
+  // The first body's loop body, computed as it was.
+  loom_value_id_t activation = LOOM_VALUE_ID_INVALID;
+  uint32_t ordinal = 0;
+  loom_op_t* op = NULL;
+  loom_block_for_each_op((loom_block_t*)loop_entries[0], op) {
+    if (loom_scf_yield_isa(op)) {
+      break;
+    }
+    loom_op_t* clone = NULL;
+    IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap[0], &clone));
+    loom_kernel_fusion_reuse_record(&inner, op, clone, &remap[0]);
+    if (ordinal == bodies[0].contraction_load_ordinal) {
+      activation = loom_op_const_results(clone)[0];
+    }
+    ++ordinal;
+  }
+  if (activation == LOOM_VALUE_ID_INVALID) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "activation load not found in the first loop");
+  }
+  // Pure ops of the two bodies are reused inside the loop only, since a
+  // value defined in the loop does not reach the code after it.
+  loom_kernel_fusion_reuse_track(&inner, activation);
+  ordinal = 0;
+  loom_block_for_each_op((loom_block_t*)loop_entries[1], op) {
+    if (loom_scf_yield_isa(op)) {
+      break;
+    }
+    if (ordinal == bodies[1].contraction_load_ordinal) {
+      IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+          &remap[1], loom_op_const_results(op)[0], activation));
+    } else {
+      IREE_RETURN_IF_ERROR(loom_kernel_fusion_clone_or_reuse(
+          module, builder, op, &remap[1], &inner));
+    }
+    ++ordinal;
+  }
+  loom_value_id_t fused_yields[2 * LOOM_KERNEL_FUSION_MAX_FORWARDS];
+  for (int i = 0; i < 2; ++i) {
+    for (uint16_t j = 0; j < carries[i]; ++j) {
+      IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+          &remap[i], yields[i].values[j],
+          &fused_yields[i == 0 ? j : (uint16_t)(carries[0] + j)]));
+    }
+  }
+  loom_op_t* yield_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(
+      builder, fused_yields, (iree_host_size_t)carries[0] + carries[1],
+      loops[0]->location, &yield_op));
+  loom_builder_restore(builder, saved);
+  const loom_value_slice_t fused_results = loom_scf_for_results(fused_loop);
+  for (int i = 0; i < 2; ++i) {
+    const loom_value_slice_t results = loom_scf_for_results(loops[i]);
+    for (uint16_t j = 0; j < carries[i]; ++j) {
+      IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+          &remap[i], results.values[j],
+          fused_results.values[i == 0 ? j : (uint16_t)(carries[0] + j)]));
+    }
+  }
+  // After the loop: both bodies' stores and epilogues.
+  for (int i = 0; i < 2; ++i) {
+    bool after = false;
+    loom_op_t* cursor = NULL;
+    loom_block_for_each_op((loom_block_t*)entries[i], cursor) {
+      if (!after) {
+        after = cursor == (loom_op_t*)loops[i];
+        continue;
+      }
+      if (loom_kernel_return_isa(cursor)) {
+        break;
+      }
+      IREE_RETURN_IF_ERROR(loom_kernel_fusion_clone_or_reuse(
+          module, builder, cursor, &remap[i], &outer));
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     loom_module_t* source_module_a, loom_op_t* kernel_op_a,
     loom_module_t* source_module_b, loom_op_t* kernel_op_b,
@@ -1580,7 +1825,11 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
       loom_kernel_fusion_redundant_leading_barriers(source_module_b,
                                                     kernel_op_b, seam);
   iree_status_t status = iree_ok_status();
-  if (!memory_exchange) {
+  if (exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
+    status = loom_kernel_fusion_fuse_loops(target_module, builder, kernel_op_a,
+                                           kernel_op_b, fused_entry->arg_ids,
+                                           bodies, arena);
+  } else if (!memory_exchange) {
     status = loom_kernel_fusion_forward(
         target_module, builder, kernel_op_a, kernel_op_b, fused_entry->arg_ids,
         exchange, host_size->x, bindings, binding_count,
@@ -2173,8 +2422,10 @@ iree_status_t loom_kernel_fusion_build(
   (void)selected;
   const loom_target_workgroup_size_t host = {size[0], size[1], size[2]};
   uint32_t grid[3] = {ga.x, ga.y, ga.z};
+  // A shared traversal and a fused loop both run in the first body's grid.
   if (options->kind == LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL &&
-      options->exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
+      options->exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
+      options->exchange != LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
     grid[0] = ga.x * ga.y * ga.z + gb.x * gb.y * gb.z;
     grid[1] = grid[2] = 1;
   }

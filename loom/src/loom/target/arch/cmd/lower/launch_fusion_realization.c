@@ -832,8 +832,10 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
       LOOM_VALUE_ID_INVALID,
       LOOM_VALUE_ID_INVALID,
   };
+  // A shared traversal and a fused loop dispatch in the first body's grid.
   if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL ||
-      exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD) {
+      exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD ||
+      exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
     const bool had_count[3] = {
         first->counts.count > 0,
         first->counts.count > 1,
@@ -1007,8 +1009,16 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
       spared_per_invocation += bytes;
     }
   }
-  if (candidate.shared_load_count == 0 &&
-      row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY && b.body.input.index) {
+  // A fused loop spares the consumer its activation loads: one per
+  // iteration of the trip the two loops share.
+  if (row->exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS) {
+    spared_per_invocation =
+        b.body.contraction_count_known
+            ? b.body.contraction_count * b.body.contraction_activation_bytes
+            : 0;
+  } else if (candidate.shared_load_count == 0 &&
+             row->exchange != LOOM_KERNEL_EXCHANGE_MEMORY &&
+             b.body.input.index) {
     spared_per_invocation = access_lanes * access_width;
   }
   const uint64_t lanes =

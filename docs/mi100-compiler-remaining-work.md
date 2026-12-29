@@ -637,11 +637,48 @@ test. No end-to-end performance claim is made in this revision.
   a 128-row projection of one activation are recognized across grids of
   1x1x1 and 2x1x1 while they co-schedule in one launch of three workgroups;
   two projections of different activations are not. The recognition changes
-  no generated code: each body still reads the activation inside its own
-  loop. Sharing those reads is the loop fusion that "Differing output
-  geometry with common reduction dimensions" and "Multi-output projection
-  generation" still need. Test:
+  no generated code by itself: each body still reads the activation inside
+  its own loop. The note on fused loops below records how projections of one
+  geometry come to share those reads, and what remains for differing
+  geometry. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`.
+- **Phase 8 fused loops for shared projections:** two projections of one
+  activation co-scheduled in a combined grid, each workgroup loading the
+  activation inside its own loop. When the two contractions have the same
+  constant loop bounds and step and the same workgroup geometry, the fused
+  workgroup now runs them as one loop: it takes the first body's bounds and
+  both bodies' carried values, holds the first body's loop body and then the
+  second's with the activation load replaced by the first body's, and yields
+  both accumulators. Each accumulator sees its operations in its original
+  order, so the results are bitwise those of the separate loops. The second
+  body's pure preparation is reused, and inside the loop its index
+  arithmetic matches the first body's, since the loop's own arguments and
+  the values computed before it are known there. The fused kernel keeps the
+  first body's grid and drops the second body's activation argument, and the
+  report counts the spared activation loads, 65,536 bytes for a 64-lane
+  pair over a 256-element reduction. Because a fused loop may carry several
+  accumulators over different weight matrices and still be recognized as a
+  contraction, the rounds compose: three projections of one activation, as
+  query, key and value are, fuse into one loop with three accumulators and
+  one activation load per iteration, with one dispatch of seven arguments.
+  A shorter reduction, a different lower bound, a store inside the loop body
+  or different workgroup sizes each keep the pair on the combined grid; the
+  first two are not even recognized as one projection pair when the trip
+  counts differ. On gfx908 the lowering unrolls the loop by four, with one
+  activation load per iteration serving both products and no barrier. The
+  backend already fuses adjacent loops of one trip count within a kernel,
+  so the gain is in bringing two separately launched kernels' loops
+  together, which nothing else does. On an MI100 the fused two- and
+  three-projection kernels produced bitwise-equal results to references
+  computing every dot product separately. The exchange is costed by the
+  same constant as a shared load, no speedup has been measured on hardware,
+  and the scope is straight-line loop bodies reading kernel parameters: the
+  staged production kernel, guarded and staging through workgroup storage,
+  does not qualify, and projections whose output rows differ in number
+  dispatch different workgroups per row and need a mixed form that "Differing
+  output geometry with common reduction dimensions" still lacks. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_loop_fusion`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -744,7 +781,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **69 of 239 task items checked**, 170
+Checklist status after this revision: **70 of 239 task items checked**, 169
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -910,7 +947,7 @@ to production projection geometry remains outstanding.
 
 - [ ] Shared activation staging across output rows.
 - [x] Shared reduction traversal.
-- [ ] Multi-output projection generation.
+- [x] Multi-output projection generation.
 - [x] Shared weight decoding and dequantization.
 - [x] Reuse of computed quantization scales.
 - [x] Fusion involving three or more operations.

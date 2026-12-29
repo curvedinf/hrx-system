@@ -3,9 +3,10 @@
 // Two kernels each compute one row of a matrix-vector product: a loop over
 // the reduction dimension multiplies the activation by a weight row and
 // accumulates. They used to be filed as row-elementwise work, the class of
-// an elementwise map. The body summary now recognizes the contraction, the
-// pair matches as a chain of contractions, and the plan still co-schedules
-// them in one launch.
+// an elementwise map. The body summary now recognizes the contraction and
+// the pair matches as a chain of contractions. Both loops then run as one
+// in a single workgroup, which loads the activation once per iteration; the
+// fixture on fused loops shows the body.
 
 kernel.def @proj_first() {
   %one = index.constant 1 : index
@@ -70,15 +71,16 @@ command.def public @two_projections() launch(%act: buffer, %w1: buffer, %w2: buf
 
 // ----
 CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=loop-contraction second_idiom=loop-contraction match=loop-contraction-chain shape_class=single-workgroup provider=portable-linear-horizontal *
+CHECK: *exchange=7 *potential_load_bytes_saved=65536 *
 CHECK: *grids=1x1x1,1x1x1 *
 CHECK: *shared_projection=true
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]
 
 // ====
 // RUN: with-checks emit command-program @two_projections_gfx908 report
 
-// On gfx908 the pair selects the contraction provider, which co-schedules
-// the bodies the way the row-elementwise provider does for an elementwise
+// On gfx908 the pair selects the contraction provider, which realizes the
+// exchange the way the row-elementwise provider does for an elementwise
 // pair, with the portable provider as the alternative.
 
 amdgpu.target<gfx908> @target
@@ -146,7 +148,8 @@ command.def public @two_projections_gfx908() launch(%act: buffer, %w1: buffer, %
 
 // ----
 CHECK: *match=loop-contraction-chain shape_class=single-workgroup provider=gfx908-wave64-contraction-horizontal alternative_provider_count=1 alternative_providers=portable-linear-horizontal fused=true *
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]
+CHECK: *exchange=7 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]
 
 // ====
 // RUN: with-checks pass-report launch-fusion

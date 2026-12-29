@@ -151,6 +151,9 @@ typedef enum loom_kernel_exchange_e {
   // The consumer reads a permutation of the producer's lanes within one
   // wave64 subgroup; a subgroup shuffle moves the value in registers.
   LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE,
+  // Two contractions of one activation run as one loop in the fused
+  // workgroup, which loads the activation once per iteration for both.
+  LOOM_KERNEL_EXCHANGE_FUSED_LOOPS,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.
@@ -225,6 +228,21 @@ typedef struct loom_kernel_body_summary_t {
   uint64_t contraction_count;
   uint16_t contraction_left_parameter;
   uint16_t contraction_right_parameter;
+  // Where the builder finds the contraction: the loop's position among the
+  // body block's live top-level operations and the activation load's
+  // position among the loop block's operations.
+  uint32_t contraction_loop_ordinal;
+  uint32_t contraction_load_ordinal;
+  // The loop's constant lower bound and step, known when the count is.
+  int64_t contraction_lower;
+  int64_t contraction_step;
+  uint16_t contraction_carries;
+  // Bytes one activation load reads.
+  uint32_t contraction_activation_bytes;
+  // True when the loop body is straight-line and only loads and computes:
+  // no region, store, barrier, collective or atomic. Two such loops of one
+  // trip count may run as one.
+  bool contraction_body_straight;
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;
