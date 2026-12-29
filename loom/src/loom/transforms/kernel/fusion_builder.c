@@ -15,6 +15,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/mutation.h"
+#include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/canonicalize.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -23,6 +24,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/transforms/cleanup/expression_scope.h"
 
 static iree_status_t loom_kernel_fusion_build_index_constant(
     loom_builder_t* builder, int64_t value, loom_location_id_t location,
@@ -1010,6 +1012,198 @@ static void loom_kernel_fusion_plan_conversion_folds(
   }
 }
 
+// Cross-body reuse of pure ops in a fused kernel. While the first body is
+// cloned, every op the cleanup CSE pass would reuse whose operands all map
+// to tracked values is remembered under a key over its kind, attributes,
+// result types and operands as the fused body holds them. Tracked values
+// are the results of remembered ops and the values the consumer receives in
+// place of its own load. While the second body is cloned, an op with the
+// same key reuses the earlier clone's results instead of recomputing them,
+// so a decode chain rooted at a shared load is computed once. Duplicates
+// inside one body are left alone, and an op reading a block argument is
+// never keyed, so views of one buffer stay distinct.
+//
+// Both bodies and the fused kernel share one module, as the remap requires,
+// so attributes and result types compare as authored. An attribute or type
+// that embeds an SSA id matches only the same id, which in one module is the
+// same value.
+#define LOOM_KERNEL_FUSION_REUSE_CAPACITY 128
+// Entries stop one slot below the capacity so probing always meets an empty
+// slot; what no longer fits is simply not reused.
+#define LOOM_KERNEL_FUSION_REUSE_LIMIT (LOOM_KERNEL_FUSION_REUSE_CAPACITY - 1)
+
+typedef struct loom_kernel_fusion_reuse_t {
+  // Source ops by slot; an empty slot holds NULL. The slot is the key hash
+  // modulo the capacity with linear probing.
+  const loom_op_t* sources[LOOM_KERNEL_FUSION_REUSE_CAPACITY];
+  // Their clones in the fused body.
+  const loom_op_t* clones[LOOM_KERNEL_FUSION_REUSE_CAPACITY];
+  // Tracked result values by the same probing scheme; INVALID when empty.
+  loom_value_id_t tracked[LOOM_KERNEL_FUSION_REUSE_CAPACITY];
+  uint32_t source_count;
+  uint32_t tracked_count;
+  // Fused operand ids of the op being keyed or matched.
+  loom_value_id_t operands[64];
+} loom_kernel_fusion_reuse_t;
+
+static uint64_t loom_kernel_fusion_reuse_mix(uint64_t seed, uint64_t value) {
+  return (seed ^ value) * UINT64_C(1099511628211);
+}
+
+static bool loom_kernel_fusion_reuse_tracked(
+    const loom_kernel_fusion_reuse_t* reuse, loom_value_id_t value) {
+  for (uint32_t slot = value % LOOM_KERNEL_FUSION_REUSE_CAPACITY;;
+       slot = (slot + 1) % LOOM_KERNEL_FUSION_REUSE_CAPACITY) {
+    if (reuse->tracked[slot] == LOOM_VALUE_ID_INVALID) {
+      return false;
+    }
+    if (reuse->tracked[slot] == value) {
+      return true;
+    }
+  }
+}
+
+static void loom_kernel_fusion_reuse_track(
+    loom_kernel_fusion_reuse_t* reuse, loom_value_id_t value) {
+  if (reuse->tracked_count >= LOOM_KERNEL_FUSION_REUSE_LIMIT) {
+    return;
+  }
+  for (uint32_t slot = value % LOOM_KERNEL_FUSION_REUSE_CAPACITY;;
+       slot = (slot + 1) % LOOM_KERNEL_FUSION_REUSE_CAPACITY) {
+    if (reuse->tracked[slot] == value) {
+      return;
+    }
+    if (reuse->tracked[slot] == LOOM_VALUE_ID_INVALID) {
+      reuse->tracked[slot] = value;
+      ++reuse->tracked_count;
+      return;
+    }
+  }
+}
+
+// True when recomputing |op| could be observed to differ from reusing an
+// earlier result. This is the cleanup CSE pass's eligibility, so the two
+// agree on what may be shared: collectives converge, loads read memory and
+// contextual ops depend on their position, and none of them qualify.
+static bool loom_kernel_fusion_reuse_op_is_eligible(const loom_module_t* module,
+                                                    const loom_op_t* op) {
+  return loom_expression_op_is_reusable(
+             module, op, loom_op_effective_traits(module, op)) &&
+         !loom_op_requires_source_context(module, op);
+}
+
+// Keys |op| through |remap|: every operand must map explicitly to a tracked
+// value, or be absent as in a constant-like op. Returns false when an
+// operand is untracked, in which case the op is cloned rather than reused.
+static bool loom_kernel_fusion_reuse_key(
+    loom_kernel_fusion_reuse_t* reuse, const loom_op_t* op,
+    const loom_ir_remap_t* remap, uint64_t* out_hash) {
+  if (op->operand_count > IREE_ARRAYSIZE(reuse->operands)) {
+    return false;
+  }
+  uint64_t hash = loom_kernel_fusion_reuse_mix(UINT64_C(1469598103934665603),
+                                               (uint64_t)op->kind);
+  hash = loom_kernel_fusion_reuse_mix(hash, op->attribute_count);
+  for (uint16_t i = 0; i < op->attribute_count; ++i) {
+    hash = loom_kernel_fusion_reuse_mix(
+        hash, loom_attribute_hash(&loom_op_const_attrs(op)[i]));
+  }
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    hash = loom_kernel_fusion_reuse_mix(
+        hash, loom_type_hash(loom_module_value_type(
+                  remap->source_module, loom_op_const_results(op)[i])));
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    loom_value_id_t mapped = LOOM_VALUE_ID_INVALID;
+    if (operands[i] != LOOM_VALUE_ID_INVALID &&
+        !loom_ir_remap_try_lookup_value(remap, operands[i], &mapped)) {
+      return false;
+    }
+    if (mapped != LOOM_VALUE_ID_INVALID &&
+        !loom_kernel_fusion_reuse_tracked(reuse, mapped)) {
+      return false;
+    }
+    reuse->operands[i] = mapped;
+    hash = loom_kernel_fusion_reuse_mix(hash, mapped);
+  }
+  *out_hash = hash;
+  return true;
+}
+
+// On a match, sets |*out_clone| to the earlier clone whose results stand in
+// for |op|'s and returns true.
+static bool loom_kernel_fusion_reuse_match(
+    loom_kernel_fusion_reuse_t* reuse, const loom_op_t* op,
+    const loom_ir_remap_t* remap, const loom_op_t** out_clone) {
+  *out_clone = NULL;
+  uint64_t hash = 0;
+  if (!loom_kernel_fusion_reuse_op_is_eligible(remap->source_module, op) ||
+      !loom_kernel_fusion_reuse_key(reuse, op, remap, &hash)) {
+    return false;
+  }
+  for (uint32_t slot = hash % LOOM_KERNEL_FUSION_REUSE_CAPACITY;;
+       slot = (slot + 1) % LOOM_KERNEL_FUSION_REUSE_CAPACITY) {
+    const loom_op_t* source = reuse->sources[slot];
+    if (source == NULL) {
+      return false;
+    }
+    if (source->kind != op->kind ||
+        source->attribute_count != op->attribute_count ||
+        source->operand_count != op->operand_count ||
+        source->result_count != op->result_count) {
+      continue;
+    }
+    bool equal = true;
+    for (uint16_t i = 0; equal && i < op->attribute_count; ++i) {
+      equal = loom_attribute_equal(&loom_op_const_attrs(source)[i],
+                                   &loom_op_const_attrs(op)[i]);
+    }
+    // Operands compare in the fused body, where both remaps have spoken.
+    const loom_op_t* clone = reuse->clones[slot];
+    const loom_value_id_t* operands = loom_op_const_operands(clone);
+    for (uint16_t i = 0; equal && i < op->operand_count; ++i) {
+      equal = operands[i] == reuse->operands[i];
+    }
+    for (uint16_t i = 0; equal && i < op->result_count; ++i) {
+      equal = loom_type_equal(
+          loom_module_value_type(remap->source_module,
+                                 loom_op_const_results(source)[i]),
+          loom_module_value_type(remap->source_module,
+                                 loom_op_const_results(op)[i]));
+    }
+    if (equal) {
+      *out_clone = clone;
+      return true;
+    }
+  }
+}
+
+// Remembers |clone| of a first-body op whose operands all map to tracked
+// values, so that the second body can reuse its results.
+static void loom_kernel_fusion_reuse_record(
+    loom_kernel_fusion_reuse_t* reuse, const loom_op_t* source,
+    const loom_op_t* clone, const loom_ir_remap_t* remap) {
+  uint64_t hash = 0;
+  if (reuse->source_count >= LOOM_KERNEL_FUSION_REUSE_LIMIT ||
+      !loom_kernel_fusion_reuse_op_is_eligible(remap->source_module, source) ||
+      !loom_kernel_fusion_reuse_key(reuse, source, remap, &hash)) {
+    return;
+  }
+  for (uint32_t slot = hash % LOOM_KERNEL_FUSION_REUSE_CAPACITY;;
+       slot = (slot + 1) % LOOM_KERNEL_FUSION_REUSE_CAPACITY) {
+    if (reuse->sources[slot] == NULL) {
+      reuse->sources[slot] = source;
+      reuse->clones[slot] = clone;
+      ++reuse->source_count;
+      break;
+    }
+  }
+  for (uint16_t i = 0; i < clone->result_count; ++i) {
+    loom_kernel_fusion_reuse_track(reuse, loom_op_const_results(clone)[i]);
+  }
+}
+
 // Clone in program order. Keep the observable store but bind the consumer
 // load result to the stored SSA value. Proofs apply to this exact class pair.
 static iree_status_t loom_kernel_fusion_forward(
@@ -1022,6 +1216,10 @@ static iree_status_t loom_kernel_fusion_forward(
     iree_arena_allocator_t* arena) {
   loom_kernel_fusion_leading_skip_t leading_skip = {
       .remaining = skip_leading_consumer, .in_run = skip_leading_consumer != 0};
+  loom_kernel_fusion_reuse_t reuse = {0};
+  for (uint32_t slot = 0; slot < LOOM_KERNEL_FUSION_REUSE_CAPACITY; ++slot) {
+    reuse.tracked[slot] = LOOM_VALUE_ID_INVALID;
+  }
   const loom_op_t* kernels[] = {producer, consumer};
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   // Source result of the load the simple forward replaced, for conversion
@@ -1100,6 +1298,7 @@ static iree_status_t loom_kernel_fusion_forward(
                 if (!folds[b].skip_producer_conversion) {
                   IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
                       &remap, access_value, &forwarded_values[b]));
+                  loom_kernel_fusion_reuse_track(&reuse, forwarded_values[b]);
                 }
                 forwarded_valid[b] = true;
               }
@@ -1117,6 +1316,7 @@ static iree_status_t loom_kernel_fusion_forward(
                 continue;
               }
               forwarded_values[b] = clone_value;
+              loom_kernel_fusion_reuse_track(&reuse, clone_value);
               forwarded_valid[b] = true;
               if (folds[b].producer_conversion != NULL) {
                 // The observable store keeps the converted value; the
@@ -1238,8 +1438,22 @@ static iree_status_t loom_kernel_fusion_forward(
           }
         }
       }
+      const loom_op_t* earlier = NULL;
+      if (i == 1 &&
+          loom_kernel_fusion_reuse_match(&reuse, op, &remap, &earlier)) {
+        // Computed already by the producer's body from the same inputs.
+        for (uint16_t r = 0; r < op->result_count; ++r) {
+          IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+              &remap, loom_op_const_results(op)[r],
+              loom_op_const_results(earlier)[r]));
+        }
+        continue;
+      }
       loom_op_t* clone = NULL;
       IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));
+      if (i == 0) {
+        loom_kernel_fusion_reuse_record(&reuse, op, clone, &remap);
+      }
       if (!general && i == 0 &&
           loom_kernel_fusion_endpoint_is_parameter(&bodies[0], ordinal)) {
         // The stored value comes from the one store that reaches a kernel
@@ -1256,6 +1470,11 @@ static iree_status_t loom_kernel_fusion_forward(
         } else if (exchange != LOOM_KERNEL_EXCHANGE_SHARED_LOAD &&
                    loom_vector_store_isa(op)) {
           value = loom_vector_store_value(clone);
+        }
+        if (value != LOOM_VALUE_ID_INVALID) {
+          // The consumer receives this value in place of its own load, so
+          // pure ops the producer computes from it can be reused there.
+          loom_kernel_fusion_reuse_track(&reuse, value);
         }
       }
     }

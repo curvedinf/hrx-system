@@ -77,16 +77,14 @@ kernel.def @__launch_fusion_0() {
   %30 = index.constant 1 : index
   kernel.launch.config workgroups(%25, %26, %27) workgroup_size(%28, %29, %30) : index
 } launch(%21: buffer, %22: buffer, %24: buffer) {
-  %origin$31 = index.constant 0 : offset
-  %group$32 = kernel.workitem.id<x> : index
-  %in = buffer.view %21[%origin$31] : buffer -> view<64xi32>
-  %out$34 = buffer.view %22[%origin$31] : buffer -> view<64xi32>
-  %value = view.load %in[%group$32] : view<64xi32> -> i32
-  view.store %value, %out$34[%group$32] : i32, view<64xi32>
-  %origin$36 = index.constant 0 : offset
-  %group$37 = kernel.workitem.id<x> : index
-  %out$39 = buffer.view %24[%origin$36] : buffer -> view<64xi32>
-  view.store %value, %out$39[%group$37] : i32, view<64xi32>
+  %origin = index.constant 0 : offset
+  %group = kernel.workitem.id<x> : index
+  %in = buffer.view %21[%origin] : buffer -> view<64xi32>
+  %out$34 = buffer.view %22[%origin] : buffer -> view<64xi32>
+  %value = view.load %in[%group] : view<64xi32> -> i32
+  view.store %value, %out$34[%group] : i32, view<64xi32>
+  %out$37 = buffer.view %24[%origin] : buffer -> view<64xi32>
+  view.store %value, %out$37[%group] : i32, view<64xi32>
   kernel.return
 }
 // ====
@@ -471,19 +469,16 @@ kernel.def @__launch_fusion_0() {
   %31 = index.constant 1 : index
   kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
 } launch(%23: buffer, %25: buffer) {
-  %zero$32 = index.constant 0 : offset
-  %x$33 = kernel.workitem.dispatch.id<x> : index
-  %val = index.cast %x$33 : index to i32
-  %dst$35 = buffer.view %23[%zero$32] : buffer -> view<128xi32>
-  view.store %val, %dst$35[%x$33] : i32, view<128xi32>
-  %zero$36 = index.constant 0 : offset
-  %x$37 = kernel.workitem.dispatch.id<x> : index
-  %dst$39 = buffer.view %25[%zero$36] : buffer -> view<128xi32>
+  %zero = index.constant 0 : offset
+  %x = kernel.workitem.dispatch.id<x> : index
+  %val = index.cast %x : index to i32
+  %dst$35 = buffer.view %23[%zero] : buffer -> view<128xi32>
+  view.store %val, %dst$35[%x] : i32, view<128xi32>
+  %dst$37 = buffer.view %25[%zero] : buffer -> view<128xi32>
   %sum = scalar.addi %val, %val : i32
-  view.store %sum, %dst$39[%x$37] : i32, view<128xi32>
+  view.store %sum, %dst$37[%x] : i32, view<128xi32>
   kernel.return
 }
-
 // ====
 
 // RUN: pass launch-fusion,dce
@@ -559,11 +554,10 @@ kernel.def @__launch_fusion_0() {
   %28 = index.constant 1 : index
   kernel.launch.config workgroups(%23, %24, %25) workgroup_size(%26, %27, %28) : index
 } launch(%19: buffer, %22: buffer) {
-  %zero$29 = index.constant 0 : offset
-  %in = buffer.view %19[%zero$29] : buffer -> view<4xi32>
+  %zero = index.constant 0 : offset
+  %in = buffer.view %19[%zero] : buffer -> view<4xi32>
   %value = vector.load %in[0] : view<4xi32> -> vector<4xi32>
-  %zero$32 = index.constant 0 : offset
-  %out = buffer.view %22[%zero$32] : buffer -> view<4xi32>
+  %out = buffer.view %22[%zero] : buffer -> view<4xi32>
   %sum = vector.addi %value, %value : vector<4xi32>
   vector.store %sum, %out[0] : vector<4xi32>, view<4xi32>
   kernel.return

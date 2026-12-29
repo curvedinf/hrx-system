@@ -1,0 +1,281 @@
+// RUN: with-checks emit command-program @decoded_row report
+
+// Two kernels decode the same packed row: each lane takes the low nibble of
+// one byte, widens it and converts it to float. One kernel then sums the
+// decoded values and the other takes their maximum. Fused, the workgroup
+// loads and decodes the row once and each reduction consumes the decoded
+// value.
+
+kernel.def @decoded_sum() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @decoded_max() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @decoded_row() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @decoded_sum(%left, %middle) : (buffer, buffer)
+  kernel.launch @decoded_max(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The fused body loads once and decodes once. The reduction by maximum, a
+// collective that is never reused, consumes the decoded value of the body
+// that reduces by sum.
+
+kernel.def @decoded_sum_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @decoded_max_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @decoded_row_body() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @decoded_sum_body(%left, %middle) : (buffer, buffer)
+  kernel.launch @decoded_max_body(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @decoded_sum_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @decoded_max_body() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @decoded_row_body() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %38 = index.constant 1 : index
+  %39 = index.constant 1 : index
+  %40 = index.constant 1 : index
+  %41 = index.constant 64 : index
+  %42 = index.constant 1 : index
+  %43 = index.constant 1 : index
+  kernel.launch.config workgroups(%38, %39, %40) workgroup_size(%41, %42, %43) : index
+} launch(%34: buffer, %35: buffer, %37: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %34[%zero] : buffer -> view<64xi8>
+  %out$47 = buffer.view %35[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out$47[0] : f32, view<1xf32>
+  %out$55 = buffer.view %37[%zero] : buffer -> view<1xf32>
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out$55[0] : f32, view<1xf32>
+  kernel.return
+}
+// ====
+// RUN: with-checks pass launch-fusion
+
+// Control: the second kernel decodes the high nibble instead. The pair still
+// shares the load, but the two decodes differ and both remain. Each original
+// keeps its own conversion, so four appear in the module rather than three.
+
+kernel.def @low_nibble_sum() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def @high_nibble_max() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %four = scalar.constant 4 : i8
+  %shifted = scalar.shrui %packed, %four : i8
+  %wide = scalar.extui %shifted : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @different_decodes() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @low_nibble_sum(%left, %middle) : (buffer, buffer)
+  kernel.launch @high_nibble_max(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+// One load per original and one in the fused kernel: the load is shared.
+CHECK-COUNT-3: *view.load %in[%lane] : view<64xi8> -> i8*
+// Each original converts once and the fused kernel keeps both conversions.
+// A shared decode would leave three.
+CHECK-COUNT-4: *scalar.uitofp* : i32 to f32*
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The fused kernel's shape on gfx908: one global load feeds both the sum and
+// the maximum, and the two reductions meet in workgroup storage.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @decoded_row_fused(%input: buffer, %sum: buffer, %max: buffer) {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %sum_view = buffer.view %sum[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %sum_view[0] : f32, view<1xf32>
+  %max_view = buffer.view %max[%zero] : buffer -> view<1xf32>
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %max_view[0] : f32, view<1xf32>
+  kernel.return
+}
+
+// ----
+// ----
+// One load and one decode; each reduction tree starts from the decoded
+// value, and only the two results reach global memory.
+CHECK-COUNT-1: *global_load_ubyte_saddr %lane, %in*
+CHECK-COUNT-1: *v_and_b32_src0_inline %packed, 15*
+CHECK-COUNT-1: *v_cvt_f32_u32 %wide*
+CHECK-COUNT-1: *v_add_f32_dpp %value, %value*
+CHECK-COUNT-1: *v_max_f32_dpp %value, %value*
+CHECK-COUNT-2: *global_store_dword_saddr*

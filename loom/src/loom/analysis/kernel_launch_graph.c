@@ -1603,22 +1603,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
       }
       if (loom_kernel_launch_graph_op_is_collective(op)) {
         summary->has_collective = true;
-        // A workgroup or subgroup reduction whose every payload is the
-        // shared input value reduces what the traversal supplies; any other
-        // collective keeps the body on its own traversal.
-        const loom_value_id_t* operands = loom_op_const_operands(op);
-        bool reduces_input =
-            (loom_kernel_workgroup_reduce_isa(op) ||
-             loom_kernel_subgroup_reduce_isa(op)) &&
-            op->operand_count != 0;
-        for (uint16_t i = 0; reduces_input && i < op->operand_count; ++i) {
-          reduces_input = operands[i] == summary->input_value;
-        }
-        if (reduces_input) {
-          ++summary->input_reductions;
-        } else {
-          summary->has_other_collective = true;
-        }
       }
       if (op->kind == LOOM_OP_KERNEL_CLUSTER_ID ||
           op->kind == LOOM_OP_KERNEL_CLUSTER_WORKGROUP_ID ||
@@ -1706,9 +1690,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           // replace it.
           summary->input = loom_kernel_launch_lane_access(
               module, body_block, op, false);
-          summary->input_value = loom_vector_load_isa(op)
-                                     ? loom_vector_load_result(op)
-                                     : loom_view_load_result(op);
           context->input_recorded = true;
         }
       }
@@ -1817,7 +1798,6 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary) {
   *out_summary = (loom_kernel_body_summary_t){
       .structural_hash = UINT64_C(1469598103934665603),
-      .input_value = LOOM_VALUE_ID_INVALID,
   };
   if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
     return iree_ok_status();
@@ -2425,13 +2405,10 @@ void loom_kernel_launch_classify_pair(
             second->arguments.values[y.parameter] &&
         a.x == b.x && a.y == b.y && a.z == b.z && ga.x == gb.x &&
         ga.y == gb.y && ga.z == gb.z &&
-        // Each body either has no collective or reduces only the shared
-        // value: the fused workgroup then loads the input once and each
-        // reduction consumes that load.
-        !first->body.has_other_collective &&
-        !second->body.has_other_collective &&
-        (!first->body.has_collective || first->body.input_reductions) &&
-        (!second->body.has_collective || second->body.input_reductions) &&
+        // Collectives in either body are fine: the fused workgroup runs
+        // both bodies in sequence and each collective converges on its own.
+        // An explicit barrier keeps the pair on the combined grid, where
+        // each workgroup places its own rendezvous.
         !first->body.has_barrier && !second->body.has_barrier) {
       out->exchange = LOOM_KERNEL_EXCHANGE_SHARED_LOAD;
     }

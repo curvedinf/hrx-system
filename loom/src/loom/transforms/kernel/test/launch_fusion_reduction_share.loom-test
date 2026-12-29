@@ -1,8 +1,10 @@
 // RUN: with-checks emit command-program @two_reductions report
 
-// Two kernels reduce the same row, one by sum and one by maximum. The fused
-// workgroup loads the row once and each reduction consumes that load, so the
-// traversal is shared instead of run once per kernel.
+// Two kernels read the same row, one reducing it by sum and one by maximum.
+// The shared-load exchange used to exclude any body with a collective, which
+// fused the pair only as a combined grid where each workgroup loaded the row
+// for its own body. The fused workgroup now loads the row once and each
+// collective converges on its own.
 
 kernel.def @sum_row() {
   %one = index.constant 1 : index
@@ -49,7 +51,10 @@ CHECK: *transient: none*
 // ====
 // RUN: with-checks pass launch-fusion
 
-// The fused body: one load feeds both reductions.
+// The fused body: one load feeds both reductions. The originals keep their
+// own, so each of the three patterns below appears once per original and
+// once in the fused kernel; the fused reduction by maximum consumes the
+// loaded value of the body that reduces by sum.
 
 kernel.def @sum_row_body() {
   %one = index.constant 1 : index
@@ -90,11 +95,9 @@ command.def public @two_reductions_body() launch(%input: buffer, %sum: buffer, %
 
 // ----
 CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
-CHECK: *kernel.def @__launch_fusion_0(*
-// Exactly one load of the row in the fused body; the originals keep theirs.
 CHECK-COUNT-3: *%v = view.load %in[%lane] : view<64xf32> -> f32*
-CHECK-COUNT-2: *kernel.workgroup.reduce<addf> %v*
-CHECK-COUNT-2: *kernel.workgroup.reduce<maxnumf> %v*
+CHECK-COUNT-2: *kernel.workgroup.reduce<addf> %v : f32*
+CHECK-COUNT-2: *kernel.workgroup.reduce<maxnumf> %v : f32*
 
 // ====
 // RUN: with-checks emit command-program @vector_reductions report
@@ -139,11 +142,11 @@ CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *
 CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
 
 // ====
-// RUN: with-checks emit command-program @scan_control report
+// RUN: with-checks emit command-program @scan_and_reduce report
 
-// Control: a scan is a collective but not a reduction, so it does not share
-// the traversal. The pair takes the combined grid, each workgroup loading
-// the row for its own body.
+// A scan is a collective as well and shares the traversal the same way. The
+// workgroup loads the row once, scans it, stores the prefix sums, and then
+// reduces the same values by maximum.
 
 kernel.def @sum_row_scan() {
   %one = index.constant 1 : index
@@ -175,7 +178,7 @@ kernel.def @max_row_scan() {
   kernel.return
 }
 
-command.def public @scan_control() launch(%input: buffer, %prefix: buffer, %max: buffer) {
+command.def public @scan_and_reduce() launch(%input: buffer, %prefix: buffer, %max: buffer) {
   %left, %middle, %right = buffer.assume.noalias %input, %prefix, %max : buffer, buffer, buffer
   kernel.launch @sum_row_scan(%left, %middle) : (buffer, buffer)
   kernel.launch @max_row_scan(%left, %right) : (buffer, buffer)
@@ -183,32 +186,33 @@ command.def public @scan_control() launch(%input: buffer, %prefix: buffer, %max:
 }
 
 // ----
-CHECK: *fusion_row[*] kind=horizontal * fused=true * exchange=0 *
-CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]
+CHECK: *fusion_row[*] kind=horizontal reason=none * fused=true * exchange=4 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
 
 // ====
-// RUN: with-checks emit command-program @other_payload_control report
+// RUN: with-checks emit command-program @barrier_control report
 
-// Control: a reduction of a value that is not the shared load does not share
-// the traversal either. Only a reduction whose every payload is the loaded
-// value counts.
+// Control: an explicit barrier keeps the pair on the combined grid, where
+// each workgroup runs one body and places its own rendezvous.
 
-kernel.def @sum_row_plain() {
+kernel.def @row_mirror_barrier() {
   %one = index.constant 1 : index
   %size = index.constant 64 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
 } launch(%input: buffer, %output: buffer) {
   %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
   %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
   %in = buffer.view %input[%zero] : buffer -> view<64xf32>
-  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xf32>
   %v = view.load %in[%lane] : view<64xf32> -> f32
-  %s = kernel.workgroup.reduce<addf> %v : f32
-  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  view.store %v, %out[%mirrored] : f32, view<64xf32>
   kernel.return
 }
 
-kernel.def @lane_reduce() {
+kernel.def @max_row_barrier() {
   %one = index.constant 1 : index
   %size = index.constant 64 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
@@ -218,17 +222,15 @@ kernel.def @lane_reduce() {
   %in = buffer.view %input[%zero] : buffer -> view<64xf32>
   %out = buffer.view %output[%zero] : buffer -> view<1xf32>
   %v = view.load %in[%lane] : view<64xf32> -> f32
-  %lane_i = index.cast %lane : index to i32
-  %lane_v = scalar.sitofp %lane_i : i32 to f32
-  %m = kernel.workgroup.reduce<maxnumf> %lane_v : f32
+  %m = kernel.workgroup.reduce<maxnumf> %v : f32
   view.store %m, %out[0] : f32, view<1xf32>
   kernel.return
 }
 
-command.def public @other_payload_control() launch(%input: buffer, %sum: buffer, %max: buffer) {
-  %left, %middle, %right = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
-  kernel.launch @sum_row_plain(%left, %middle) : (buffer, buffer)
-  kernel.launch @lane_reduce(%left, %right) : (buffer, buffer)
+command.def public @barrier_control() launch(%input: buffer, %mirror: buffer, %max: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %input, %mirror, %max : buffer, buffer, buffer
+  kernel.launch @row_mirror_barrier(%left, %middle) : (buffer, buffer)
+  kernel.launch @max_row_barrier(%left, %right) : (buffer, buffer)
   command.return
 }
 

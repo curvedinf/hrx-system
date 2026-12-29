@@ -464,15 +464,45 @@ test. No end-to-end performance claim is made in this revision.
 - **Phase 8 shared reduction traversal:** two kernels that reduce the same
   input, a sum and a maximum of one row, fused only as a combined grid in
   which each workgroup loaded the row for its own body. The shared-load
-  exchange excluded any body with a collective. The body summary now counts
-  reductions whose every payload is the body's first load, and a pair whose
-  bodies have no other collective shares the traversal: the fused workgroup
-  loads the row once and each reduction consumes that load, for scalar and
-  vector payloads alike. Shared vector loads were never realized before,
-  since the classification counted only scalar loads and the builder captured
-  only a scalar load's result; both now accept a vector load. A scan and a
-  reduction of a value other than the shared load keep the combined grid.
+  exchange excluded any body with a collective. The shared-load condition no
+  longer does: the fused workgroup runs both bodies in sequence and each
+  collective converges on its own, so the row is loaded once and each
+  reduction consumes that load, for scalar and vector payloads alike. Shared
+  vector loads were never realized before, since the classification counted
+  only scalar loads and the builder captured only a scalar load's result;
+  both now accept a vector load. A scan shares the traversal the same way. An
+  explicit barrier still keeps the combined grid, where each workgroup places
+  its own rendezvous.
   Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_reduction_share`.
+- **Phase 8 shared weight decoding:** with the traversal shared, two kernels
+  that decode the same packed row each still ran their own decode, since the
+  shared-load exchange forwarded only the loaded value. The fused-kernel
+  builder now reuses pure ops across the two bodies: while the first body is
+  cloned, every op the cleanup CSE pass would reuse whose operands all map to
+  tracked values is remembered; while the second body is cloned, an op with
+  the same kind, attributes, result types and operands takes the earlier
+  results instead of recomputing them. Tracked values are the results of
+  remembered ops and the values the consumer receives in place of its own
+  load. A pair that takes the low nibble of each byte of a row and reduces
+  the decoded values by sum and by maximum now loads and decodes once; on
+  gfx908 the fused kernel lowers to one `global_load_ubyte`, one
+  `v_cvt_f32_u32`, and two reduction trees that both start from the decoded
+  value. The eligibility is the cleanup pass's own predicate rather than a
+  local trait mask: the first version of this change hand-rolled the mask,
+  accepted a workgroup reduction as pure because collectives carry no memory
+  flags, and mapped the consumer's reduction onto the producer's; a
+  generated-program test caught it before any commit. Collectives, loads and
+  contextual ops are never reused, duplicates inside one body are left alone,
+  and the table stops one entry short of its capacity so a long body forgoes
+  reuse instead of hanging. In the module pass, fused clones reuse the first
+  body's constants and lane ids, which removed the `$NN` disambiguators from
+  three goldens of `launch_fusion.loom-test`. On an MI100 the fused kernels
+  for the decode pair, the scan-and-reduce pair and the existing shared-input
+  pair produced bitwise-equal results to their reference functions. No
+  speedup has been measured on hardware. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_decode_share`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_reuse_test`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -575,7 +605,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **65 of 239 task items checked**, 174
+Checklist status after this revision: **66 of 239 task items checked**, 173
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -742,7 +772,7 @@ to production projection geometry remains outstanding.
 - [ ] Shared activation staging across output rows.
 - [x] Shared reduction traversal.
 - [ ] Multi-output projection generation.
-- [ ] Shared weight decoding and dequantization.
+- [x] Shared weight decoding and dequantization.
 - [ ] Reuse of computed quantization scales.
 - [ ] Fusion involving three or more operations.
 - [ ] Differing output geometry with common reduction dimensions.

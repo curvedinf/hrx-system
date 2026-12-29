@@ -58,7 +58,9 @@ command.def public @staged_pair() launch(%a: buffer, %mid: buffer, %b: buffer) {
 CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
 CHECK: *kernel.def @__launch_fusion_0(*
 CHECK-COUNT-2: *%tile = buffer.alloca<workgroup> align(4) %bytes : buffer*
-CHECK-COUNT-2: *%tile$* = buffer.alloca<workgroup> align(4) %bytes$* : buffer*
+// The consumer's tile allocation reuses the producer's byte constant, which
+// the cross-body reuse of pure ops shares.
+CHECK-COUNT-2: *%tile$* = buffer.alloca<workgroup> align(4) %bytes* : buffer*
 // The forwarded value is stored to the intermediate and into the consumer's
 // tile; the consumer's reload survives only in its original kernel.
 CHECK-COUNT-2: *view.store %staged$**

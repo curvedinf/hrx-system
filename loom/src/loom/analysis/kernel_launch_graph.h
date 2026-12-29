@@ -176,14 +176,6 @@ typedef struct loom_kernel_body_summary_t {
   // workgroup-uniform operation, so every lane of a workgroup stores the same
   // value and a consumer may use each lane's own copy instead of reloading.
   bool output_uniform;
-  // Result of the body's first load before any store, the value a shared
-  // traversal supplies, or INVALID when the body has no such load.
-  loom_value_id_t input_value;
-  // Reduction collectives whose every payload is |input_value|. Two bodies
-  // that both reduce the value this way may load it once and reduce twice.
-  uint32_t input_reductions;
-  // True when the body has a collective that is not such a reduction.
-  bool has_other_collective;
   // Scalar view accesses that reach a kernel parameter, plus any access
   // whose root cannot be traced. Accesses to kernel-private storage do not
   // count: they are never the intermediate.

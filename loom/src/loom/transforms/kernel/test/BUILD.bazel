@@ -33,6 +33,7 @@ loom_check_test_suite(
         "launch_fusion_broadcast.loom-test",
         "launch_fusion_cache.loom-test",
         "launch_fusion_conversion.loom-test",
+        "launch_fusion_decode_share.loom-test",
         "launch_fusion_epilogue.loom-test",
         "launch_fusion_forward.loom-test",
         "launch_fusion_forward_multi.loom-test",
@@ -97,6 +98,15 @@ loom_py_test(
         "//loom/src/loom/tools/loom-check",
     ],
     main = "structural_equivalence_gate_test.py",
+)
+
+loom_py_test(
+    name = "launch_fusion_reuse_test",
+    size = "small",
+    srcs = ["launch_fusion_reuse_test.py"],
+    args = ["$(rootpath //loom/src/loom/tools/loom-check:loom-check)"],
+    data = ["//loom/src/loom/tools/loom-check"],
+    main = "launch_fusion_reuse_test.py",
 )
 
 loom_test(

@@ -364,6 +364,164 @@ check.scenario @shared_access {
   check.return
 }
 
+// Two kernels decode the same packed row, keeping the low nibble of each
+// byte, and reduce the decoded values differently. Fused, the workgroup
+// loads and decodes the row once and each reduction consumes the decoded
+// value.
+kernel.def target(@execution) @decoded_sum() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %s = kernel.workgroup.reduce<addf> %value : f32
+  view.store %s, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+kernel.def target(@execution) @decoded_max() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xi8>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %packed = view.load %in[%lane] : view<64xi8> -> i8
+  %mask = scalar.constant 15 : i8
+  %nibble = scalar.andi %packed, %mask : i8
+  %wide = scalar.extui %nibble : i8 to i32
+  %value = scalar.uitofp %wide : i32 to f32
+  %m = kernel.workgroup.reduce<maxnumf> %value : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def target(@execution) @decoded_row() launch(%input: buffer, %sum: buffer, %max: buffer) {
+  %a, %b, %c = buffer.assume.noalias %input, %sum, %max : buffer, buffer, buffer
+  kernel.launch @decoded_sum(%a, %b) : (buffer, buffer)
+  kernel.launch @decoded_max(%a, %c) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_decoded_row(%input: buffer, %sum: buffer, %max: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %mask = scalar.constant 15 : i8
+  %zero = scalar.constant 0.0 : f32
+  %a = buffer.view %input[%offset] : buffer -> view<64xi8>
+  %b = buffer.view %sum[%offset] : buffer -> view<1xf32>
+  %c = buffer.view %max[%offset] : buffer -> view<1xf32>
+  %total, %largest = scf.for %i = [%start to %end step %step](%acc = %zero : f32, %peak = %zero : f32) -> (f32, f32) {
+    %packed = view.load %a[%i] : view<64xi8> -> i8
+    %nibble = scalar.andi %packed, %mask : i8
+    %wide = scalar.extui %nibble : i8 to i32
+    %value = scalar.uitofp %wide : i32 to f32
+    %updated = scalar.addf %acc, %value : f32
+    %larger = scalar.maxnumf %peak, %value : f32
+    scf.yield %updated, %larger : f32, f32
+  }
+  view.store %total, %b[0] : f32, view<1xf32>
+  view.store %largest, %c[0] : f32, view<1xf32>
+  func.return
+}
+
+check.scenario @shared_decode {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32) step(1) : tensor<64xi8>
+    %sum = check.generate.fill value(-1.0) : tensor<1xf32>
+    %max = check.generate.fill value(-1.0) : tensor<1xf32>
+    check.compare<@decoded_row, @expected_decoded_row>(%input, %sum, %max) : (tensor<64xi8>, tensor<1xf32>, tensor<1xf32>) -> () {
+      check.expect.bitwise actual(%sum) expected(%sum) : tensor<1xf32>
+      check.expect.bitwise actual(%max) expected(%max) : tensor<1xf32>
+    }
+  }
+  check.return
+}
+
+// A scan and a reduction of the same row. Each collective converges on its
+// own once the fused workgroup has loaded the row.
+kernel.def target(@execution) @prefix_sum() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %p = kernel.workgroup.scan<addf> %v {direction = forward, mode = inclusive} : f32
+  view.store %p, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def target(@execution) @row_max() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %input[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  %m = kernel.workgroup.reduce<maxnumf> %v : f32
+  view.store %m, %out[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def target(@execution) @scan_and_max() launch(%input: buffer, %prefix: buffer, %max: buffer) {
+  %a, %b, %c = buffer.assume.noalias %input, %prefix, %max : buffer, buffer, buffer
+  kernel.launch @prefix_sum(%a, %b) : (buffer, buffer)
+  kernel.launch @row_max(%a, %c) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_scan_and_max(%input: buffer, %prefix: buffer, %max: buffer) {
+  %offset = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 64 : index
+  %step = index.constant 1 : index
+  %zero = scalar.constant 0.0 : f32
+  %a = buffer.view %input[%offset] : buffer -> view<64xf32>
+  %b = buffer.view %prefix[%offset] : buffer -> view<64xf32>
+  %c = buffer.view %max[%offset] : buffer -> view<1xf32>
+  %largest, %final = scf.for %i = [%start to %end step %step](%peak = %zero : f32, %running = %zero : f32) -> (f32, f32) {
+    %v = view.load %a[%i] : view<64xf32> -> f32
+    %next = scalar.addf %running, %v : f32
+    view.store %next, %b[%i] : f32, view<64xf32>
+    %larger = scalar.maxnumf %peak, %v : f32
+    scf.yield %larger, %next : f32, f32
+  }
+  view.store %largest, %c[0] : f32, view<1xf32>
+  func.return
+}
+
+check.scenario @shared_scan {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1.0) step(1.0) : tensor<64xf32>
+    %prefix = check.generate.fill value(-1.0) : tensor<64xf32>
+    %max = check.generate.fill value(-1.0) : tensor<1xf32>
+    check.compare<@scan_and_max, @expected_scan_and_max>(%input, %prefix, %max) : (tensor<64xf32>, tensor<64xf32>, tensor<1xf32>) -> () {
+      check.expect.bitwise actual(%prefix) expected(%prefix) : tensor<64xf32>
+      check.expect.bitwise actual(%max) expected(%max) : tensor<1xf32>
+    }
+  }
+  check.return
+}
+
 command.def target(@execution) @across() launch(%input: buffer, %left: buffer, %right: buffer, %extra: buffer, %middle: buffer) {
   %a, %b, %c, %d, %e = buffer.assume.noalias %input, %left, %right, %extra, %middle : buffer, buffer, buffer, buffer, buffer
   kernel.launch @double(%a, %b) : (buffer, buffer)
