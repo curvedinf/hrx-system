@@ -90,6 +90,9 @@ typedef struct loom_cmd_launch_fusion_row_t {
   bool product_reused;
   // True for two original dispatches placed together without fusion.
   bool same_wave;
+  // True when the evaluation moved a private intermediate of a memory
+  // exchange into workgroup storage; the product then allocates it there.
+  bool local_intermediate;
   // Logical scalar read bytes avoided by this exchange if selected.
   // Does not predict cache hits or physical transactions.
   uint64_t potential_load_bytes_saved;

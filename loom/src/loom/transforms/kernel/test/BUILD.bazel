@@ -37,6 +37,7 @@ loom_check_test_suite(
         "launch_fusion_forward.loom-test",
         "launch_fusion_forward_multi.loom-test",
         "launch_fusion_forward_private.loom-test",
+        "launch_fusion_local.loom-test",
         "launch_fusion_match.loom-test",
         "launch_fusion_reduction.loom-test",
         "launch_fusion_shared.loom-test",

@@ -17,12 +17,36 @@
 extern "C" {
 #endif
 
+// A private intermediate moved into workgroup storage for a memory
+// exchange. Both bodies reach it through their arguments at |producer_argument|
+// and |consumer_argument|; the fused kernel allocates it in the workgroup
+// space with |bytes| and |alignment| instead of taking it as an argument.
+typedef struct loom_kernel_fusion_local_intermediate_t {
+  uint64_t bytes;
+  uint32_t alignment;
+  uint16_t producer_argument;
+  uint16_t consumer_argument;
+} loom_kernel_fusion_local_intermediate_t;
+
 iree_status_t loom_kernel_fusion_build(
     loom_module_t* module, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, loom_symbol_ref_t fused_ref,
+    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena);
+
+// Builds a fused kernel as above, with an optional |local_intermediate| for a
+// memory exchange through a private intermediate; NULL keeps it in global
+// memory as the bodies' arguments supply it.
+iree_status_t loom_kernel_fusion_build_with_local_intermediate(
+    loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
+    bool elide_stores, loom_symbol_ref_t fused_ref,
+    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
     bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
     uint16_t* out_used_argument_count, iree_arena_allocator_t* arena);
 

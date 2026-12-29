@@ -1340,6 +1340,115 @@ static bool loom_launch_view_root_operand(const loom_op_t* defining_op,
   return false;
 }
 
+// Returns the private allocation behind a vertical pair's intermediate.
+// Both argument values are walked toward it through view-producing ops; every
+// use of every chain value must be one of the two launches or a chain op of
+// either walk, so a third consumer of the allocation disqualifies it. A chain
+// op asserting a memory space disqualifies it too, since the exchange would
+// move the storage to the workgroup space. The allocation must have a static
+// byte length, which |out_bytes| and |out_alignment| receive.
+static const loom_op_t* loom_launch_private_intermediate_allocation(
+    const loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second, loom_value_id_t producer_value,
+    loom_value_id_t consumer_value, uint64_t* out_bytes,
+    uint32_t* out_alignment) {
+  *out_bytes = 0;
+  *out_alignment = 0;
+  const loom_op_t* chain_ops[2 * LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH];
+  loom_value_id_t chain_values[IREE_ARRAYSIZE(chain_ops)];
+  uint16_t chain_count = 0;
+  const loom_op_t* allocas[2] = {NULL, NULL};
+  for (uint8_t which = 0; which < 2; ++which) {
+    loom_value_id_t current = which == 0 ? producer_value : consumer_value;
+    for (uint8_t depth = 0; depth < LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH;
+         ++depth) {
+      const loom_value_t* value = loom_module_value(module, current);
+      if (!value || loom_value_is_block_arg(value)) {
+        return NULL;
+      }
+      const loom_op_t* def = loom_value_def_op(value);
+      if (!def) {
+        return NULL;
+      }
+      loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+      switch (def->kind) {
+        case LOOM_OP_BUFFER_VIEW:
+          source = loom_buffer_view_buffer(def);
+          break;
+        case LOOM_OP_VIEW_SUBVIEW:
+          source = loom_view_subview_source(def);
+          break;
+        case LOOM_OP_VIEW_REFINE:
+          source = loom_view_refine_source(def);
+          break;
+        case LOOM_OP_VIEW_BITCAST:
+          source = loom_view_bitcast_source(def);
+          break;
+        case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+        case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+        case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+        case LOOM_OP_VIEW_DUPLICATE:
+          if (!loom_launch_view_root_operand(def, current, &source)) {
+            return NULL;
+          }
+          break;
+        case LOOM_OP_BUFFER_ALLOCA:
+          allocas[which] = def;
+          current = LOOM_VALUE_ID_INVALID;
+          break;
+        default:
+          return NULL;
+      }
+      if (current == LOOM_VALUE_ID_INVALID) {
+        break;
+      }
+      if (source == LOOM_VALUE_ID_INVALID ||
+          chain_count == IREE_ARRAYSIZE(chain_ops)) {
+        return NULL;
+      }
+      chain_values[chain_count] = current;
+      chain_ops[chain_count] = def;
+      ++chain_count;
+      current = source;
+    }
+    if (allocas[which] == NULL) {
+      return NULL;
+    }
+  }
+  if (allocas[0] != allocas[1]) {
+    return NULL;
+  }
+  for (uint16_t i = 0; i < chain_count; ++i) {
+    const loom_value_t* value = loom_module_value(module, chain_values[i]);
+    if (!value || loom_value_has_attribute_uses(value)) {
+      return NULL;
+    }
+    for (uint32_t u = 0; u < value->use_count; ++u) {
+      const loom_op_t* user = loom_use_user_op(loom_value_uses(value)[u]);
+      bool allowed = user == first->launch_op || user == second->launch_op;
+      for (uint16_t k = 0; !allowed && k < chain_count; ++k) {
+        allowed = user == chain_ops[k];
+      }
+      if (!allowed) {
+        return NULL;
+      }
+    }
+  }
+  const loom_op_t* length = loom_launch_defining_op(loom_module_value(
+      module, loom_buffer_alloca_byte_length(allocas[0])));
+  if (length == NULL || !loom_index_constant_isa(length)) {
+    return NULL;
+  }
+  const loom_attribute_t bytes = loom_index_constant_value(length);
+  if (bytes.kind != LOOM_ATTR_I64 || loom_attr_as_i64(bytes) <= 0 ||
+      loom_attr_as_i64(bytes) > INT64_MAX) {
+    return NULL;
+  }
+  *out_bytes = (uint64_t)loom_attr_as_i64(bytes);
+  *out_alignment = (uint32_t)loom_buffer_alloca_base_alignment(allocas[0]);
+  return allocas[0];
+}
+
 static bool loom_launch_all_uses_are_fusion_arguments(
     const loom_module_t* module, loom_value_id_t value_id,
     const loom_op_t* first_launch, const loom_op_t* second_launch,
@@ -1948,7 +2057,7 @@ static bool loom_launch_endpoint_argument_equal(
 }
 
 void loom_kernel_launch_classify_pair(
-    const loom_value_fact_table_t* facts,
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
     const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     loom_kernel_launch_fusion_candidate_t* out) {
@@ -2030,6 +2139,10 @@ void loom_kernel_launch_classify_pair(
         out->producer_write_argument = i;
         out->consumer_read_argument = j;
         out->intermediate_value = a;
+        out->intermediate_allocation =
+            loom_launch_private_intermediate_allocation(
+                module, first, second, a, b, &out->intermediate_bytes,
+                &out->intermediate_alignment);
       }
     }
   }
@@ -2423,7 +2536,7 @@ iree_status_t loom_kernel_launch_graph_build(
       const loom_kernel_launch_site_t* a = &out_graph->sites[i - d];
       loom_kernel_launch_fusion_candidate_t* candidate =
           &out_graph->candidates[out_graph->candidate_count++];
-      loom_kernel_launch_classify_pair(facts, a, b, candidate);
+      loom_kernel_launch_classify_pair(module, facts, a, b, candidate);
       if (candidate->legal && !loom_kernel_fusion_contracts_match(
                                   module, a->kernel_def_op, b->kernel_def_op)) {
         candidate->legal = false;

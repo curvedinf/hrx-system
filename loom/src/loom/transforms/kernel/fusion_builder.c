@@ -1271,6 +1271,7 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, bool share_workgroup_storage,
     const loom_kernel_body_summary_t* bodies,
+    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
     const uint32_t first_counts[3], const uint32_t second_counts[3],
     const loom_target_workgroup_size_t* first_size,
     const loom_target_workgroup_size_t* second_size,
@@ -1279,6 +1280,9 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
   const loom_block_t* entry_a =
       loom_region_const_entry_block(loom_kernel_def_body(kernel_op_a));
   const uint16_t offset_b = entry_a ? entry_a->arg_count : (uint16_t)0;
+  const loom_block_t* entry_b =
+      loom_region_const_entry_block(loom_kernel_def_body(kernel_op_b));
+  const uint16_t entry_b_count = entry_b ? entry_b->arg_count : (uint16_t)0;
   const loom_location_id_t location = fused_kernel_op->location;
   loom_builder_ip_t saved = loom_builder_enter_region(
       builder, fused_kernel_op, loom_kernel_def_body(fused_kernel_op));
@@ -1301,8 +1305,11 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
       !(consumer_barrier != NULL && loom_kernel_fusion_is_seam_barrier(
                                         consumer_barrier,
                                         LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL));
+  // The local intermediate lives in workgroup storage across the seam, so
+  // it needs the separating barrier as much as the bodies' own storage does.
   const bool insert_workgroup =
-      share_workgroup_storage && !seam.workgroup_acq_rel &&
+      (share_workgroup_storage || local_intermediate != NULL) &&
+      !seam.workgroup_acq_rel &&
       !(consumer_barrier != NULL &&
         loom_kernel_fusion_is_seam_barrier(
             consumer_barrier, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP));
@@ -1318,9 +1325,55 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
         exchange, host_size->x, bindings, binding_count, elide_stores,
         insert_workgroup, skip_leading_consumer, bodies, arena);
   } else if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
-    status = loom_kernel_fusion_clone_body(
-        source_module_a, kernel_op_a, target_module, builder,
-        fused_entry->arg_ids, 0, /*skip_leading=*/0, arena);
+    // A local intermediate is allocated in workgroup storage at the start of
+    // the fused body, and both bodies reach it through their intermediate
+    // arguments in place of the entry arguments. The entry arguments then
+    // fall away as unused.
+    const loom_value_id_t* first_arguments = fused_entry->arg_ids;
+    const loom_value_id_t* second_arguments = fused_entry->arg_ids;
+    if (local_intermediate != NULL) {
+      loom_value_id_t byte_count = LOOM_VALUE_ID_INVALID;
+      loom_op_t* byte_count_op = NULL;
+      status = loom_index_constant_build(
+          builder, loom_attr_i64((int64_t)local_intermediate->bytes),
+          loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET), location, &byte_count_op);
+      if (iree_status_is_ok(status)) {
+        byte_count = loom_index_constant_result(byte_count_op);
+      }
+      loom_op_t* alloca_op = NULL;
+      if (iree_status_is_ok(status)) {
+        status = loom_buffer_alloca_build(
+            builder, /*build_flags=*/0,
+            LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP, LOOM_VALUE_ID_INVALID,
+            (int64_t)local_intermediate->alignment, byte_count,
+            loom_type_buffer(), location, &alloca_op);
+      }
+      if (iree_status_is_ok(status)) {
+        const loom_value_id_t local_value =
+            loom_buffer_alloca_result(alloca_op);
+        loom_value_id_t* first_copy = NULL;
+        loom_value_id_t* second_copy = NULL;
+        status = iree_arena_allocate_array(
+            arena, entry_a->arg_count + entry_b_count, sizeof(*first_copy),
+            (void**)&first_copy);
+        if (iree_status_is_ok(status)) {
+          memcpy(first_copy, fused_entry->arg_ids,
+                 entry_a->arg_count * sizeof(*first_copy));
+          first_copy[local_intermediate->producer_argument] = local_value;
+          second_copy = first_copy + entry_a->arg_count;
+          memcpy(second_copy, fused_entry->arg_ids + entry_a->arg_count,
+                 entry_b_count * sizeof(*second_copy));
+          second_copy[local_intermediate->consumer_argument] = local_value;
+          first_arguments = first_copy;
+          second_arguments = second_copy;
+        }
+      }
+    }
+    if (iree_status_is_ok(status)) {
+      status = loom_kernel_fusion_clone_body(
+          source_module_a, kernel_op_a, target_module, builder, first_arguments,
+          0, /*skip_leading=*/0, arena);
+    }
     loom_op_t* barrier_op = NULL;
     if (iree_status_is_ok(status) && insert_global) {
       status = loom_kernel_barrier_build(
@@ -1340,7 +1393,8 @@ static iree_status_t loom_kernel_fusion_build_fused_kernel_body(
     if (iree_status_is_ok(status)) {
       status = loom_kernel_fusion_clone_body(
           source_module_b, kernel_op_b, target_module, builder,
-          fused_entry->arg_ids, offset_b, skip_leading_consumer, arena);
+          second_arguments, local_intermediate != NULL ? 0 : offset_b,
+          skip_leading_consumer, arena);
     }
   } else {
     const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
@@ -1667,6 +1721,21 @@ iree_status_t loom_kernel_fusion_build(
     bool elide_stores, loom_symbol_ref_t fused_ref,
     bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
     uint16_t* out_used_argument_count, iree_arena_allocator_t* arena) {
+  return loom_kernel_fusion_build_with_local_intermediate(
+      module, first, second, kind, exchange, bindings, binding_count,
+      elide_stores, fused_ref, NULL, prune_unused_arguments,
+      out_used_argument_indices, out_used_argument_count, arena);
+}
+
+iree_status_t loom_kernel_fusion_build_with_local_intermediate(
+    loom_module_t* module, const loom_kernel_launch_site_t* first,
+    const loom_kernel_launch_site_t* second,
+    loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
+    const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
+    bool elide_stores, loom_symbol_ref_t fused_ref,
+    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
+    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena) {
   if (out_used_argument_indices) {
     *out_used_argument_indices = NULL;
   }
@@ -1759,8 +1828,9 @@ iree_status_t loom_kernel_fusion_build(
        second->body.has_dynamic_workgroup_storage);
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_fused_kernel_body(
       module, a, module, b, kernel, entry, kind, exchange, bindings,
-      binding_count, elide_stores, share_workgroup_storage, bodies, grid_a,
-      grid_b, &sa, &sb, &host, module, &builder, arena));
+      binding_count, elide_stores, share_workgroup_storage, bodies,
+      local_intermediate, grid_a, grid_b, &sa, &sb, &host, module, &builder,
+      arena));
   if (!prune_unused_arguments || out_used_argument_indices == NULL ||
       out_used_argument_count == NULL) {
     return iree_ok_status();

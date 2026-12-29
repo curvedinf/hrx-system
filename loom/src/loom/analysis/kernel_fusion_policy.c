@@ -1141,6 +1141,25 @@ iree_status_t loom_kernel_fusion_evaluate(
       candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
     }
   }
+  // A memory exchange through a private intermediate moves that
+  // intermediate into workgroup storage when the frame fits beside the
+  // larger body's storage, which the two bodies share across the seam. The
+  // intermediate spans both phases and adds to it in full.
+  candidate->local_intermediate = false;
+  if (candidate->kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL &&
+      candidate->exchange == LOOM_KERNEL_EXCHANGE_MEMORY &&
+      candidate->intermediate_allocation != NULL && bundle &&
+      bundle->snapshot && bundle->snapshot->max_workgroup_storage_bytes &&
+      !first->body.has_dynamic_workgroup_storage &&
+      !second->body.has_dynamic_workgroup_storage) {
+    const uint64_t larger = iree_max(first->body.workgroup_storage_bytes,
+                                     second->body.workgroup_storage_bytes);
+    const uint64_t bytes = candidate->intermediate_bytes;
+    if (bytes <= UINT64_MAX - larger &&
+        bytes + larger <= bundle->snapshot->max_workgroup_storage_bytes) {
+      candidate->local_intermediate = true;
+    }
+  }
   // A permuted exchange is one subgroup shuffle only when the workgroup is
   // exactly one wave64 subgroup on the concrete wave64 target; any wider
   // launch spans several subgroups and keeps its synchronization boundary.

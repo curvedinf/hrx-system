@@ -46,8 +46,13 @@ typedef struct loom_cmd_fusion_group_t {
 
 // One slot per unique ordered class pair and launch geometry. Exact keys
 // disambiguate collisions. Indices remain valid across product array growth.
+// Words in a pair slot's product key: two entries with their classes, the
+// kind, the exchange, the forward bindings' hash, the store and intermediate
+// shapes, and both grids.
+#define LOOM_CMD_FUSION_PAIR_KEY_WORDS 15
+
 typedef struct loom_cmd_fusion_pair_slot_t {
-  uint32_t key[14];
+  uint32_t key[LOOM_CMD_FUSION_PAIR_KEY_WORDS];
   iree_host_size_t kernel_plus_one;
 } loom_cmd_fusion_pair_slot_t;
 
@@ -353,7 +358,7 @@ static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
     loom_cmd_fusion_cache_t* cache, const loom_cmd_fusion_site_t* a,
     const loom_cmd_fusion_site_t* b, loom_kernel_launch_fusion_kind_t kind,
     loom_kernel_exchange_t exchange, uint32_t forward_hash, bool elide_stores,
-    const uint32_t x[3], const uint32_t y[3]) {
+    bool local_intermediate, const uint32_t x[3], const uint32_t y[3]) {
   // Class identity includes the bound target, all scalar and layout facts,
   // predicates and the static workgroup size. No hash is used as identity.
   const uint32_t key[] = {a->entry_ref.symbol_id,
@@ -364,12 +369,19 @@ static loom_cmd_fusion_pair_slot_t* loom_cmd_fusion_cache_slot(
                           exchange,
                           forward_hash,
                           elide_stores ? 1u : 0u,
+                          // A private intermediate in workgroup storage is a
+                          // different product from one in global memory.
+                          local_intermediate ? 1u : 0u,
                           x[0],
                           x[1],
                           x[2],
                           y[0],
                           y[1],
                           y[2]};
+  // A key longer than the slot's array would overflow into the slots after it.
+  IREE_STATIC_ASSERT_ENUM_EQ(IREE_ARRAYSIZE(key),
+                             LOOM_CMD_FUSION_PAIR_KEY_WORDS,
+                             "pair key must fit the pair slot");
   uint32_t hash = 2166136261u;
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(key); ++i) {
     hash = (hash ^ key[i]) * 16777619u;
@@ -482,11 +494,12 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
     loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
-    bool elide_stores, const uint32_t first_counts[3],
-    const uint32_t second_counts[3], loom_module_t* plan_module,
-    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
-    iree_allocator_t host_allocator, uint32_t* next_fusion_name,
-    uint32_t* next_rename_ordinal,
+    bool elide_stores,
+    const loom_kernel_fusion_local_intermediate_t* local_intermediate,
+    const uint32_t first_counts[3], const uint32_t second_counts[3],
+    loom_module_t* plan_module, iree_arena_block_pool_t* block_pool,
+    iree_arena_allocator_t* arena, iree_allocator_t host_allocator,
+    uint32_t* next_fusion_name, uint32_t* next_rename_ordinal,
     const uint16_t** out_used_argument_indices,
     uint16_t* out_used_argument_count,
     loom_kernel_class_product_t* out_product) {
@@ -607,12 +620,11 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
         .workgroup_count = {second_counts[0], second_counts[1],
                             second_counts[2]},
     };
-    status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
-                                      exchange, bindings, binding_count,
-                                      elide_stores, fused_ref,
-                                      /*prune_unused_arguments=*/true,
-                                      out_used_argument_indices,
-                                      out_used_argument_count, arena);
+    status = loom_kernel_fusion_build_with_local_intermediate(
+        linked_module, &left, &right, kind, exchange, bindings, binding_count,
+        elide_stores, fused_ref, local_intermediate,
+        /*prune_unused_arguments=*/true, out_used_argument_indices,
+        out_used_argument_count, arena);
   }
 
   // Project just the fused kernel closure into a standalone product module.
@@ -900,11 +912,14 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   const loom_kernel_launch_site_t b =
       loom_cmd_fusion_endpoint(second, second_counts);
   loom_kernel_launch_fusion_candidate_t candidate;
-  loom_kernel_launch_classify_pair(facts, &a, &b, &candidate);
+  loom_kernel_launch_classify_pair(module, facts, &a, &b, &candidate);
   loom_kernel_fusion_decision_t policy_decision;
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_evaluate(
       target_facts, &a, &b, &candidate, &policy_decision));
   row->shape_class = policy_decision.shape_class;
+  // The evaluation decides where the intermediate lives; the apply pass only
+  // re-classifies the pair, so the decision travels with the row.
+  row->local_intermediate = candidate.local_intermediate;
   const loom_kernel_launch_fusion_kind_t kind = candidate.kind;
   row->kind = kind;
   row->scope = candidate.scope;
@@ -948,8 +963,12 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   const uint64_t first_storage = a.body.workgroup_storage_bytes;
   const uint64_t second_storage = b.body.workgroup_storage_bytes;
   const bool vertical = kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
+  // A private intermediate moved into workgroup storage spans both phases.
+  const uint64_t intermediate_storage =
+      candidate.local_intermediate ? candidate.intermediate_bytes : 0;
   const uint64_t body_storage =
-      vertical ? iree_max(first_storage, second_storage) : 0;
+      (vertical ? iree_max(first_storage, second_storage) : 0) +
+      intermediate_storage;
   const bool storage_fits =
       vertical ? body_storage <= UINT64_MAX - scratch
                : first_storage <= UINT64_MAX - second_storage &&
@@ -1010,7 +1029,8 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   const loom_kernel_launch_site_t endpoint_b =
       loom_cmd_fusion_endpoint(second, second_counts);
   loom_kernel_launch_fusion_candidate_t candidate = {0};
-  loom_kernel_launch_classify_pair(facts, &endpoint_a, &endpoint_b, &candidate);
+  loom_kernel_launch_classify_pair(module, facts, &endpoint_a, &endpoint_b,
+                                   &candidate);
   const loom_kernel_forward_binding_t* bindings =
       candidate.legal && candidate.kind == kind &&
               candidate.exchange == row->exchange &&
@@ -1025,9 +1045,17 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
     elide_stores &= loom_kernel_launch_forward_is_private(
         module, &endpoint_a, &endpoint_b, &bindings[i]);
   }
+  const loom_kernel_fusion_local_intermediate_t local_intermediate = {
+      .bytes = candidate.intermediate_bytes,
+      .alignment = candidate.intermediate_alignment,
+      .producer_argument = candidate.producer_write_argument,
+      .consumer_argument = candidate.consumer_read_argument,
+  };
+  const loom_kernel_fusion_local_intermediate_t* local =
+      row->local_intermediate ? &local_intermediate : NULL;
   loom_cmd_fusion_pair_slot_t* slot = loom_cmd_fusion_cache_slot(
       cache, first, second, kind, row->exchange, forward_hash, elide_stores,
-      first_counts, second_counts);
+      local != NULL, first_counts, second_counts);
   if (elide_stores) {
     uint16_t unique = 0;
     for (uint16_t i = 0; i < binding_count; ++i) {
@@ -1048,8 +1076,8 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
         first, second, kind, row->exchange, bindings, binding_count,
-        elide_stores, first_counts, second_counts, module, block_pool, arena,
-        host_allocator, next_fusion_name, next_rename_ordinal,
+        elide_stores, local, first_counts, second_counts, module, block_pool,
+        arena, host_allocator, next_fusion_name, next_rename_ordinal,
         &used_argument_indices, &used_argument_count, &fused_product);
     if (!iree_status_is_ok(link_status)) {
       loom_kernel_class_product_deinitialize(&fused_product);

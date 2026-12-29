@@ -194,9 +194,16 @@ static iree_status_t loom_launch_fusion_fuse_candidate(
   const uint16_t total_count = first_count + second->arguments.count;
   const uint16_t* used_argument_indices = NULL;
   uint16_t used_argument_count = 0;
-  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build(
+  const loom_kernel_fusion_local_intermediate_t local_intermediate = {
+      .bytes = candidate->intermediate_bytes,
+      .alignment = candidate->intermediate_alignment,
+      .producer_argument = candidate->producer_write_argument,
+      .consumer_argument = candidate->consumer_read_argument,
+  };
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_with_local_intermediate(
       module, first, second, candidate->kind, candidate->exchange,
       candidate->forward, candidate->forward_count, elide_stores, fused_ref,
+      candidate->local_intermediate ? &local_intermediate : NULL,
       /*prune_unused_arguments=*/true, &used_argument_indices,
       &used_argument_count, pass->arena));
   loom_value_id_t* unused_values = NULL;

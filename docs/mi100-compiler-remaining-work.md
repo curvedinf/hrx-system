@@ -440,6 +440,27 @@ test. No end-to-end performance claim is made in this revision.
   chain, now forwards and its golden changed accordingly. Tests:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_epilogue`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_write_conflict`.
+- **Phase 7 workgroup-local intermediate allocation:** a memory exchange
+  through a private intermediate wrote and read it in global memory behind a
+  barrier even though nothing outside the pair could observe it. The
+  classifier now walks both launches' intermediate arguments through their
+  view chains to one allocation, requiring every use of every chain value to
+  be one of the two launches or a chain op, no memory-space assertion and a
+  static byte length; the policy moves the intermediate into workgroup
+  storage when its frame fits beside the larger body's storage, and the
+  builder allocates it there and maps both bodies' intermediate arguments to
+  it, so the entry loses the intermediate and the command program loses its
+  transient allocation. On a pair whose consumer reads its own element and the
+  mirrored one, which keeps a materialized exchange, the fused kernel lowers
+  to one `ds_write` and two `ds_read` with a single rendezvous, and only the
+  input load and output store reach global memory. An observable intermediate
+  and one of 256 KiB, beyond the target's workgroup storage, stay in global
+  memory. In the command-plan path the decision travels with the row, since
+  the apply pass only re-classifies the pair, and the product cache key
+  gained a word for the storage choice; its slot array was sized by a literal
+  and overflowed until a static assert tied the two together. No speedup has
+  been measured on hardware. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_local`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -542,7 +563,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **63 of 239 task items checked**, 176
+Checklist status after this revision: **64 of 239 task items checked**, 175
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -684,14 +705,15 @@ are deliberately retained, and general epilogue inlining stays open.
 
 The implemented broadcast cases, the workgroup-uniform reduction forward, the
 LDS lifetime sharing between the bodies of a vertical fusion, the seam's
-barrier minimization and the subgroup shuffle for reversed and xor-permuted
+barrier minimization, the subgroup shuffle for reversed and xor-permuted
+exchanges and the workgroup-local intermediate for private materialized
 exchanges cover a limited subset of possible exchanges.
 
 - [ ] Arbitrary lane-to-lane exchange recognition.
 - [x] Shuffle and permutation selection.
 - [x] General reduction-result forwarding.
 - [x] Vector-valued subgroup exchanges.
-- [ ] Workgroup-local intermediate allocation.
+- [x] Workgroup-local intermediate allocation.
 - [x] LDS lifetime sharing between fused operations.
 - [ ] Bank-conflict-aware intermediate placement.
 - [x] Barrier minimization across fused regions.

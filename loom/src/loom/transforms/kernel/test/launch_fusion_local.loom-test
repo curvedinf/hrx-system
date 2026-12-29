@@ -1,0 +1,267 @@
+// RUN: with-checks pass launch-fusion
+
+// The consumer reads its own element and the mirrored one, so the pair keeps
+// a materialized exchange. The intermediate is a private allocation that
+// nothing else uses, so the fused kernel allocates it in workgroup storage
+// instead of global memory and no longer takes it as an argument.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def target(@target) @mirror_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<64xf32> -> f32
+  %m = view.load %src[%mirrored] : view<64xf32> -> f32
+  %y = scalar.mulf %x, %m : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @mirror_private() launch(%a: buffer, %b: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  kernel.launch @lane_write(%a, %mid_view) : (buffer, view<64xf32>)
+  kernel.launch @mirror_read(%mid_view, %b) : (view<64xf32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%a, %b) : (buffer, buffer)*
+CHECK: *kernel.def target(@target) @__launch_fusion_0(*
+// The command's global allocation is eliminated as dead; the fused kernel
+// allocates the intermediate in workgroup storage with its frame.
+CHECK-NOT: *buffer.alloca<global>*
+CHECK-COUNT-1: *buffer.alloca<workgroup> align(4) %* : buffer*
+CHECK: *index.constant 256 : offset*
+// Both of the consumer's reads come from the workgroup allocation behind the
+// seam barriers.
+CHECK-COUNT-2: *%m = view.load %src*[%mirrored] : view<64xf32> -> f32*
+CHECK-COUNT-1: *kernel.barrier<global> scope(workgroup) ordering(acq_rel)*
+CHECK-COUNT-1: *kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)*
+
+// ====
+// RUN: with-checks emit command-program @mirror_private report
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_report() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def target(@target) @mirror_read_report() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<64xf32> -> f32
+  %m = view.load %src[%mirrored] : view<64xf32> -> f32
+  %y = scalar.mulf %x, %m : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @mirror_private() launch(%a: buffer, %b: buffer) {
+  %bytes = index.constant 256 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  kernel.launch @lane_write_report(%a, %mid_view) : (buffer, view<64xf32>)
+  kernel.launch @mirror_read_report(%mid_view, %b) : (view<64xf32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 * workgroup_storage_bytes=256 storage_known=true
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks emit command-program @mirror_observable report
+
+// Control: the same pair with an observable intermediate, a command argument
+// that later work may read. It stays in global memory and the fused kernel
+// takes it as an argument.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_observable() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def target(@target) @mirror_read_observable() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<64xf32> -> f32
+  %m = view.load %src[%mirrored] : view<64xf32> -> f32
+  %y = scalar.mulf %x, %m : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @mirror_observable() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @lane_write_observable(%left, %middle) : (buffer, buffer)
+  kernel.launch @mirror_read_observable(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 * workgroup_storage_bytes=0 storage_known=true
+// The intermediate reaches the fused kernel through both bodies' arguments.
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @mirror_large report
+
+// Control: a private intermediate of 256 KiB exceeds the target's workgroup
+// storage. It stays in global memory as a transient allocation.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_large() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<65536xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[%lane] : f32, view<65536xf32>
+  kernel.return
+}
+
+kernel.def target(@target) @mirror_read_large() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %mid[%zero] : buffer -> view<65536xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<65536xf32> -> f32
+  %m = view.load %src[%mirrored] : view<65536xf32> -> f32
+  %y = scalar.mulf %x, %m : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @mirror_large() launch(%a: buffer, %b: buffer) {
+  %bytes = index.constant 262144 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(4) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<65536xf32>
+  kernel.launch @lane_write_large(%a, %mid_view) : (buffer, view<65536xf32>)
+  kernel.launch @mirror_read_large(%mid_view, %b) : (view<65536xf32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 * workgroup_storage_bytes=0 storage_known=true
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+CHECK: *transient: root[* bytes=262144 alignment=4*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The fused product's shape on gfx908: the intermediate is written once and
+// read twice through workgroup storage, and the barrier pair lowers to one
+// rendezvous. Only the input load and the output store reach global memory.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @mirror_fused(%a: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %bytes = index.constant 256 : offset
+  %mid = buffer.alloca<workgroup> align(4) %bytes : buffer
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %v = view.load %in[%lane] : view<64xf32> -> f32
+  view.store %v, %dst[%lane] : f32, view<64xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %last = index.constant 63 : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %mid[%zero] : buffer -> view<64xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %x = view.load %src[%lane] : view<64xf32> -> f32
+  %m = view.load %src[%mirrored] : view<64xf32> -> f32
+  %y = scalar.mulf %x, %m : f32
+  view.store %y, %out[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *ds_write_b32*
+CHECK-COUNT-2: *ds_read_b32*
+CHECK-COUNT-1: *global_load_*
+CHECK-COUNT-1: *global_store_*
+CHECK-COUNT-1: *s_barrier*
+CHECK: *storage {byte_alignment = 4, byte_length = 256} : low.storage<workgroup>*

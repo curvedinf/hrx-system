@@ -356,6 +356,16 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   uint32_t second_site_ordinal;
   // Intermediate buffer value for vertical candidates, else INVALID.
   loom_value_id_t intermediate_value;
+  // The private allocation behind the intermediate of a vertical pair, when
+  // both launches reach it through view chains nothing else uses, no chain
+  // op asserts a memory space and the allocation has a static byte length.
+  // NULL for an observable or unproven intermediate.
+  const loom_op_t* intermediate_allocation;
+  uint64_t intermediate_bytes;
+  uint32_t intermediate_alignment;
+  // Set by the policy when a memory exchange should move a private
+  // intermediate into workgroup storage instead of global memory.
+  bool local_intermediate;
   // Producer argument ordinal written for vertical candidates.
   uint16_t producer_write_argument;
   // Consumer argument ordinal read for vertical candidates.
@@ -393,9 +403,10 @@ bool loom_kernel_fusion_contracts_match(const loom_module_t* module,
                                         const loom_op_t* a, const loom_op_t* b);
 
 // Both direct launches and materialized dispatches use the same dependency
-// test. Argument IDs are in the caller's fact domain.
+// test. Argument IDs are in the caller's fact domain. |module| owns the
+// launches' arguments and supplies the use lists for privacy proofs.
 void loom_kernel_launch_classify_pair(
-    const loom_value_fact_table_t* facts,
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
     const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     loom_kernel_launch_fusion_candidate_t* out_candidate);
