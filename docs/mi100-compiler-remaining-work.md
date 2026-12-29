@@ -740,6 +740,59 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/transforms/kernel/test:launch_fusion_cooperative`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 4 analysis through callees:** a kernel body that called a local
+  function read as opaque memory to the summary, since a call has memory
+  traits but no view to trace, so no pair containing it fused; the top-two
+  routing kernel of the checked benchmarks, whose selection lives in an
+  inline helper, was rejected as opaque on the command path and kept its two
+  dispatches. The command plan inlines configuration helpers in command
+  roots, not kernel bodies, so nothing opened the call before launch fusion.
+  A local function is now summarized over its own arguments and merged into
+  its caller: each argument the callee reads or writes is placed through the
+  call's operand, so an effect on a buffer the caller passes lands on the
+  caller's parameter and one on a private allocation lands nowhere; its
+  counts and flags are added, and the body records that it calls. A callee
+  that cannot be followed or placed, or that is itself opaque, leaves the
+  body opaque as before, and nesting is cut off after four levels, so a
+  recursive callee is not followed. The fused product is the kernel's
+  reachable closure, so a fused kernel keeps its calls and the product
+  carries their definitions. Forwarding exchanges pair the accesses they can
+  see, so a body that calls keeps its launch boundary for them and only
+  co-schedules; on an MI100 the routing pair with its calls intact ran as
+  one combined dispatch and produced bitwise-equal routes, scores and rows
+  to a reference through the same helper. Loops, contractions and recurrent
+  updates inside callees are not yet recognized through the call, and no
+  speedup has been measured. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_routing`.
+- **Phase 4 routing, top-k and scatter recognition:** routing was followed
+  only as the gather and scatter operations of the vector dialect, and a
+  load or store at an index that a load produced was filed as elementwise
+  work; a running best with its identifier, compared and selected step by
+  step, was elementwise work too. Routing is now followed as dataflow. An
+  access at an index that a load, a selection or a call produced is a routed
+  gather or scatter, through its indices or the byte offset of its view. A
+  comparison that drives several selections at once, one of them moving a
+  value the comparison read, over values that are not both constants, is a
+  selection update; the updates linked through the values they track form a
+  chain, counted with the updates. A product of a routed load and a loaded
+  weight inside a loop is a routed accumulation. The summary records these,
+  the report names them after the quantization pipelines, and bodies take a
+  routing or a top-k idiom, with scatter extended to routed stores; a clamp
+  built from selections against constants is none of them. The top-two
+  routing kernel reads as routing with two routed gathers and eight
+  selection updates in four chains, one per call, or in one chain once
+  inlined; the routed combine loop of the checked benchmarks, which gathers
+  an expert's row by a loaded identifier under a validity guard and scales
+  it by a loaded weight, reads as routing with one gather and one
+  accumulation; a store by a loaded identifier reads as scatter; and an
+  unrolled argmax over loaded scores reads as top-k, one chain of three
+  updates. Each pairs as row-class work. On an MI100 the routing pair, the
+  combine pair and the scatter pair each ran as one combined dispatch and
+  produced bitwise-equal results to references. Sort-based or approximate
+  top-k, expert grouping and callees that are templates are not recognized,
+  nothing is costed by these facts yet, and no speedup has been measured.
+  Tests: `//loom/src/loom/transforms/kernel/test:launch_fusion_routing`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 shared-input projection recognition across differing geometry:**
   the classifier, which alone sees both launches' actual arguments, marks a
   horizontal pair as a shared projection when both bodies are lane-varying
@@ -915,7 +968,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **74 of 239 task items checked**, 165
+Checklist status after this revision: **75 of 239 task items checked**, 164
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -1004,7 +1057,7 @@ planned computational provider architecture remains open.
 - [ ] Complete GEMV and GEMM structural recognition.
 - [x] Quantization and dequantization pipeline recognition.
 - [x] Shared-input projection recognition across differing geometry.
-- [ ] Scatter, routing and top-k recognition.
+- [x] Scatter, routing and top-k recognition.
 - [x] Recurrent state-update recognition.
 - [ ] Distributed collective recognition.
 - [ ] Multiple competing executable providers per computational idiom.

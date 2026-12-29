@@ -11,6 +11,7 @@
 #include "loom/analysis/view_regions.h"
 #include "loom/ir/context.h"
 #include "loom/ops/buffer/ops.h"
+#include "loom/ops/func/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
@@ -32,6 +33,11 @@ static bool loom_launch_has_input(const loom_module_t* module,
                                   const loom_op_t* op, bool reduction,
                                   unsigned depth);
 static bool loom_launch_op_is_normalization_chain(const loom_op_t* op);
+
+static void loom_launch_add_saturating(uint16_t* accumulator, uint16_t addend) {
+  *accumulator = *accumulator > UINT16_MAX - addend ? UINT16_MAX
+                                                    : *accumulator + addend;
+}
 
 static uint64_t loom_launch_hash_mix(uint64_t hash, uint64_t value) {
   hash ^= value;
@@ -138,6 +144,9 @@ static bool loom_kernel_launch_graph_view_is_parameter(
     const loom_module_t* module, const loom_block_t* body_block,
     loom_value_id_t view_value, uint16_t* out_parameter);
 static bool loom_launch_is_integer_to_float(const loom_op_t* op);
+struct loom_launch_summary_context_t;
+static bool loom_launch_merge_call(
+    struct loom_launch_summary_context_t* context, const loom_op_t* call);
 static void loom_launch_recognize_dequantization(
     const loom_module_t* module, const loom_op_t* op, bool in_loop,
     loom_kernel_body_summary_t* summary);
@@ -2326,6 +2335,15 @@ static bool loom_launch_view_argument_mask(const loom_module_t* module,
                                         (uint8_t)(depth - 1), mask);
 }
 
+// The summary of one local function called by the body being summarized.
+typedef struct loom_launch_callee_summary_t {
+  loom_symbol_id_t symbol;
+  loom_kernel_body_summary_t summary;
+} loom_launch_callee_summary_t;
+
+// Calls nested more deeply than this are not followed.
+#define LOOM_KERNEL_LAUNCH_GRAPH_MAX_CALLEE_DEPTH 4
+
 typedef struct loom_launch_summary_context_t {
   const loom_module_t* module;
   const loom_block_t* body_block;
@@ -2340,6 +2358,15 @@ typedef struct loom_launch_summary_context_t {
   uint16_t loop_depth;
   // Set once the body's first load before any store has classified |input|.
   bool input_recorded;
+  // Summaries of the local functions the body calls, in call order, and the
+  // nesting of summaries being merged, so that a recursive callee is cut
+  // off rather than followed.
+  loom_launch_callee_summary_t* callees;
+  uint16_t callee_count;
+  uint8_t callee_depth;
+  // The comparisons that head a selection update, in visitation order.
+  const loom_op_t** selection_compares;
+  uint16_t selection_compare_count;
 } loom_launch_summary_context_t;
 
 static bool loom_launch_endpoint_kind(const loom_module_t* module,
@@ -2804,6 +2831,282 @@ bool loom_kernel_launch_forward_is_private(
   return false;
 }
 
+// True when |value|, which indexes an access, was itself read or chosen: it
+// descends, through pure operations, from a load, a selection or a call.
+// A kernel argument or a loop's induction variable is neither.
+static bool loom_launch_index_is_routed(const loom_module_t* module,
+                                        loom_value_id_t value, uint8_t depth) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (!def) {
+    return false;
+  }
+  if (loom_view_load_isa(def) || loom_vector_load_isa(def) ||
+      loom_scf_select_isa(def) || loom_func_call_isa(def)) {
+    return true;
+  }
+  if (def->region_count != 0 ||
+      !iree_all_bits_set(loom_op_effective_traits(module, def),
+                         LOOM_TRAIT_PURE)) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (loom_launch_index_is_routed(module, operands[i],
+                                    (uint8_t)(depth - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when a load or store reads or writes at a routed index, through its
+// indices or through the byte offset of the view it addresses.
+static bool loom_launch_access_is_routed(const loom_module_t* module,
+                                         const loom_op_t* op) {
+  loom_value_slice_t indices;
+  loom_value_id_t view;
+  if (loom_view_load_isa(op)) {
+    indices = loom_view_load_indices(op);
+    view = loom_view_load_view(op);
+  } else if (loom_vector_load_isa(op)) {
+    indices = loom_vector_load_indices(op);
+    view = loom_vector_load_view(op);
+  } else if (loom_view_store_isa(op)) {
+    indices = loom_view_store_indices(op);
+    view = loom_view_store_view(op);
+  } else if (loom_vector_store_isa(op)) {
+    indices = loom_vector_store_indices(op);
+    view = loom_vector_store_view(op);
+  } else {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < indices.count; ++i) {
+    if (loom_launch_index_is_routed(module, indices.values[i],
+                                    LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH)) {
+      return true;
+    }
+  }
+  const loom_op_t* view_def =
+      loom_launch_defining_op(loom_module_value(module, view));
+  return loom_buffer_view_isa(view_def) &&
+         loom_launch_index_is_routed(module,
+                                     loom_buffer_view_byte_offset(view_def),
+                                     LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+}
+
+// True when |value| descends, through pure operations, from a load.
+static bool loom_launch_descends_from_load(const loom_module_t* module,
+                                           loom_value_id_t value, bool routed,
+                                           uint8_t depth) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (!def) {
+    return false;
+  }
+  if (loom_view_load_isa(def) || loom_vector_load_isa(def)) {
+    return !routed || loom_launch_access_is_routed(module, def);
+  }
+  if (def->region_count != 0 ||
+      !iree_all_bits_set(loom_op_effective_traits(module, def),
+                         LOOM_TRAIT_PURE)) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (loom_launch_descends_from_load(module, operands[i], routed,
+                                       (uint8_t)(depth - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loom_launch_is_compare(const loom_op_t* op) {
+  return loom_scalar_cmpf_isa(op) || loom_scalar_cmpi_isa(op) ||
+         loom_vector_cmpf_isa(op) || loom_vector_cmpi_isa(op);
+}
+
+// Records a selection update at a comparison: several selections share its
+// result as their condition, one of them moves a value the comparison
+// itself reads, and the compared values are not both constants, so the
+// selections track a tuple of values through the comparison, as a running
+// best and its identifier do.
+static void loom_launch_record_selection(
+    loom_launch_summary_context_t* context, const loom_op_t* compare) {
+  const loom_module_t* module = context->module;
+  const loom_value_id_t compared[2] = {loom_op_const_operands(compare)[0],
+                                       loom_op_const_operands(compare)[1]};
+  const loom_value_id_t result = loom_op_const_results(compare)[0];
+  const loom_value_t* definition = loom_module_value(module, result);
+  uint16_t selects = 0;
+  bool moves_compared = false;
+  for (uint32_t use_index = 0; definition && use_index < definition->use_count;
+       ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(definition)[use_index]);
+    if (!user || !loom_scf_select_isa(user) ||
+        loom_scf_select_condition(user) != result) {
+      continue;
+    }
+    ++selects;
+    for (uint16_t i = 0; i < 2; ++i) {
+      moves_compared |=
+          loom_scf_select_true_value(user) == compared[i] ||
+          loom_scf_select_false_value(user) == compared[i];
+    }
+  }
+  if (selects < 2 || !moves_compared) {
+    return;
+  }
+  bool constant[2] = {false, false};
+  for (uint16_t i = 0; i < 2; ++i) {
+    const loom_op_t* def =
+        loom_launch_defining_op(loom_module_value(module, compared[i]));
+    constant[i] = def && loom_launch_is_constant_value(def);
+  }
+  if (constant[0] && constant[1]) {
+    return;
+  }
+  ++context->summary->selection_updates;
+  const loom_op_t** grown = NULL;
+  if (!iree_status_is_ok(iree_arena_allocate_array(
+          context->arena,
+          (iree_host_size_t)context->selection_compare_count + 1,
+          sizeof(*grown), (void**)&grown))) {
+    return;
+  }
+  memcpy(grown, context->selection_compares,
+         context->selection_compare_count * sizeof(*grown));
+  context->selection_compares = grown;
+  grown[context->selection_compare_count++] = compare;
+}
+
+// True when |value| descends from a selection that an update other than
+// |exclude| drives, which makes the two one run of updates.
+static bool loom_launch_descends_from_other_update(
+    const loom_module_t* module, loom_value_id_t value,
+    const loom_op_t* exclude, const loom_op_t* const* compares,
+    uint16_t compare_count, uint8_t depth) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_op_t* def =
+      loom_launch_defining_op(loom_module_value(module, value));
+  if (!def) {
+    return false;
+  }
+  if (loom_scf_select_isa(def)) {
+    const loom_op_t* condition =
+        loom_launch_defining_op(loom_module_value(
+            module, loom_scf_select_condition(def)));
+    for (uint16_t i = 0; i < compare_count; ++i) {
+      if (compares[i] == condition) {
+        return condition != exclude;
+      }
+    }
+  } else if (loom_view_load_isa(def) || loom_vector_load_isa(def) ||
+             loom_func_call_isa(def)) {
+    return false;
+  }
+  if (def->region_count != 0 ||
+      !iree_all_bits_set(loom_op_effective_traits(module, def),
+                         LOOM_TRAIT_PURE)) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (loom_launch_descends_from_other_update(module, operands[i], exclude,
+                                               compares, compare_count,
+                                               (uint8_t)(depth - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Counts the runs of selection updates: an update whose compared values and
+// selections all descend from no other update begins one.
+static uint32_t loom_launch_count_selection_chains(
+    const loom_launch_summary_context_t* context) {
+  const loom_module_t* module = context->module;
+  uint32_t chains = 0;
+  for (uint16_t i = 0; i < context->selection_compare_count; ++i) {
+    const loom_op_t* compare = context->selection_compares[i];
+    bool linked = false;
+    for (uint16_t k = 0; k < 2 && !linked; ++k) {
+      linked = loom_launch_descends_from_other_update(
+          module, loom_op_const_operands(compare)[k], compare,
+          context->selection_compares, context->selection_compare_count,
+          LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+    }
+    const loom_value_t* result =
+        loom_module_value(module, loom_op_const_results(compare)[0]);
+    for (uint32_t use_index = 0;
+         result && !linked && use_index < result->use_count; ++use_index) {
+      const loom_op_t* user =
+          loom_use_user_op(loom_value_uses(result)[use_index]);
+      if (!user || !loom_scf_select_isa(user) ||
+          loom_scf_select_condition(user) !=
+              loom_op_const_results(compare)[0]) {
+        continue;
+      }
+      for (uint16_t k = 1; k < 3 && !linked; ++k) {
+        linked = loom_launch_descends_from_other_update(
+            module, loom_op_const_operands(user)[k], compare,
+            context->selection_compares, context->selection_compare_count,
+            LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      }
+    }
+    chains += !linked;
+  }
+  return chains;
+}
+
+// Records routing: a comparison that heads a selection update, an access at
+// a routed index, and the product of a routed load and a loaded weight
+// inside a loop.
+static void loom_launch_record_routing(
+    loom_launch_summary_context_t* context, const loom_op_t* op, bool in_loop) {
+  loom_kernel_body_summary_t* summary = context->summary;
+  if (loom_launch_is_compare(op)) {
+    loom_launch_record_selection(context, op);
+    return;
+  }
+  if (loom_view_load_isa(op) || loom_vector_load_isa(op) ||
+      loom_view_store_isa(op) || loom_vector_store_isa(op)) {
+    if (loom_launch_access_is_routed(context->module, op)) {
+      if (loom_view_store_isa(op) || loom_vector_store_isa(op)) {
+        ++summary->routing_scatters;
+      } else {
+        ++summary->routing_gathers;
+      }
+    }
+    return;
+  }
+  if (in_loop &&
+      (loom_scalar_mulf_isa(op) || loom_vector_mulf_isa(op)) &&
+      op->operand_count == 2) {
+    const loom_value_id_t* operands = loom_op_const_operands(op);
+    if ((loom_launch_descends_from_load(context->module, operands[0], true,
+                                        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH) &&
+         loom_launch_descends_from_load(context->module, operands[1], false,
+                                        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH)) ||
+        (loom_launch_descends_from_load(context->module, operands[1], true,
+                                        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH) &&
+         loom_launch_descends_from_load(context->module, operands[0], false,
+                                        LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH))) {
+      ++summary->routed_accumulations;
+    }
+  }
+}
+
 // True when a scalar store carries the direct result of an operation whose
 // result is workgroup-uniform by contract: a workgroup reduction or vote.
 // Every lane of the workgroup then stores the same value, so a consumer of
@@ -2960,6 +3263,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
       }
       loom_launch_record_structure(module, op, body_block,
                                    context->loop_depth > 0, summary);
+      loom_launch_record_routing(context, op, context->loop_depth > 0);
       ++summary->operation_count;
       // The structural identity sums each op's canonical hash, so the order
       // of independent definitions does not matter while the dataflow, the
@@ -3013,6 +3317,9 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
             ++summary->load_counts_by_parameter[argument_index];
           }
         }
+      } else if (loom_func_call_isa(op) &&
+                 loom_launch_merge_call(context, op)) {
+        // The callee's effects are the caller's; nothing else to record.
       } else {
         const loom_trait_flags_t traits = loom_op_effective_traits(module, op);
         if (iree_any_bit_set(traits, LOOM_TRAIT_UNKNOWN_EFFECTS |
@@ -3060,20 +3367,157 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
   return iree_ok_status();
 }
 
-static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
-    const loom_module_t* module, const loom_op_t* kernel_op,
-    iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary) {
+static iree_status_t loom_kernel_launch_graph_summarize_function(
+    const loom_module_t* module, const loom_region_t* body,
+    iree_arena_allocator_t* arena, uint8_t depth,
+    loom_kernel_body_summary_t* out_summary);
+
+// Merges what a call's callee does into the summary being built. The callee
+// is summarized over its own arguments, which are its parameters; each
+// argument it reads or writes is placed through the call's operand, so an
+// effect on a buffer the caller passes lands on the caller's parameter and
+// one on a private allocation lands nowhere. False when the callee cannot be
+// followed or placed, which leaves the body opaque.
+static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
+                                   const loom_op_t* call) {
+  const loom_module_t* module = context->module;
+  const loom_symbol_ref_t callee = loom_func_call_callee(call);
+  if (!loom_symbol_ref_is_valid(callee) || callee.module_id != 0 ||
+      callee.symbol_id >= module->symbols.count) {
+    return false;
+  }
+  const loom_op_t* definition =
+      module->symbols.entries[callee.symbol_id].defining_op;
+  if (!definition || !loom_func_def_isa(definition)) {
+    return false;
+  }
+  const loom_region_t* body = loom_func_def_body(definition);
+  if (!body || body->block_count == 0) {
+    return false;
+  }
+  loom_launch_callee_summary_t* entry = NULL;
+  for (uint16_t i = 0; i < context->callee_count; ++i) {
+    if (context->callees[i].symbol == callee.symbol_id) {
+      entry = &context->callees[i];
+      break;
+    }
+  }
+  if (entry == NULL) {
+    if (context->callee_depth >= LOOM_KERNEL_LAUNCH_GRAPH_MAX_CALLEE_DEPTH) {
+      return false;
+    }
+    loom_launch_callee_summary_t* grown = NULL;
+    if (!iree_status_is_ok(iree_arena_allocate_array(
+            context->arena, (iree_host_size_t)context->callee_count + 1,
+            sizeof(*grown), (void**)&grown))) {
+      return false;
+    }
+    memcpy(grown, context->callees,
+           context->callee_count * sizeof(*grown));
+    context->callees = grown;
+    entry = &grown[context->callee_count++];
+    *entry = (loom_launch_callee_summary_t){.symbol = callee.symbol_id};
+    ++context->callee_depth;
+    const iree_status_t status = loom_kernel_launch_graph_summarize_function(
+        module, body, context->arena, context->callee_depth, &entry->summary);
+    --context->callee_depth;
+    if (!iree_status_is_ok(status)) {
+      return false;
+    }
+  }
+  const loom_kernel_body_summary_t* callee_summary = &entry->summary;
+  if (!callee_summary->valid || callee_summary->has_opaque_memory) {
+    return false;
+  }
+  const loom_value_slice_t operands = loom_func_call_operands(call);
+  for (uint16_t j = 0; j < callee_summary->parameter_count; ++j) {
+    const bool reads = callee_summary->read_parameters[j];
+    const bool writes = callee_summary->write_parameters[j];
+    if (!reads && !writes) {
+      continue;
+    }
+    uint16_t parameter = UINT16_MAX;
+    bool internal = false;
+    if (j >= operands.count ||
+        !loom_kernel_launch_graph_trace_view_root(
+            module, context->body_block, operands.values[j], &parameter,
+            &internal, 0)) {
+      return false;
+    }
+    if (internal) {
+      continue;
+    }
+    if (parameter >= context->summary->parameter_count) {
+      return false;
+    }
+    context->summary->read_parameters[parameter] |= reads;
+    context->summary->write_parameters[parameter] |= writes;
+    loom_launch_add_saturating(
+        &context->summary->load_counts_by_parameter[parameter],
+        callee_summary->load_counts_by_parameter[j]);
+    loom_launch_add_saturating(
+        &context->summary->store_counts_by_parameter[parameter],
+        callee_summary->store_counts_by_parameter[j]);
+  }
+  loom_kernel_body_summary_t* summary = context->summary;
+  summary->loads += callee_summary->loads;
+  summary->stores += callee_summary->stores;
+  summary->scalar_load_count += callee_summary->scalar_load_count;
+  summary->scalar_store_count += callee_summary->scalar_store_count;
+  summary->has_vector_memory |= callee_summary->has_vector_memory;
+  summary->reductions += callee_summary->reductions;
+  summary->scans += callee_summary->scans;
+  summary->dots += callee_summary->dots;
+  summary->packed_dots += callee_summary->packed_dots;
+  summary->gathers += callee_summary->gathers;
+  summary->scatters += callee_summary->scatters;
+  summary->activations += callee_summary->activations;
+  summary->residual_adds += callee_summary->residual_adds;
+  summary->activation_residuals += callee_summary->activation_residuals;
+  summary->normalizations += callee_summary->normalizations;
+  summary->normalization_epilogues +=
+      callee_summary->normalization_epilogues;
+  summary->reduction_feeds_rsqrt |= callee_summary->reduction_feeds_rsqrt;
+  summary->exp_feeds_reduction |= callee_summary->exp_feeds_reduction;
+  summary->has_matrix_operations |= callee_summary->has_matrix_operations;
+  summary->has_barrier |= callee_summary->has_barrier;
+  summary->has_collective |= callee_summary->has_collective;
+  summary->has_atomic |= callee_summary->has_atomic;
+  summary->workgroup_id_axes_mask |= callee_summary->workgroup_id_axes_mask;
+  summary->workitem_id_axes_mask |= callee_summary->workitem_id_axes_mask;
+  summary->loop_regions += callee_summary->loop_regions;
+  summary->operation_count += callee_summary->operation_count;
+  summary->quantization_ops += callee_summary->quantization_ops;
+  summary->dequantization_ops += callee_summary->dequantization_ops;
+  summary->dequant_pipelines += callee_summary->dequant_pipelines;
+  summary->dequant_scale_loaded |= callee_summary->dequant_scale_loaded;
+  summary->dequant_scale_constant |= callee_summary->dequant_scale_constant;
+  summary->dequant_in_loop |= callee_summary->dequant_in_loop;
+  summary->quant_pipelines += callee_summary->quant_pipelines;
+  summary->quant_scale_loaded |= callee_summary->quant_scale_loaded;
+  summary->quant_scale_constant |= callee_summary->quant_scale_constant;
+  summary->quant_rounds |= callee_summary->quant_rounds;
+  summary->quant_clamps |= callee_summary->quant_clamps;
+  summary->quant_packs |= callee_summary->quant_packs;
+  summary->routing_gathers += callee_summary->routing_gathers;
+  summary->routing_scatters += callee_summary->routing_scatters;
+  summary->selection_updates += callee_summary->selection_updates;
+  summary->selection_chains += callee_summary->selection_chains;
+  summary->routed_accumulations += callee_summary->routed_accumulations;
+  ++summary->calls;
+  return true;
+}
+
+// Summarizes a function's body over its entry arguments as parameters. A
+// kernel and a function it calls are both summarized this way; |depth| counts
+// the callees whose summaries enclose this one.
+static iree_status_t loom_kernel_launch_graph_summarize_function(
+    const loom_module_t* module, const loom_region_t* body,
+    iree_arena_allocator_t* arena, uint8_t depth,
+    loom_kernel_body_summary_t* out_summary) {
   *out_summary = (loom_kernel_body_summary_t){
       .structural_hash = UINT64_C(1469598103934665603),
   };
-  if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
-    return iree_ok_status();
-  }
-  const loom_func_like_t kernel = loom_func_like_const_cast(module, kernel_op);
-  if (!loom_func_like_isa(kernel)) {
-    return iree_ok_status();
-  }
-  const loom_region_t* body = loom_kernel_def_body(kernel_op);
   if (!body || body->block_count == 0) {
     return iree_ok_status();
   }
@@ -3131,6 +3575,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
           },
       .loop_read_parameters = loop_read_parameters,
       .loop_write_parameters = loop_write_parameters,
+      .callee_depth = depth,
   };
   iree_status_t status = iree_ok_status();
   for (uint16_t i = 0; i < entry->arg_count && iree_status_is_ok(status); ++i) {
@@ -3142,6 +3587,11 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
   }
   if (iree_status_is_ok(status)) {
     status = loom_kernel_launch_graph_summarize_region(&context, body);
+  }
+  if (iree_status_is_ok(status)) {
+    // The chains merged from callees were added during the traversal.
+    out_summary->selection_chains +=
+        loom_launch_count_selection_chains(&context);
   }
   iree_arena_deinitialize(&hash_arena);
   if (!iree_status_is_ok(status)) {
@@ -3178,7 +3628,7 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_SCAN;
   } else if (out_summary->reductions) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION;
-  } else if (out_summary->scatters) {
+  } else if (out_summary->scatters || out_summary->routing_scatters) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_SCATTER;
   } else if (out_summary->gathers) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_GATHER;
@@ -3200,6 +3650,11 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
   } else if (out_summary->quant_pipelines != 0 &&
              out_summary->dequant_pipelines == 0) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZATION;
+  } else if (out_summary->routing_gathers != 0 ||
+             out_summary->routed_accumulations != 0) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ROUTING;
+  } else if (out_summary->selection_chains != 0) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_TOP_K;
   } else if (!out_summary->has_opaque_memory &&
              (out_summary->stores || out_summary->has_vector_memory ||
               out_summary->workgroup_id_axes_mask != 0 ||
@@ -3208,6 +3663,20 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE;
   }
   return iree_ok_status();
+}
+
+static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
+    const loom_module_t* module, const loom_op_t* kernel_op,
+    iree_arena_allocator_t* arena, loom_kernel_body_summary_t* out_summary) {
+  if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
+    return iree_ok_status();
+  }
+  const loom_func_like_t kernel = loom_func_like_const_cast(module, kernel_op);
+  if (!loom_func_like_isa(kernel)) {
+    return iree_ok_status();
+  }
+  return loom_kernel_launch_graph_summarize_function(
+      module, loom_kernel_def_body(kernel_op), arena, 0, out_summary);
 }
 
 iree_status_t loom_kernel_body_summary_build(
@@ -3628,6 +4097,7 @@ void loom_kernel_launch_classify_pair(
         consumer.parameter == out->consumer_read_argument &&
         first->arguments.values[producer.parameter] ==
             second->arguments.values[consumer.parameter] &&
+        first->body.calls == 0 && second->body.calls == 0 &&
         first->body.scalar_store_count == 1 && first->body.stores == 1 &&
         second->body.scalar_load_count == 1 && second->body.loads == 1 &&
         (single || (conflicts == 1 &&
@@ -3649,9 +4119,12 @@ void loom_kernel_launch_classify_pair(
     // argument is written by the producer with the unique producer store
     // having the same canonical multidimensional footprint. Scalar and
     // vector forms share this proof when both geometries are identical.
+    // A callee's accesses are not endpoints; a body that calls into one
+    // keeps its launch boundary for the accesses a forwarding would replace.
     if (grids[0] == grids[1] && threads[0] == threads[1] && a.x == b.x &&
         a.y == b.y && a.z == b.z && first->workgroup_count.x == grids[0] &&
         second->workgroup_count.x == grids[1] &&
+        first->body.calls == 0 && second->body.calls == 0 &&
         !first->body.memory_endpoints_overflow &&
         !second->body.memory_endpoints_overflow &&
         first->body.memory_endpoint_count != 0 &&
@@ -3859,6 +4332,7 @@ void loom_kernel_launch_classify_pair(
         // An explicit barrier keeps the pair on the combined grid, where
         // each workgroup places its own rendezvous.
         !first->body.has_barrier && !second->body.has_barrier &&
+        first->body.calls == 0 && second->body.calls == 0 &&
         loom_launch_pair_shared_loads(first, second, out)) {
       out->exchange = LOOM_KERNEL_EXCHANGE_SHARED_LOAD;
     }

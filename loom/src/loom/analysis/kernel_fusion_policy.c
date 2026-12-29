@@ -406,7 +406,9 @@ static bool loom_kernel_fusion_is_row_class(loom_kernel_body_idiom_t idiom) {
   return idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
          idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
          idiom == LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION ||
-         idiom == LOOM_KERNEL_BODY_IDIOM_QUANTIZATION;
+         idiom == LOOM_KERNEL_BODY_IDIOM_QUANTIZATION ||
+         idiom == LOOM_KERNEL_BODY_IDIOM_ROUTING ||
+         idiom == LOOM_KERNEL_BODY_IDIOM_TOP_K;
 }
 
 loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
@@ -1029,6 +1031,10 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("dequantization");
     case LOOM_KERNEL_BODY_IDIOM_QUANTIZATION:
       return IREE_SV("quantization");
+    case LOOM_KERNEL_BODY_IDIOM_ROUTING:
+      return IREE_SV("routing");
+    case LOOM_KERNEL_BODY_IDIOM_TOP_K:
+      return IREE_SV("top-k");
     default:
       return IREE_SV("unknown");
   }

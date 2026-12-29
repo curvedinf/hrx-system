@@ -50,6 +50,7 @@ loom_check_test_suite(
         "launch_fusion_quantization.loom-test",
         "launch_fusion_reduction.loom-test",
         "launch_fusion_rounds.loom-test",
+        "launch_fusion_routing.loom-test",
         "launch_fusion_scale_share.loom-test",
         "launch_fusion_shared.loom-test",
         "launch_fusion_shuffle.loom-test",

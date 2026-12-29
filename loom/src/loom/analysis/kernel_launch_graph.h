@@ -55,6 +55,11 @@ typedef enum loom_kernel_body_idiom_e {
   // into packed integers for its stores.
   LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION,
   LOOM_KERNEL_BODY_IDIOM_QUANTIZATION,
+  // A body that gathers or scatters at indices a load or a selection
+  // produced, or accumulates a gathered row by a loaded weight, and one
+  // whose only structure is a running selection over loaded candidates.
+  LOOM_KERNEL_BODY_IDIOM_ROUTING,
+  LOOM_KERNEL_BODY_IDIOM_TOP_K,
 } loom_kernel_body_idiom_t;
 
 // Dense scalar addressing patterns with a known work-item correspondence.
@@ -247,8 +252,28 @@ typedef struct loom_kernel_body_summary_t {
   bool quant_rounds;
   bool quant_clamps;
   bool quant_packs;
+  // Routing as dataflow. A routed access reads or writes at an index that a
+  // load, a selection or a call produced. A selection update chooses, under
+  // one comparison of values that are not both constants, among several
+  // tracked values at once, as a running best and its identifier do;
+  // |selection_updates| counts them and |selection_chains| the runs of
+  // updates linked through the values they track. |routed_accumulations|
+  // counts products of a routed load and a loaded weight inside a loop, the
+  // routed combine.
+  uint32_t routing_gathers;
+  uint32_t routing_scatters;
+  uint32_t selection_updates;
+  uint32_t selection_chains;
+  uint32_t routed_accumulations;
   uint32_t loop_regions;
   uint32_t collective_ops;
+  // Calls into local functions whose effects this summary carries: what the
+  // callee reads and writes among its arguments is recorded against the
+  // caller's parameters through the call's operands, and its counts and
+  // flags are added. A callee that cannot be placed, or that is opaque,
+  // leaves the body opaque. Forwarding exchanges pair accesses they can see,
+  // so they require this to be zero.
+  uint32_t calls;
   // A top-level or nested loop contracts two loaded sequences (see the
   // loop-contraction idiom). |contraction_left_parameter| supplies the
   // sequence indexed by the induction variable alone, the activation;

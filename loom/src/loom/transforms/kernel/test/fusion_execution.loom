@@ -2311,6 +2311,430 @@ check.scenario @dot_projection_execution {
   check.return
 }
 
+// Two top-two routes over the same scores on one combined dispatch,
+// their calls intact.
+func.def inline @top2_route_update(%score: f32, %expert_id: i32, %expert_row: index, %best_score: f32, %best_id: i32, %best_row: index, %second_score: f32, %second_id: i32, %second_row: index) -> (f32, i32, index, f32, i32, index) {
+  %beats_best = scalar.cmpf olt, %best_score, %score : f32
+  %beats_second = scalar.cmpf olt, %second_score, %score : f32
+  %candidate_second_score = scf.select %beats_second, %score, %second_score : f32
+  %candidate_second_id = scf.select %beats_second, %expert_id, %second_id : i32
+  %candidate_second_row = scf.select %beats_second, %expert_row, %second_row : index
+  %new_best_score = scf.select %beats_best, %score, %best_score : f32
+  %new_best_id = scf.select %beats_best, %expert_id, %best_id : i32
+  %new_best_row = scf.select %beats_best, %expert_row, %best_row : index
+  %new_second_score = scf.select %beats_best, %best_score, %candidate_second_score : f32
+  %new_second_id = scf.select %beats_best, %best_id, %candidate_second_id : i32
+  %new_second_row = scf.select %beats_best, %best_row, %candidate_second_row : index
+  func.return %new_best_score, %new_best_id, %new_best_row, %new_second_score, %new_second_id, %new_second_row : f32, i32, index, f32, i32, index
+}
+
+kernel.def @top2_routing_expert_gather_f32() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%scores: buffer, %expert_payloads: buffer, %route_ids: buffer, %route_scores: buffer, %combined_payload: buffer) {
+  %base = index.constant 0 : offset
+  %initial_route_row = index.constant 0 : index
+  %expert_row0 = index.constant 0 : index
+  %expert_row1 = index.constant 1 : index
+  %expert_row2 = index.constant 2 : index
+  %expert_row3 = index.constant 3 : index
+  %payload_origin = index.constant 0 : index
+  %best_route_slot = index.constant 0 : index
+  %second_route_slot = index.constant 1 : index
+  %invalid_id = scalar.constant -1 : i32
+  %expert_id0 = scalar.constant 0 : i32
+  %expert_id1 = scalar.constant 1 : i32
+  %expert_id2 = scalar.constant 2 : i32
+  %expert_id3 = scalar.constant 3 : i32
+  %negative_large = scalar.constant -1000000000.0 : f32
+
+  %scores_noalias, %expert_payloads_noalias, %route_ids_noalias, %route_scores_noalias, %combined_payload_noalias = buffer.assume.noalias %scores, %expert_payloads, %route_ids, %route_scores, %combined_payload : buffer, buffer, buffer, buffer, buffer
+  %scores_view = buffer.view %scores_noalias[%base] : buffer -> view<4xf32>
+  %expert_payloads_view = buffer.view %expert_payloads_noalias[%base] : buffer -> view<4x4xf32>
+  %route_ids_view = buffer.view %route_ids_noalias[%base] : buffer -> view<2xi32>
+  %route_scores_view = buffer.view %route_scores_noalias[%base] : buffer -> view<2xf32>
+  %combined_payload_view = buffer.view %combined_payload_noalias[%base] : buffer -> view<4xf32>
+
+  %score_values = vector.load %scores_view[0] : view<4xf32> -> vector<4xf32>
+  %score0 = vector.extract %score_values[0] : vector<4xf32> -> f32
+  %score1 = vector.extract %score_values[1] : vector<4xf32> -> f32
+  %score2 = vector.extract %score_values[2] : vector<4xf32> -> f32
+  %score3 = vector.extract %score_values[3] : vector<4xf32> -> f32
+
+  %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0 = func.call @top2_route_update(%score0, %expert_id0, %expert_row0, %negative_large, %invalid_id, %initial_route_row, %negative_large, %invalid_id, %initial_route_row) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1 = func.call @top2_route_update(%score1, %expert_id1, %expert_row1, %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2 = func.call @top2_route_update(%score2, %expert_id2, %expert_row2, %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score3, %best_id3, %best_row3, %second_score3, %second_id3, %second_row3 = func.call @top2_route_update(%score3, %expert_id3, %expert_row3, %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+
+  %best_payload = vector.load %expert_payloads_view[%best_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %second_payload = vector.load %expert_payloads_view[%second_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %combined = vector.addf<reassoc|nnan|nsz> %best_payload, %second_payload : vector<4xf32>
+
+  view.store %best_id3, %route_ids_view[%best_route_slot] : i32, view<2xi32>
+  view.store %second_id3, %route_ids_view[%second_route_slot] : i32, view<2xi32>
+  view.store %best_score3, %route_scores_view[%best_route_slot] : f32, view<2xf32>
+  view.store %second_score3, %route_scores_view[%second_route_slot] : f32, view<2xf32>
+  vector.store %combined, %combined_payload_view[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+kernel.def @top2_routing_expert_gather_f32_again() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%scores: buffer, %expert_payloads: buffer, %route_ids: buffer, %route_scores: buffer, %combined_payload: buffer) {
+  %base = index.constant 0 : offset
+  %initial_route_row = index.constant 0 : index
+  %expert_row0 = index.constant 0 : index
+  %expert_row1 = index.constant 1 : index
+  %expert_row2 = index.constant 2 : index
+  %expert_row3 = index.constant 3 : index
+  %payload_origin = index.constant 0 : index
+  %best_route_slot = index.constant 0 : index
+  %second_route_slot = index.constant 1 : index
+  %invalid_id = scalar.constant -1 : i32
+  %expert_id0 = scalar.constant 0 : i32
+  %expert_id1 = scalar.constant 1 : i32
+  %expert_id2 = scalar.constant 2 : i32
+  %expert_id3 = scalar.constant 3 : i32
+  %negative_large = scalar.constant -1000000000.0 : f32
+
+  %scores_noalias, %expert_payloads_noalias, %route_ids_noalias, %route_scores_noalias, %combined_payload_noalias = buffer.assume.noalias %scores, %expert_payloads, %route_ids, %route_scores, %combined_payload : buffer, buffer, buffer, buffer, buffer
+  %scores_view = buffer.view %scores_noalias[%base] : buffer -> view<4xf32>
+  %expert_payloads_view = buffer.view %expert_payloads_noalias[%base] : buffer -> view<4x4xf32>
+  %route_ids_view = buffer.view %route_ids_noalias[%base] : buffer -> view<2xi32>
+  %route_scores_view = buffer.view %route_scores_noalias[%base] : buffer -> view<2xf32>
+  %combined_payload_view = buffer.view %combined_payload_noalias[%base] : buffer -> view<4xf32>
+
+  %score_values = vector.load %scores_view[0] : view<4xf32> -> vector<4xf32>
+  %score0 = vector.extract %score_values[0] : vector<4xf32> -> f32
+  %score1 = vector.extract %score_values[1] : vector<4xf32> -> f32
+  %score2 = vector.extract %score_values[2] : vector<4xf32> -> f32
+  %score3 = vector.extract %score_values[3] : vector<4xf32> -> f32
+
+  %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0 = func.call @top2_route_update(%score0, %expert_id0, %expert_row0, %negative_large, %invalid_id, %initial_route_row, %negative_large, %invalid_id, %initial_route_row) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1 = func.call @top2_route_update(%score1, %expert_id1, %expert_row1, %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2 = func.call @top2_route_update(%score2, %expert_id2, %expert_row2, %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score3, %best_id3, %best_row3, %second_score3, %second_id3, %second_row3 = func.call @top2_route_update(%score3, %expert_id3, %expert_row3, %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+
+  %best_payload = vector.load %expert_payloads_view[%best_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %second_payload = vector.load %expert_payloads_view[%second_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %combined = vector.addf<reassoc|nnan|nsz> %best_payload, %second_payload : vector<4xf32>
+
+  view.store %best_id3, %route_ids_view[%best_route_slot] : i32, view<2xi32>
+  view.store %second_id3, %route_ids_view[%second_route_slot] : i32, view<2xi32>
+  view.store %best_score3, %route_scores_view[%best_route_slot] : f32, view<2xf32>
+  view.store %second_score3, %route_scores_view[%second_route_slot] : f32, view<2xf32>
+  vector.store %combined, %combined_payload_view[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+command.def public @routing_pair() launch(%scores: buffer, %payloads: buffer, %ids0: buffer, %scores0: buffer, %out0: buffer, %ids1: buffer, %scores1: buffer, %out1: buffer) {
+  %ns, %np, %ni0, %nc0, %no0, %ni1, %nc1, %no1 = buffer.assume.noalias %scores, %payloads, %ids0, %scores0, %out0, %ids1, %scores1, %out1 : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  kernel.launch @top2_routing_expert_gather_f32(%ns, %np, %ni0, %nc0, %no0) : (buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @top2_routing_expert_gather_f32_again(%ns, %np, %ni1, %nc1, %no1) : (buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The reference routes as the kernels do, through the same helper, and
+// writes both copies of the route, its scores and the combined rows.
+func.def @expected_routing_pair(%scores: buffer, %payloads: buffer, %ids0: buffer, %scores0: buffer, %out0: buffer, %ids1: buffer, %scores1: buffer, %out1: buffer) {
+  %base = index.constant 0 : offset
+  %initial_route_row = index.constant 0 : index
+  %expert_row0 = index.constant 0 : index
+  %expert_row1 = index.constant 1 : index
+  %expert_row2 = index.constant 2 : index
+  %expert_row3 = index.constant 3 : index
+  %payload_origin = index.constant 0 : index
+  %best_route_slot = index.constant 0 : index
+  %second_route_slot = index.constant 1 : index
+  %invalid_id = scalar.constant -1 : i32
+  %expert_id0 = scalar.constant 0 : i32
+  %expert_id1 = scalar.constant 1 : i32
+  %expert_id2 = scalar.constant 2 : i32
+  %expert_id3 = scalar.constant 3 : i32
+  %negative_large = scalar.constant -1000000000.0 : f32
+  %scores_noalias, %payloads_noalias, %ids0_noalias, %scores0_noalias, %out0_noalias, %ids1_noalias, %scores1_noalias, %out1_noalias = buffer.assume.noalias %scores, %payloads, %ids0, %scores0, %out0, %ids1, %scores1, %out1 : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  %scores_view = buffer.view %scores_noalias[%base] : buffer -> view<4xf32>
+  %payloads_view = buffer.view %payloads_noalias[%base] : buffer -> view<4x4xf32>
+  %score_values = vector.load %scores_view[0] : view<4xf32> -> vector<4xf32>
+  %score0 = vector.extract %score_values[0] : vector<4xf32> -> f32
+  %score1 = vector.extract %score_values[1] : vector<4xf32> -> f32
+  %score2 = vector.extract %score_values[2] : vector<4xf32> -> f32
+  %score3 = vector.extract %score_values[3] : vector<4xf32> -> f32
+  %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0 = func.call @top2_route_update(%score0, %expert_id0, %expert_row0, %negative_large, %invalid_id, %initial_route_row, %negative_large, %invalid_id, %initial_route_row) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1 = func.call @top2_route_update(%score1, %expert_id1, %expert_row1, %best_score0, %best_id0, %best_row0, %second_score0, %second_id0, %second_row0) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2 = func.call @top2_route_update(%score2, %expert_id2, %expert_row2, %best_score1, %best_id1, %best_row1, %second_score1, %second_id1, %second_row1) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_score3, %best_id3, %best_row3, %second_score3, %second_id3, %second_row3 = func.call @top2_route_update(%score3, %expert_id3, %expert_row3, %best_score2, %best_id2, %best_row2, %second_score2, %second_id2, %second_row2) : (f32, i32, index, f32, i32, index, f32, i32, index) -> (f32, i32, index, f32, i32, index)
+  %best_payload = vector.load %payloads_view[%best_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %second_payload = vector.load %payloads_view[%second_row3, %payload_origin] : view<4x4xf32> -> vector<4xf32>
+  %combined = vector.addf %best_payload, %second_payload : vector<4xf32>
+  %ids0_view = buffer.view %ids0_noalias[%base] : buffer -> view<2xi32>
+  %scores0_view = buffer.view %scores0_noalias[%base] : buffer -> view<2xf32>
+  %out0_view = buffer.view %out0_noalias[%base] : buffer -> view<4xf32>
+  %ids1_view = buffer.view %ids1_noalias[%base] : buffer -> view<2xi32>
+  %scores1_view = buffer.view %scores1_noalias[%base] : buffer -> view<2xf32>
+  %out1_view = buffer.view %out1_noalias[%base] : buffer -> view<4xf32>
+  view.store %best_id3, %ids0_view[%best_route_slot] : i32, view<2xi32>
+  view.store %second_id3, %ids0_view[%second_route_slot] : i32, view<2xi32>
+  view.store %best_score3, %scores0_view[%best_route_slot] : f32, view<2xf32>
+  view.store %second_score3, %scores0_view[%second_route_slot] : f32, view<2xf32>
+  vector.store %combined, %out0_view[0] : vector<4xf32>, view<4xf32>
+  view.store %best_id3, %ids1_view[%best_route_slot] : i32, view<2xi32>
+  view.store %second_id3, %ids1_view[%second_route_slot] : i32, view<2xi32>
+  view.store %best_score3, %scores1_view[%best_route_slot] : f32, view<2xf32>
+  view.store %second_score3, %scores1_view[%second_route_slot] : f32, view<2xf32>
+  vector.store %combined, %out1_view[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
+check.scenario @routing_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %scores = check.generate.iota offset(0.25) step(0.25) : tensor<4xf32>
+    %payloads = check.generate.iota offset(1.0) step(0.5) : tensor<16xf32>
+    %ids0 = check.generate.fill value(-7) : tensor<2xi32>
+    %scores0 = check.generate.fill value(-7.0) : tensor<2xf32>
+    %out0 = check.generate.fill value(-8.0) : tensor<4xf32>
+    %ids1 = check.generate.fill value(-7) : tensor<2xi32>
+    %scores1 = check.generate.fill value(-7.0) : tensor<2xf32>
+    %out1 = check.generate.fill value(-8.0) : tensor<4xf32>
+    check.compare<@routing_pair, @expected_routing_pair>(%scores, %payloads, %ids0, %scores0, %out0, %ids1, %scores1, %out1) : (tensor<4xf32>, tensor<16xf32>, tensor<2xi32>, tensor<2xf32>, tensor<4xf32>, tensor<2xi32>, tensor<2xf32>, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%ids0) expected(%ids0) : tensor<2xi32>
+      check.expect.bitwise actual(%scores0) expected(%scores0) : tensor<2xf32>
+      check.expect.bitwise actual(%out0) expected(%out0) : tensor<4xf32>
+      check.expect.bitwise actual(%ids1) expected(%ids1) : tensor<2xi32>
+      check.expect.bitwise actual(%scores1) expected(%scores1) : tensor<2xf32>
+      check.expect.bitwise actual(%out1) expected(%out1) : tensor<4xf32>
+    }
+  }
+  check.return
+}
+
+// Two routed combines over one combined dispatch.
+kernel.def @moe_routed_combine_loop_f32() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%route_ids: buffer, %route_weights: buffer, %expert_payloads: buffer, %combined_payload: buffer) {
+  %count = index.constant 8 : index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %depth = index.constant 3 : index
+  %base = index.constant 0 : offset
+  %first_expert_id = scalar.constant 0 : i32
+  %initial_lane = scalar.constant 0.0 : f32
+  %initial = vector.splat %initial_lane : vector<4xf32>
+  %ids_aligned = buffer.assume.alignment %route_ids {minimum_alignment = 4} : buffer
+  %weights_aligned = buffer.assume.alignment %route_weights {minimum_alignment = 4} : buffer
+  %payloads_aligned = buffer.assume.alignment %expert_payloads {minimum_alignment = 4} : buffer
+  %output_aligned = buffer.assume.alignment %combined_payload {minimum_alignment = 4} : buffer
+  %ids_storage, %weights_storage, %payload_storage, %output_storage = buffer.assume.noalias %ids_aligned, %weights_aligned, %payloads_aligned, %output_aligned : buffer, buffer, buffer, buffer
+  %ids = buffer.view %ids_storage[%base] : buffer -> view<32xi32>
+  %weights = buffer.view %weights_storage[%base] : buffer -> view<32xf32>
+  %payloads = buffer.view %payload_storage[%base] : buffer -> view<4x4xf32>
+  %output = buffer.view %output_storage[%base] : buffer -> view<4xf32>
+  %combined = scf.for %route = [%begin to %count step %step](%accumulator = %initial : vector<4xf32>) -> (vector<4xf32>) pipeline(%depth) {
+    %expert_id = view.load %ids[%route] : view<32xi32> -> i32
+    %valid = scalar.cmpi sge, %expert_id, %first_expert_id : i32
+    %next = scf.if %valid -> (vector<4xf32>) {
+      %expert_index = index.cast %expert_id : i32 to index
+      %expert = index.assume %expert_index [range(%expert_index, 0, 3)] : index
+      %weight = view.load %weights[%route] : view<32xf32> -> f32
+      %payload = vector.load %payloads[%expert, %begin] : view<4x4xf32> -> vector<4xf32>
+      %weight_vector = vector.splat %weight : vector<4xf32>
+      %weighted = vector.mulf<contract> %payload, %weight_vector : vector<4xf32>
+      %updated = vector.addf<contract> %accumulator, %weighted : vector<4xf32>
+      scf.yield %updated : vector<4xf32>
+    } else {
+      scf.yield %accumulator : vector<4xf32>
+    }
+    scf.yield %next : vector<4xf32>
+  }
+  vector.store %combined, %output[%begin] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+kernel.def @moe_routed_combine_loop_f32_again() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%route_ids: buffer, %route_weights: buffer, %expert_payloads: buffer, %combined_payload: buffer) {
+  %count = index.constant 8 : index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %depth = index.constant 3 : index
+  %base = index.constant 0 : offset
+  %first_expert_id = scalar.constant 0 : i32
+  %initial_lane = scalar.constant 0.0 : f32
+  %initial = vector.splat %initial_lane : vector<4xf32>
+  %ids_aligned = buffer.assume.alignment %route_ids {minimum_alignment = 4} : buffer
+  %weights_aligned = buffer.assume.alignment %route_weights {minimum_alignment = 4} : buffer
+  %payloads_aligned = buffer.assume.alignment %expert_payloads {minimum_alignment = 4} : buffer
+  %output_aligned = buffer.assume.alignment %combined_payload {minimum_alignment = 4} : buffer
+  %ids_storage, %weights_storage, %payload_storage, %output_storage = buffer.assume.noalias %ids_aligned, %weights_aligned, %payloads_aligned, %output_aligned : buffer, buffer, buffer, buffer
+  %ids = buffer.view %ids_storage[%base] : buffer -> view<32xi32>
+  %weights = buffer.view %weights_storage[%base] : buffer -> view<32xf32>
+  %payloads = buffer.view %payload_storage[%base] : buffer -> view<4x4xf32>
+  %output = buffer.view %output_storage[%base] : buffer -> view<4xf32>
+  %combined = scf.for %route = [%begin to %count step %step](%accumulator = %initial : vector<4xf32>) -> (vector<4xf32>) pipeline(%depth) {
+    %expert_id = view.load %ids[%route] : view<32xi32> -> i32
+    %valid = scalar.cmpi sge, %expert_id, %first_expert_id : i32
+    %next = scf.if %valid -> (vector<4xf32>) {
+      %expert_index = index.cast %expert_id : i32 to index
+      %expert = index.assume %expert_index [range(%expert_index, 0, 3)] : index
+      %weight = view.load %weights[%route] : view<32xf32> -> f32
+      %payload = vector.load %payloads[%expert, %begin] : view<4x4xf32> -> vector<4xf32>
+      %weight_vector = vector.splat %weight : vector<4xf32>
+      %weighted = vector.mulf<contract> %payload, %weight_vector : vector<4xf32>
+      %updated = vector.addf<contract> %accumulator, %weighted : vector<4xf32>
+      scf.yield %updated : vector<4xf32>
+    } else {
+      scf.yield %accumulator : vector<4xf32>
+    }
+    scf.yield %next : vector<4xf32>
+  }
+  vector.store %combined, %output[%begin] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+command.def public @combine_pair() launch(%ids: buffer, %weights: buffer, %payloads: buffer, %out0: buffer, %out1: buffer) {
+  %ni, %nw, %np, %no0, %no1 = buffer.assume.noalias %ids, %weights, %payloads, %out0, %out1 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @moe_routed_combine_loop_f32(%ni, %nw, %np, %no0) : (buffer, buffer, buffer, buffer)
+  kernel.launch @moe_routed_combine_loop_f32_again(%ni, %nw, %np, %no1) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The reference combines each channel over the routes, skipping the
+// masked identifiers, for both outputs. Weights and payloads are small
+// integers, so every sum is exact whatever contraction the kernel applies.
+func.def @expected_combine_pair(%ids: buffer, %weights: buffer, %payloads: buffer, %out0: buffer, %out1: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %first_expert_id = scalar.constant 0 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %ids_v = buffer.view %ids[%base] : buffer -> view<32xi32>
+  %weights_v = buffer.view %weights[%base] : buffer -> view<32xf32>
+  %payloads_v = buffer.view %payloads[%base] : buffer -> view<4x4xf32>
+  %out0_v = buffer.view %out0[%base] : buffer -> view<4xf32>
+  %out1_v = buffer.view %out1[%base] : buffer -> view<4xf32>
+  scf.for %channel = [%begin to %c4 step %step] {
+    %acc = scf.for %route = [%begin to %c8 step %step](%sum = %zero_f : f32) -> (f32) {
+      %expert_id = view.load %ids_v[%route] : view<32xi32> -> i32
+      %valid = scalar.cmpi sge, %expert_id, %first_expert_id : i32
+      %next = scf.if %valid -> (f32) {
+        %expert0 = index.cast %expert_id : i32 to index
+        %expert = index.assume %expert0 [range(%expert0, 0, 3)] : index
+        %weight = view.load %weights_v[%route] : view<32xf32> -> f32
+        %payload = view.load %payloads_v[%expert, %channel] : view<4x4xf32> -> f32
+        %weighted = scalar.mulf %payload, %weight : f32
+        %updated = scalar.addf %sum, %weighted : f32
+        scf.yield %updated : f32
+      } else {
+        scf.yield %sum : f32
+      }
+      scf.yield %next : f32
+    }
+    view.store %acc, %out0_v[%channel] : f32, view<4xf32>
+    view.store %acc, %out1_v[%channel] : f32, view<4xf32>
+  }
+  func.return
+}
+
+check.scenario @combine_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %ids = check.generate.iota offset(-1) step(1) period(5) : tensor<32xi32>
+    %weights = check.generate.iota offset(1.0) step(1.0) period(3) : tensor<32xf32>
+    %payloads = check.generate.iota offset(1.0) step(1.0) : tensor<16xf32>
+    %out0 = check.generate.fill value(-1.0) : tensor<4xf32>
+    %out1 = check.generate.fill value(-2.0) : tensor<4xf32>
+    check.compare<@combine_pair, @expected_combine_pair>(%ids, %weights, %payloads, %out0, %out1) : (tensor<32xi32>, tensor<32xf32>, tensor<16xf32>, tensor<4xf32>, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%out0) expected(%out0) : tensor<4xf32>
+      check.expect.bitwise actual(%out1) expected(%out1) : tensor<4xf32>
+    }
+  }
+  check.return
+}
+
+// Two scatters by loaded identifier over one combined dispatch.
+kernel.def @scatter_by_id() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%ids: buffer, %values: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %ids_v = buffer.view %ids[%zero] : buffer -> view<64xi32>
+  %vals_v = buffer.view %values[%zero] : buffer -> view<64xf32>
+  %dst_v = buffer.view %dst[%zero] : buffer -> view<256xf32>
+  %id = view.load %ids_v[%lane] : view<64xi32> -> i32
+  %slot0 = index.cast %id : i32 to index
+  %slot = index.assume %slot0 [range(%slot0, 0, 255)] : index
+  %v = view.load %vals_v[%lane] : view<64xf32> -> f32
+  view.store %v, %dst_v[%slot] : f32, view<256xf32>
+  kernel.return
+}
+
+kernel.def @scatter_by_id_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%ids: buffer, %values: buffer, %dst: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %ids_v = buffer.view %ids[%zero] : buffer -> view<64xi32>
+  %vals_v = buffer.view %values[%zero] : buffer -> view<64xf32>
+  %dst_v = buffer.view %dst[%zero] : buffer -> view<256xf32>
+  %id = view.load %ids_v[%lane] : view<64xi32> -> i32
+  %slot0 = index.cast %id : i32 to index
+  %slot = index.assume %slot0 [range(%slot0, 0, 255)] : index
+  %v = view.load %vals_v[%lane] : view<64xf32> -> f32
+  view.store %v, %dst_v[%slot] : f32, view<256xf32>
+  kernel.return
+}
+
+command.def public @scatter_pair() launch(%ids: buffer, %values: buffer, %d0: buffer, %d1: buffer) {
+  %ni, %nv, %n0, %n1 = buffer.assume.noalias %ids, %values, %d0, %d1 : buffer, buffer, buffer, buffer
+  kernel.launch @scatter_by_id(%ni, %nv, %n0) : (buffer, buffer, buffer)
+  kernel.launch @scatter_by_id_again(%ni, %nv, %n1) : (buffer, buffer, buffer)
+  command.return
+}
+
+// The reference scatters each lane's value to the slot its identifier
+// names, for both outputs; the identifiers are distinct.
+func.def @expected_scatter_pair(%ids: buffer, %values: buffer, %d0: buffer, %d1: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %ids_v = buffer.view %ids[%base] : buffer -> view<64xi32>
+  %values_v = buffer.view %values[%base] : buffer -> view<64xf32>
+  %d0_v = buffer.view %d0[%base] : buffer -> view<256xf32>
+  %d1_v = buffer.view %d1[%base] : buffer -> view<256xf32>
+  scf.for %lane = [%begin to %c64 step %step] {
+    %id = view.load %ids_v[%lane] : view<64xi32> -> i32
+    %slot0 = index.cast %id : i32 to index
+    %slot = index.assume %slot0 [range(%slot0, 0, 255)] : index
+    %v = view.load %values_v[%lane] : view<64xf32> -> f32
+    view.store %v, %d0_v[%slot] : f32, view<256xf32>
+    view.store %v, %d1_v[%slot] : f32, view<256xf32>
+  }
+  func.return
+}
+
+check.scenario @scatter_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %ids = check.generate.iota offset(0) step(1) : tensor<64xi32>
+    %values = check.generate.iota offset(0.5) step(0.5) : tensor<64xf32>
+    %d0 = check.generate.fill value(-1.0) : tensor<256xf32>
+    %d1 = check.generate.fill value(-2.0) : tensor<256xf32>
+    check.compare<@scatter_pair, @expected_scatter_pair>(%ids, %values, %d0, %d1) : (tensor<64xi32>, tensor<64xf32>, tensor<256xf32>, tensor<256xf32>) -> () {
+      check.expect.bitwise actual(%d0) expected(%d0) : tensor<256xf32>
+      check.expect.bitwise actual(%d1) expected(%d1) : tensor<256xf32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

@@ -121,6 +121,32 @@ static const char* loom_launch_fusion_scale_name(bool loaded,
   return constant ? "constant" : "none";
 }
 
+// Describes a body's routing; empty when it has none.
+static iree_string_view_t loom_launch_fusion_describe_routing(
+    const loom_kernel_body_summary_t* body, iree_arena_allocator_t* arena) {
+  if (body->routing_gathers == 0 && body->routing_scatters == 0 &&
+      body->selection_chains == 0 && body->routed_accumulations == 0) {
+    return iree_string_view_empty();
+  }
+  char text[160];
+  iree_snprintf(text, sizeof(text),
+                "gathers=%" PRIu64 " scatters=%" PRIu64 " selections=%" PRIu64
+                " updates=%" PRIu64 " accumulations=%" PRIu64,
+                (uint64_t)body->routing_gathers,
+                (uint64_t)body->routing_scatters,
+                (uint64_t)body->selection_chains,
+                (uint64_t)body->selection_updates,
+                (uint64_t)body->routed_accumulations);
+  const iree_string_view_t spelled = iree_make_cstring_view(text);
+  char* copy = NULL;
+  if (!iree_status_is_ok(iree_arena_allocate_array(
+          arena, spelled.size + 1, sizeof(char), (void**)&copy))) {
+    return iree_string_view_empty();
+  }
+  memcpy(copy, spelled.data, spelled.size + 1);
+  return iree_make_string_view(copy, spelled.size);
+}
+
 // Describes a body's quantization pipelines; empty when it has none.
 static iree_string_view_t loom_launch_fusion_describe_quantization(
     const loom_kernel_body_summary_t* body, iree_arena_allocator_t* arena) {
@@ -197,18 +223,26 @@ static iree_status_t loom_launch_fusion_report_candidate(
   };
   // The quantization pipelines follow the outcome, and only when either body
   // has one, so that every other row reads as it did.
-  loom_pass_report_detail_field_t fields[IREE_ARRAYSIZE(base_fields) + 2];
+  loom_pass_report_detail_field_t fields[IREE_ARRAYSIZE(base_fields) + 4];
   memcpy(fields, base_fields, sizeof(base_fields));
   size_t field_count = IREE_ARRAYSIZE(base_fields);
-  const iree_string_view_t first_quantization =
-      loom_launch_fusion_describe_quantization(&first->body, pass->arena);
-  const iree_string_view_t second_quantization =
-      loom_launch_fusion_describe_quantization(&second->body, pass->arena);
-  if (first_quantization.size != 0 || second_quantization.size != 0) {
-    fields[field_count++] = loom_pass_report_detail_string_field(
-        IREE_SV("first_quantization"), first_quantization);
-    fields[field_count++] = loom_pass_report_detail_string_field(
-        IREE_SV("second_quantization"), second_quantization);
+  const iree_string_view_t described[2][2] = {
+      {loom_launch_fusion_describe_quantization(&first->body, pass->arena),
+       loom_launch_fusion_describe_routing(&first->body, pass->arena)},
+      {loom_launch_fusion_describe_quantization(&second->body, pass->arena),
+       loom_launch_fusion_describe_routing(&second->body, pass->arena)},
+  };
+  static const char* const names[2][2] = {
+      {"first_quantization", "first_routing"},
+      {"second_quantization", "second_routing"},
+  };
+  for (int kind = 0; kind < 2; ++kind) {
+    if (described[0][kind].size != 0 || described[1][kind].size != 0) {
+      for (int side = 0; side < 2; ++side) {
+        fields[field_count++] = loom_pass_report_detail_string_field(
+            iree_make_cstring_view(names[side][kind]), described[side][kind]);
+      }
+    }
   }
   return loom_pass_report_append_detail(pass, IREE_SV("launch-fusion"), fields,
                                         field_count);
