@@ -273,6 +273,19 @@ test. No end-to-end performance claim is made in this revision.
   more than one kernel family. The report is
   `tools/mi100/results/2026-12-29-calibration.json`. Test:
   `//tools/mi100:calibration_test`.
+- **Phase 5 general execution-time cost model:** the fusion policy's gain
+  estimate is now one table-driven model instead of inline bands. Savings are
+  the launch overhead a fusion removes, less grid-scale tail and imbalance
+  costs, the barrier loss of a workgroup spanning several waves, and remap,
+  guard and tiling priors, all selected by provider subgroup size, fusion
+  kind, host thread count and match class through
+  `loom_kernel_fusion_find_cost_model`; un-tuned classes keep one flat launch
+  overhead. The gfx908 coefficients are the same measured per-occurrence
+  deltas from 132 matched decode rank-steps, moved from code into the cost
+  table as data, so every decision is unchanged and no performance gain is
+  claimed; 53 fusion, command-plan and reporting tests pass as before. Two
+  new policy tests pin the rows and each component's arithmetic. Test:
+  `//loom/src/loom/analysis:kernel_fusion_policy_test`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -375,7 +388,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **51 of 239 task items checked**, 188
+Checklist status after this revision: **52 of 239 task items checked**, 187
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -475,10 +488,12 @@ planned computational provider architecture remains open.
 **Status — Partial**
 
 The dynamic programming solver and calibrated rejection rules address
-several demonstrated regressions. The cost model still relies heavily on
-geometry thresholds and measured heuristic bands.
+several demonstrated regressions. The fusion gain estimate is a table-driven
+execution-time cost model, but its gfx908 coefficients are still measured
+heuristic bands and the base cost coefficients have not calibrated from
+hardware captures.
 
-- [ ] General execution-time cost model.
+- [x] General execution-time cost model.
 - [x] Instruction latency and instruction-mix costing.
 - [x] Actual register-pressure prediction.
 - [x] VGPR and AGPR occupancy-tier costing.

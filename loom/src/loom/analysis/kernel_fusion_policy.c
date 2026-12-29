@@ -252,6 +252,95 @@ static const loom_kernel_fusion_tuning_row_t kFusionTuningRows[] = {
     },
 };
 
+// Priors shared by every model: coordinate remapping, inactive-workitem
+// guards and tiled chains each add a fixed overhead to the fused kernel.
+#define LOOM_FUSION_COST_PRIORS \
+  .remap_ns = 150, .guard_ns = 100, .tiling_ns = 50
+
+// One execution-time cost model row. A zero subgroup size, NONE kind, zero
+// host thread count or UNKNOWN match matches any value of that field.
+typedef struct loom_kernel_fusion_cost_row_t {
+  uint32_t subgroup_size;
+  loom_kernel_launch_fusion_kind_t kind;
+  uint32_t host_threads;
+  loom_kernel_fusion_match_t match;
+  loom_kernel_fusion_cost_model_t model;
+} loom_kernel_fusion_cost_row_t;
+
+// Reduction-epilogue bands at 256 host threads on a wave64 target. At
+// saturation, asymmetric reduction branches can cost more than the launch
+// they replace: the 3:2 and 2:1 grids lost time over 104 gfx908 rank
+// submissions, including a competing 3:2 edge that only became profitable to
+// the planner after excluding the 2:1 pairs. A 2:1 split at 288 groups still
+// benefited, so the imbalance loss starts at 1024 combined groups.
+#define LOOM_FUSION_REDUCTION_COST_ROW(match_)                              \
+  {                                                                        \
+    .subgroup_size = 64,                                                   \
+    .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,                          \
+    .host_threads = 256,                                                   \
+    .match = match_,                                                       \
+    .model = {                                                             \
+        .launch_ns = 7400,                                                 \
+        .bands = {{32, 7400}, {160, 5600}, {1023, 1000}, {UINT64_MAX, 100}}, \
+        .band_count = 4,                                                   \
+        .imbalance_groups = 1024,                                          \
+        LOOM_FUSION_COST_PRIORS,                                           \
+    },                                                                     \
+  }
+
+// Execution-time cost model rows. More specific rows win and the first row is
+// the default for un-tuned classes. The gfx908 values are per-occurrence
+// deltas from 132 matched decode rank-steps (tools/mi100/dispatch_delta.py).
+static const loom_kernel_fusion_cost_row_t kFusionCostRows[] = {
+    {
+        // One launch overhead, independent of the grid.
+        .model = {.launch_ns = 1000, LOOM_FUSION_COST_PRIORS},
+    },
+    {
+        // A vertical product at one wave per workgroup saves most of a
+        // launch; a workgroup spanning several waves loses more to barrier
+        // serialization than the launch it removes.
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL,
+        .model = {
+            .launch_ns = 900,
+            .multi_wave_loss_ns = 2000,
+            LOOM_FUSION_COST_PRIORS,
+        },
+    },
+    LOOM_FUSION_REDUCTION_COST_ROW(
+        LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE),
+    LOOM_FUSION_REDUCTION_COST_ROW(LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN),
+    LOOM_FUSION_REDUCTION_COST_ROW(LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN),
+};
+
+const loom_kernel_fusion_cost_model_t* loom_kernel_fusion_find_cost_model(
+    uint32_t subgroup_size, loom_kernel_launch_fusion_kind_t kind,
+    uint32_t host_threads, loom_kernel_fusion_match_t match) {
+  const loom_kernel_fusion_cost_model_t* best = &kFusionCostRows[0].model;
+  uint32_t best_score = 0;
+  for (iree_host_size_t i = 1; i < IREE_ARRAYSIZE(kFusionCostRows); ++i) {
+    const loom_kernel_fusion_cost_row_t* row = &kFusionCostRows[i];
+    if ((row->subgroup_size != 0 && row->subgroup_size != subgroup_size) ||
+        (row->kind != LOOM_KERNEL_LAUNCH_FUSION_NONE && row->kind != kind) ||
+        (row->host_threads != 0 && row->host_threads != host_threads) ||
+        (row->match != LOOM_KERNEL_FUSION_MATCH_UNKNOWN &&
+         row->match != match)) {
+      continue;
+    }
+    const uint32_t score =
+        (row->subgroup_size != 0) +
+        (row->kind != LOOM_KERNEL_LAUNCH_FUSION_NONE) +
+        (row->host_threads != 0) +
+        (row->match != LOOM_KERNEL_FUSION_MATCH_UNKNOWN);
+    if (score > best_score) {
+      best = &row->model;
+      best_score = score;
+    }
+  }
+  return best;
+}
+
 static iree_string_view_t loom_kernel_fusion_target_family(
     const loom_target_facts_t* target_facts) {
   return target_facts != NULL && target_facts->fact_type != NULL
@@ -746,47 +835,43 @@ iree_status_t loom_kernel_fusion_policy_decide(
     }
   }
 
-  // The unfused schedule has zero incremental cost. These are estimates,
-  // never legality proofs. The gfx908 bands use per-occurrence deltas from
-  // 132 matched decode rank-steps (tools/mi100/dispatch_delta.py). Round
-  // down toward zero and retain the baseline for multi-wave barrier losses.
-  int64_t gain = 1000;
-  if (provider->subgroup_size == 64) {
-    if (kind == LOOM_KERNEL_LAUNCH_FUSION_VERTICAL) {
-      gain = host_threads <= 64 ? 900 : -1100;
-    } else if (host_threads == 256 &&
-               (out_decision->match ==
-                    LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE ||
-                out_decision->match ==
-                    LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN ||
-                out_decision->match == LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN)) {
-      const uint64_t groups = first_workgroups + second_workgroups;
-      gain = groups <= 32     ? 7400
-             : groups <= 160  ? 5600
-             : groups >= 1024 ? 100
-                              : 1000;
-      // At saturation, asymmetric reduction branches can cost more than
-      // the launch they replace. The 3:2 and 2:1 grids lost time over 104
-      // gfx908 rank submissions, including a competing 3:2 edge that only
-      // becomes profitable to the planner after excluding the 2:1 pairs.
-      // A 2:1 split at 288 groups still benefited. Compare against half
-      // the smaller grid, rounded up, without multiplying either count.
-      const uint64_t larger = iree_max(first_workgroups, second_workgroups);
-      const uint64_t smaller = iree_min(first_workgroups, second_workgroups);
-      if (groups >= 1024 && larger - smaller >= smaller - smaller / 2) {
-        gain = 0;
-      }
+  // The unfused schedule has zero incremental cost. Savings come from the
+  // execution-time cost model of the selected class: the launch overhead it
+  // removes, less grid-scale, multi-wave, imbalance, remap, guard and tiling
+  // costs. These are estimates, never legality proofs.
+  const loom_kernel_fusion_cost_model_t* cost_model =
+      loom_kernel_fusion_find_cost_model(provider->subgroup_size, kind,
+                                         host_threads, out_decision->match);
+  const uint64_t groups = first_workgroups + second_workgroups;
+  int64_t gain = cost_model->launch_ns;
+  for (uint32_t i = 0; i < cost_model->band_count; ++i) {
+    if (groups <= cost_model->bands[i].max_groups) {
+      gain = cost_model->bands[i].gain_ns;
+      break;
     }
   }
-  // Portable priors for coordinate remapping and inactive work-items.
+  if (cost_model->multi_wave_loss_ns != 0 && provider->subgroup_size != 0 &&
+      host_threads > provider->subgroup_size) {
+    gain -= cost_model->multi_wave_loss_ns;
+  }
+  if (cost_model->imbalance_groups != 0 &&
+      groups >= cost_model->imbalance_groups) {
+    // Compare against half the smaller grid, rounded up, without
+    // multiplying either count.
+    const uint64_t larger = iree_max(first_workgroups, second_workgroups);
+    const uint64_t smaller = iree_min(first_workgroups, second_workgroups);
+    if (larger - smaller >= smaller - smaller / 2) {
+      gain = 0;
+    }
+  }
   if (size_remap) {
-    gain -= 150;
+    gain -= cost_model->remap_ns;
   }
   if (has_guard) {
-    gain -= 100;
+    gain -= cost_model->guard_ns;
   }
   if (out_decision->match == LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN) {
-    gain -= 50;
+    gain -= cost_model->tiling_ns;
   }
   if (gain <= 0) {
     out_decision->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_UNPROFITABLE;

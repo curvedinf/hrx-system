@@ -415,6 +415,134 @@ TEST(KernelFusionPolicyTest, PriceSaturatedReductionPairsSymmetrically) {
   check(768, 384, true);
 }
 
+TEST(KernelFusionPolicyTest, CostModelSelectsTheMostSpecificClass) {
+  // The default model is one launch overhead plus the shared priors.
+  const loom_kernel_fusion_cost_model_t* defaults =
+      loom_kernel_fusion_find_cost_model(
+          0, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 256,
+          LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE);
+  ASSERT_NE(defaults, nullptr);
+  EXPECT_EQ(defaults->launch_ns, 1000u);
+  EXPECT_EQ(defaults->band_count, 0u);
+  EXPECT_EQ(defaults->multi_wave_loss_ns, 0u);
+  EXPECT_EQ(defaults->imbalance_groups, 0u);
+  EXPECT_EQ(defaults->remap_ns, 150u);
+  EXPECT_EQ(defaults->guard_ns, 100u);
+  EXPECT_EQ(defaults->tiling_ns, 50u);
+  // A wave64 vertical product loses when its workgroup spans several waves.
+  const loom_kernel_fusion_cost_model_t* vertical =
+      loom_kernel_fusion_find_cost_model(
+          64, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, 256,
+          LOOM_KERNEL_FUSION_MATCH_UNKNOWN);
+  EXPECT_EQ(vertical->launch_ns, 900u);
+  EXPECT_EQ(vertical->multi_wave_loss_ns, 2000u);
+  EXPECT_EQ(vertical->band_count, 0u);
+  // A 256-thread reduction epilogue on wave64 saves less as the grid grows
+  // and loses to imbalance at scale.
+  const loom_kernel_fusion_cost_model_t* reduction =
+      loom_kernel_fusion_find_cost_model(
+          64, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 256,
+          LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE);
+  ASSERT_EQ(reduction->band_count, 4u);
+  const uint64_t bounds[] = {32, 160, 1023, UINT64_MAX};
+  const uint32_t gains[] = {7400, 5600, 1000, 100};
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(reduction->bands[i].max_groups, bounds[i]);
+    EXPECT_EQ(reduction->bands[i].gain_ns, gains[i]);
+  }
+  EXPECT_EQ(reduction->imbalance_groups, 1024u);
+  // The dot chains share the reduction bands.
+  auto same_bands = [&](loom_kernel_fusion_match_t match) {
+    const loom_kernel_fusion_cost_model_t* model =
+        loom_kernel_fusion_find_cost_model(
+            64, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 256, match);
+    EXPECT_EQ(model->band_count, reduction->band_count);
+    EXPECT_EQ(model->imbalance_groups, reduction->imbalance_groups);
+    for (uint32_t i = 0; i < model->band_count; ++i) {
+      EXPECT_EQ(model->bands[i].max_groups, reduction->bands[i].max_groups);
+      EXPECT_EQ(model->bands[i].gain_ns, reduction->bands[i].gain_ns);
+    }
+  };
+  same_bands(LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN);
+  same_bands(LOOM_KERNEL_FUSION_MATCH_DOT_CHAIN);
+  // Any other class keeps the default model.
+  EXPECT_EQ(loom_kernel_fusion_find_cost_model(
+                64, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 128,
+                LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE),
+            defaults);
+  EXPECT_EQ(loom_kernel_fusion_find_cost_model(
+                64, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 256,
+                LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN),
+            defaults);
+  EXPECT_EQ(loom_kernel_fusion_find_cost_model(
+                32, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, 256,
+                LOOM_KERNEL_FUSION_MATCH_UNKNOWN),
+            defaults);
+  EXPECT_EQ(loom_kernel_fusion_find_cost_model(
+                64, LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, 256,
+                LOOM_KERNEL_FUSION_MATCH_UNKNOWN),
+            defaults);
+}
+
+TEST(KernelFusionPolicyTest, SavingsSubtractEachCostComponent) {
+  FakeTarget target;
+  target.snapshot.subgroup_size = 64;
+  target.snapshot.max_workgroup_count = {65536, 65536, 65536};
+  auto body = RowSummary(false);
+  const uint32_t grid[] = {1, 1, 1};
+  auto decide = [&](loom_kernel_launch_fusion_kind_t kind,
+                    const loom_kernel_body_summary_t* first,
+                    const loom_kernel_body_summary_t* second,
+                    const uint32_t first_grid[3], const uint32_t second_grid[3],
+                    const uint32_t size[3],
+                    loom_kernel_fusion_shape_class_t shape_class,
+                    bool has_guard) -> uint32_t {
+    loom_kernel_fusion_decision_t decision = {};
+    iree_status_t status = loom_kernel_fusion_policy_decide(
+        &target.facts, first, second, kind, first_grid, second_grid, size,
+        size, shape_class, has_guard, false, &decision);
+    EXPECT_TRUE(iree_status_is_ok(status));
+    iree_status_ignore(status);
+    return decision.allowed ? decision.expected_savings_ns : 0u;
+  };
+  // One wave per workgroup keeps nearly the whole launch overhead; several
+  // waves cost more than the launch saves. The vertical provider does not
+  // allow inactive-thread guards, so the guard prior never reaches it.
+  const uint32_t wave[] = {64, 1, 1};
+  const uint32_t several[] = {256, 1, 1};
+  EXPECT_EQ(decide(LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, &body, &body, grid, grid,
+                   wave, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false),
+            900u);
+  EXPECT_EQ(decide(LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, &body, &body, grid, grid,
+                   several, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, false),
+            0u);
+  loom_kernel_fusion_decision_t guarded = {};
+  IREE_ASSERT_OK(loom_kernel_fusion_policy_decide(
+      &target.facts, &body, &body, LOOM_KERNEL_LAUNCH_FUSION_VERTICAL, grid,
+      grid, wave, wave, LOOM_KERNEL_FUSION_SHAPE_SINGLE_WORKGROUP, true, false,
+      &guarded));
+  EXPECT_FALSE(guarded.allowed);
+  EXPECT_EQ(guarded.reason, LOOM_KERNEL_LAUNCH_FUSION_REASON_BARRIER_CONFLICT);
+
+  // A 256-thread reduction epilogue saves by grid band and loses its guard
+  // prior, or everything, to imbalance at scale.
+  auto reduction = RowSummary(true);
+  const uint32_t size[] = {256, 1, 1};
+  auto horizontal = [&](uint32_t a, uint32_t b, bool has_guard) -> uint32_t {
+    const uint32_t first[] = {a, 1, 1};
+    const uint32_t second[] = {b, 1, 1};
+    return decide(LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL, &reduction, &reduction,
+                  first, second, size, LOOM_KERNEL_FUSION_SHAPE_ROW_LARGE,
+                  has_guard);
+  };
+  EXPECT_EQ(horizontal(20, 12, false), 7400u);
+  EXPECT_EQ(horizontal(20, 12, true), 7300u);
+  EXPECT_EQ(horizontal(100, 100, false), 1000u);
+  EXPECT_EQ(horizontal(100, 100, true), 900u);
+  EXPECT_EQ(horizontal(600, 600, false), 100u);
+  EXPECT_EQ(horizontal(1024, 256, false), 0u);
+}
+
 TEST(KernelFusionPolicyTest, RowShapeIsSymmetric) {
   FakeTarget target;
   target.snapshot.max_workgroup_count = {65536, 65536, 65536};

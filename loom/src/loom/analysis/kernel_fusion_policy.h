@@ -112,6 +112,54 @@ typedef struct loom_kernel_fusion_tuning_row_t {
   bool reject_multidimensional_grid;
 } loom_kernel_fusion_tuning_row_t;
 
+// Maximum piecewise bands in one grid-geometry cost model.
+#define LOOM_KERNEL_FUSION_MAX_GEOMETRY_BANDS 4
+
+// One band of grid-scale savings. A fused grid pays tail and imbalance costs
+// that grow with its workgroup count, so the launch overhead it removes is
+// worth less at scale.
+typedef struct loom_kernel_fusion_geometry_band_t {
+  // Combined grid workgroups this band covers, from the previous exclusive
+  // bound up to and including this value; UINT64_MAX for the last band.
+  uint64_t max_groups;
+  // Launch overhead removed in this band.
+  uint32_t gain_ns;
+} loom_kernel_fusion_geometry_band_t;
+
+// Execution-time cost model for one fusion class. Fusing two dispatches into
+// one removes a launch overhead and adds costs the fused kernel pays alone:
+// grid-scale tail and imbalance effects, barrier losses inside a workgroup
+// that spans several waves, and coordinate remapping, inactive-workitem
+// guards or tiling overhead. Savings are the overhead minus those costs; a
+// non-positive result is unprofitable. The coefficients are estimates
+// calibrated from measured rank-steps, never legality proofs.
+typedef struct loom_kernel_fusion_cost_model_t {
+  // Launch overhead removed by replacing two dispatches with one.
+  uint32_t launch_ns;
+  // Loss when the fused workgroup spans more than one wave.
+  uint32_t multi_wave_loss_ns;
+  // Piecewise launch overhead by combined grid workgroups; empty for a flat
+  // overhead that does not depend on the grid.
+  loom_kernel_fusion_geometry_band_t
+      bands[LOOM_KERNEL_FUSION_MAX_GEOMETRY_BANDS];
+  uint32_t band_count;
+  // Combined grid workgroups from which an imbalanced branch pair is a loss;
+  // zero disables the check.
+  uint64_t imbalance_groups;
+  // Priors for coordinate remapping, inactive-workitem guards and tiled
+  // chains.
+  uint32_t remap_ns;
+  uint32_t guard_ns;
+  uint32_t tiling_ns;
+} loom_kernel_fusion_cost_model_t;
+
+// Finds the most specific cost model for the selected provider's subgroup
+// size, fusion kind, fused host threads and match class. The default model
+// matches every class, so the result is never NULL.
+const loom_kernel_fusion_cost_model_t* loom_kernel_fusion_find_cost_model(
+    uint32_t subgroup_size, loom_kernel_launch_fusion_kind_t kind,
+    uint32_t host_threads, loom_kernel_fusion_match_t match);
+
 // One policy decision for a candidate launch pair.
 #define LOOM_KERNEL_FUSION_MAX_ALTERNATIVES 16
 
