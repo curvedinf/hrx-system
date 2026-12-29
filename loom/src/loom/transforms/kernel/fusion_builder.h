@@ -11,6 +11,7 @@
 #define LOOM_TRANSFORMS_KERNEL_FUSION_BUILDER_H_
 
 #include "loom/analysis/kernel_launch_graph.h"
+#include "loom/rewrite/rewriter.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,7 +23,22 @@ iree_status_t loom_kernel_fusion_build(
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, loom_symbol_ref_t fused_ref,
-    iree_arena_allocator_t* arena);
+    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena);
+
+// Removes fused entry arguments that the fused body and predicates do not
+// use. The returned indices are original argument ordinals in increasing order
+// and remain valid until |arena| is released. The caller must update every
+// launch site to pass exactly the retained arguments.
+iree_status_t loom_kernel_fusion_prune_unused_arguments(
+    loom_module_t* module, loom_op_t* kernel_op, iree_arena_allocator_t* arena,
+    const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count);
+
+// Erases dead private intermediate views and their unused allocation roots.
+// Values that remain used elsewhere are left untouched.
+iree_status_t loom_kernel_fusion_erase_dead_intermediates(
+    loom_rewriter_t* rewriter, const loom_value_id_t* values, uint16_t count);
 
 #ifdef __cplusplus
 }

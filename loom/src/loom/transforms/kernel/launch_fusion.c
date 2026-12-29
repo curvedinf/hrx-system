@@ -101,20 +101,20 @@ static iree_status_t loom_launch_fusion_reserve_symbol(
 static iree_status_t loom_launch_fusion_replace_launches(
     loom_pass_t* pass, loom_rewriter_t* rewriter,
     const loom_kernel_launch_site_t* first,
-    const loom_kernel_launch_site_t* second, loom_symbol_ref_t fused_ref) {
-  const iree_host_size_t argument_count =
-      first->arguments.count + second->arguments.count;
+    const loom_kernel_launch_site_t* second, loom_symbol_ref_t fused_ref,
+    const uint16_t* used_argument_indices, uint16_t used_argument_count) {
+  const uint16_t first_count = first->arguments.count;
   loom_value_id_t* arguments = NULL;
-  if (argument_count != 0) {
+  if (used_argument_count != 0) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        pass->arena, argument_count, sizeof(*arguments), (void**)&arguments));
-    if (first->arguments.count != 0) {
-      memcpy(arguments, first->arguments.values,
-             first->arguments.count * sizeof(*arguments));
-    }
-    if (second->arguments.count != 0) {
-      memcpy(arguments + first->arguments.count, second->arguments.values,
-             second->arguments.count * sizeof(*arguments));
+        pass->arena, used_argument_count, sizeof(*arguments),
+        (void**)&arguments));
+    for (uint16_t i = 0; i < used_argument_count; ++i) {
+      const uint16_t index = used_argument_indices[i];
+      IREE_ASSERT_LT(index, first_count + second->arguments.count);
+      arguments[i] = index < first_count
+                         ? first->arguments.values[index]
+                         : second->arguments.values[index - first_count];
     }
   }
   loom_builder_t* builder = &rewriter->builder;
@@ -123,7 +123,7 @@ static iree_status_t loom_launch_fusion_replace_launches(
   loom_op_t* new_launch = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_launch_build(
       builder, fused_ref, /*workloads=*/NULL, /*workloads_count=*/0, arguments,
-      argument_count, first->launch_op->location, &new_launch));
+      used_argument_count, first->launch_op->location, &new_launch));
   return iree_ok_status();
 }
 
@@ -145,14 +145,40 @@ static iree_status_t loom_launch_fusion_fuse_candidate(
     elide_stores &= loom_kernel_launch_forward_is_private(
         module, first, second, &candidate->forward[i]);
   }
+  const uint16_t first_count = first->arguments.count;
+  const uint16_t total_count = first_count + second->arguments.count;
+  const uint16_t* used_argument_indices = NULL;
+  uint16_t used_argument_count = 0;
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_build(
       module, first, second, candidate->kind, candidate->exchange,
       candidate->forward, candidate->forward_count, elide_stores, fused_ref,
-      pass->arena));
+      /*prune_unused_arguments=*/true, &used_argument_indices,
+      &used_argument_count, pass->arena));
+  loom_value_id_t* unused_values = NULL;
+  uint16_t unused_count = 0;
+  if (used_argument_count < total_count) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        pass->arena, total_count - used_argument_count,
+        sizeof(*unused_values), (void**)&unused_values));
+    uint16_t used_index = 0;
+    for (uint16_t i = 0; i < total_count; ++i) {
+      if (used_index < used_argument_count &&
+          used_argument_indices[used_index] == i) {
+        ++used_index;
+        continue;
+      }
+      unused_values[unused_count++] =
+          i < first_count ? first->arguments.values[i]
+                          : second->arguments.values[i - first_count];
+    }
+  }
   IREE_RETURN_IF_ERROR(loom_launch_fusion_replace_launches(
-      pass, rewriter, first, second, fused_ref));
+      pass, rewriter, first, second, fused_ref, used_argument_indices,
+      used_argument_count));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, first->launch_op));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, second->launch_op));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_erase_dead_intermediates(
+      rewriter, unused_values, unused_count));
   *out_fused = true;
   return iree_ok_status();
 }

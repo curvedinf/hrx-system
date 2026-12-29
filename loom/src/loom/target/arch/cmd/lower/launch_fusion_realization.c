@@ -600,7 +600,9 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
     };
     status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
                                       exchange, bindings, binding_count,
-                                      elide_stores, fused_ref, arena);
+                                      elide_stores, fused_ref,
+                                      /*prune_unused_arguments=*/false, NULL,
+                                      NULL, arena);
   }
 
   // Project just the fused kernel closure into a standalone product module.

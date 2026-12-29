@@ -939,13 +939,79 @@ static iree_status_t loom_kernel_fusion_set_kernel_predicates(
   return status;
 }
 
+iree_status_t loom_kernel_fusion_prune_unused_arguments(
+    loom_module_t* module, loom_op_t* kernel_op, iree_arena_allocator_t* arena,
+    const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count) {
+  *out_used_argument_indices = NULL;
+  *out_used_argument_count = 0;
+  const loom_func_like_t function = loom_func_like_cast(module, kernel_op);
+  loom_block_t* entry = loom_region_entry_block(loom_func_like_body(function));
+  if (entry == NULL || entry->arg_count == 0) {
+    return iree_ok_status();
+  }
+  const uint16_t arg_count = entry->arg_count;
+  bool* remove = NULL;
+  uint16_t* indices = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, arg_count, sizeof(*remove), (void**)&remove));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, arg_count, sizeof(*indices), (void**)&indices));
+  uint16_t kept = 0;
+  for (uint16_t i = 0; i < arg_count; ++i) {
+    const loom_value_id_t value = entry->arg_ids[i];
+    const bool used = loom_module_value_has_uses(module, value);
+    remove[i] = !used;
+    if (used) {
+      indices[kept++] = i;
+    }
+  }
+  (void)loom_block_remove_args(module, entry, remove, arg_count);
+  *out_used_argument_indices = indices;
+  *out_used_argument_count = kept;
+  return iree_ok_status();
+}
+
+iree_status_t loom_kernel_fusion_erase_dead_intermediates(
+    loom_rewriter_t* rewriter, const loom_value_id_t* values, uint16_t count) {
+  for (uint16_t i = 0; i < count; ++i) {
+    loom_op_t* def = loom_rewriter_value_defining_op(rewriter, values[i]);
+    if (def == NULL) {
+      continue;
+    }
+    if (loom_buffer_view_isa(def) &&
+        loom_rewriter_is_trivially_dead(rewriter, def)) {
+      const loom_value_id_t root = loom_buffer_view_buffer(def);
+      loom_op_t* root_def = loom_rewriter_value_defining_op(rewriter, root);
+      IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, def));
+      if (root_def != NULL && loom_buffer_alloca_isa(root_def) &&
+          !loom_module_value_has_uses(rewriter->module, root)) {
+        IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, root_def));
+      }
+      continue;
+    }
+    if (loom_buffer_alloca_isa(def) &&
+        !loom_module_value_has_uses(rewriter->module, values[i])) {
+      IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, def));
+    }
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_kernel_fusion_build(
     loom_module_t* module, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     loom_kernel_launch_fusion_kind_t kind, loom_kernel_exchange_t exchange,
     const loom_kernel_forward_binding_t* bindings, uint16_t binding_count,
     bool elide_stores, loom_symbol_ref_t fused_ref,
-    iree_arena_allocator_t* arena) {
+    bool prune_unused_arguments, const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count, iree_arena_allocator_t* arena) {
+  if (out_used_argument_indices) {
+    *out_used_argument_indices = NULL;
+  }
+  if (out_used_argument_count) {
+    *out_used_argument_count = 0;
+  }
   loom_op_t* a = first->kernel_def_op;
   loom_op_t* b = second->kernel_def_op;
   const loom_block_t* entry_a =
@@ -1018,8 +1084,15 @@ iree_status_t loom_kernel_fusion_build(
       &pb, &nb));
   IREE_RETURN_IF_ERROR(loom_kernel_fusion_set_kernel_predicates(
       module, kernel, pa, na, pb, nb, arena));
-  return loom_kernel_fusion_build_fused_kernel_body(
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_fused_kernel_body(
       module, a, module, b, kernel, entry, kind, exchange, bindings,
       binding_count, elide_stores, grid_a, grid_b, &sa, &sb, &host, module,
-      &builder, arena);
+      &builder, arena));
+  if (!prune_unused_arguments || out_used_argument_indices == NULL ||
+      out_used_argument_count == NULL) {
+    return iree_ok_status();
+  }
+  return loom_kernel_fusion_prune_unused_arguments(
+      module, kernel, arena, out_used_argument_indices,
+      out_used_argument_count);
 }

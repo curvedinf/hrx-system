@@ -142,6 +142,16 @@ test. No end-to-end performance claim is made in this revision.
   pair, in the command-plan fusion path. Tests:
   `launch_fusion_forward_multi.loom-test`,
   `launch_fusion_forward_private.loom-test`.
+- **Phase 6 module-pass argument pruning:** the `launch-fusion` pass now
+  removes fused entry arguments unused by the body and predicates, rewrites the
+  launch site to pass only the retained arguments, and erases dead private
+  intermediate views and their allocation roots. A regression case in
+  `launch_fusion.loom-test` checks that the fused launch drops both middle
+  arguments and that the intermediate `buffer.alloca`/`buffer.view` disappear.
+  Command-plan realization remains open: its fused body is built from
+  specialized products whose memory-access ordinals differ, so forwarding
+  bindings computed on the original kernels do not match and the intermediate
+  stays live.
 - **Phase 7 vector broadcasts:** lane-access and vector-footprint recognition
   covers rank-1 vector loads and stores with one global or local x lane axis
   and zero trailing origins. Subgroup broadcasts emit directly; wider launches

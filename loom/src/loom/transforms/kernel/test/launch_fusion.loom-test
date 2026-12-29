@@ -488,3 +488,88 @@ kernel.def @__launch_fusion_0() {
   view.store %sum, %dst$39[%x$37] : i32, view<128xi32>
   kernel.return
 }
+
+// ====
+
+// RUN: pass launch-fusion,dce
+
+kernel.def @produce() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xi32>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xi32>
+  %value = vector.load %in[0] : view<4xi32> -> vector<4xi32>
+  vector.store %value, %mid[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xi32>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %value = vector.load %mid[0] : view<4xi32> -> vector<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %out[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+command.def public @fuse() launch(%input: buffer, %output: buffer) {
+  %bytes = index.constant 16 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(16) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<4xi32>
+  kernel.launch @produce(%input, %mid_view) : (buffer, view<4xi32>)
+  kernel.launch @consume(%mid_view, %output) : (view<4xi32>, buffer)
+  command.return
+}
+
+// ----
+kernel.def @produce() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xi32>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xi32>
+  %value = vector.load %in[0] : view<4xi32> -> vector<4xi32>
+  vector.store %value, %mid[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+kernel.def @consume() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xi32>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<4xi32>
+  %value = vector.load %mid[0] : view<4xi32> -> vector<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %out[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
+
+command.def public @fuse() launch(%input: buffer, %output: buffer) {
+  kernel.launch @__launch_fusion_0(%input, %output) : (buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %23 = index.constant 1 : index
+  %24 = index.constant 1 : index
+  %25 = index.constant 1 : index
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 1 : index
+  kernel.launch.config workgroups(%23, %24, %25) workgroup_size(%26, %27, %28) : index
+} launch(%19: buffer, %22: buffer) {
+  %zero$29 = index.constant 0 : offset
+  %in = buffer.view %19[%zero$29] : buffer -> view<4xi32>
+  %value = vector.load %in[0] : view<4xi32> -> vector<4xi32>
+  %zero$32 = index.constant 0 : offset
+  %out = buffer.view %22[%zero$32] : buffer -> view<4xi32>
+  %sum = vector.addi %value, %value : vector<4xi32>
+  vector.store %sum, %out[0] : vector<4xi32>, view<4xi32>
+  kernel.return
+}
