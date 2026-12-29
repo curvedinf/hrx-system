@@ -2011,35 +2011,42 @@ iree_status_t loom_scalar_rotri_canonicalize(loom_op_t* op,
 // Conversions
 //===----------------------------------------------------------------------===//
 
-loom_value_id_t loom_scalar_conversion_forwarded_value(
-    const loom_op_t* op, const loom_rewriter_t* rewriter) {
-  const loom_value_id_t input = loom_op_const_operands(op)[0];
-  const loom_type_t result_type = loom_scalar_single_result_type(rewriter, op);
-  if (loom_scalar_bitcast_isa(op) &&
-      loom_type_equal(loom_module_value_type(rewriter->module, input),
-                      result_type)) {
-    return input;
-  }
-  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, input);
-  if (!producer) {
-    return LOOM_VALUE_ID_INVALID;
-  }
+loom_value_id_t loom_scalar_conversion_inverse_source(
+    const loom_op_t* consumer, const loom_op_t* producer,
+    const loom_module_t* module) {
   // A narrowing conversion can recover the original operand only through
   // an exact widening. Relaxed narrowing itself still permits forwarding.
+  const loom_value_id_t input = loom_op_const_operands(consumer)[0];
+  const loom_type_t result_type =
+      loom_module_value_type(module, loom_op_const_results(consumer)[0]);
+  if (loom_scalar_bitcast_isa(consumer) &&
+      loom_type_equal(loom_module_value_type(module, input), result_type)) {
+    return input;
+  }
+  if (producer == NULL) {
+    return LOOM_VALUE_ID_INVALID;
+  }
   const bool inverse =
-      (loom_scalar_bitcast_isa(op) && loom_scalar_bitcast_isa(producer)) ||
-      (loom_scalar_fptrunc_isa(op) && loom_scalar_extf_isa(producer) &&
+      (loom_scalar_bitcast_isa(consumer) &&
+       loom_scalar_bitcast_isa(producer)) ||
+      (loom_scalar_fptrunc_isa(consumer) && loom_scalar_extf_isa(producer) &&
        !producer->instance_flags) ||
-      (loom_scalar_trunci_isa(op) &&
+      (loom_scalar_trunci_isa(consumer) &&
        (loom_scalar_extsi_isa(producer) || loom_scalar_extui_isa(producer)));
   if (!inverse) {
     return LOOM_VALUE_ID_INVALID;
   }
   const loom_value_id_t source = loom_op_const_operands(producer)[0];
-  return loom_type_equal(loom_module_value_type(rewriter->module, source),
-                         result_type)
+  return loom_type_equal(loom_module_value_type(module, source), result_type)
              ? source
              : LOOM_VALUE_ID_INVALID;
+}
+
+loom_value_id_t loom_scalar_conversion_forwarded_value(
+    const loom_op_t* op, const loom_rewriter_t* rewriter) {
+  const loom_value_id_t input = loom_op_const_operands(op)[0];
+  const loom_op_t* producer = loom_rewriter_value_defining_op(rewriter, input);
+  return loom_scalar_conversion_inverse_source(op, producer, rewriter->module);
 }
 
 iree_status_t loom_scalar_conversion_canonicalize(loom_op_t* op,

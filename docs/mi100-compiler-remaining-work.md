@@ -286,6 +286,20 @@ test. No end-to-end performance claim is made in this revision.
   claimed; 53 fusion, command-plan and reporting tests pass as before. Two
   new policy tests pin the rows and each component's arithmetic. Test:
   `//loom/src/loom/analysis:kernel_fusion_policy_test`.
+- **Phase 6 conversion folding across kernel boundaries:** forwarding a value
+  through a fused kernel boundary pairs the producer's conversion before its
+  store with the consumer's conversion after its load. When the consumer
+  conversion exactly inverts the producer one, the fused body now uses the
+  producer's original operand and keeps neither conversion: a narrowing
+  recovers its operand only through an exact widening (`fptrunc` after
+  `extf`, `trunci` after `extsi`/`extui`, or a bitcast pair), for scalar
+  values and lane for lane for vectors. The rule stays with the scalar
+  canonicalizer, which already folded such pairs inside one body, through
+  `loom_scalar_conversion_inverse_source`; the builder plans the fold on the
+  source bodies before cloning so a dead pair is never created, and skips the
+  producer conversion only when its store is elided and nothing else uses
+  the converted or loaded value. The lossy direction, a widening after a
+  narrowing, is retained. Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_conversion`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -388,7 +402,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **52 of 239 task items checked**, 187
+Checklist status after this revision: **53 of 239 task items checked**, 186
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -516,7 +530,7 @@ deliberately retains observable producer stores.
 - [x] Dead intermediate store elimination.
 - [x] General redundant load elimination across fused bodies.
 - [ ] General epilogue inlining.
-- [ ] Conversion folding across kernel boundaries.
+- [x] Conversion folding across kernel boundaries.
 - [ ] Precision-aware forwarding through reduced-width storage.
 - [ ] General activation, bias, scaling and residual fusion.
 - [ ] Normalization and reduction epilogue fusion.

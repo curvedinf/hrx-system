@@ -15,6 +15,8 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/mutation.h"
+#include "loom/ops/scalar/canonicalize.h"
+#include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -529,6 +531,188 @@ static bool loom_kernel_fusion_access(const loom_op_t* op, bool* out_store,
   }
 }
 
+// One conversion pair that forwarding would create across the kernel
+// boundary: the producer converts right before its store and the consumer
+// converts the loaded value straight back. When the consumer conversion
+// exactly inverts the producer conversion, the fused body uses the producer's
+// original operand and keeps neither conversion.
+typedef struct loom_kernel_fusion_conversion_fold_t {
+  // Producer conversion in the source body, or NULL when nothing folds.
+  const loom_op_t* producer_conversion;
+  // Consumer load result in the source body that carries the stored value.
+  loom_value_id_t consumer_load_result;
+  // The producer conversion loses its last use once its store is elided, so
+  // the fused body does not clone it.
+  bool skip_producer_conversion;
+  // Producer conversion operand in the fused body, resolved at the store.
+  loom_value_id_t source;
+} loom_kernel_fusion_conversion_fold_t;
+
+static bool loom_kernel_fusion_conversion_isa(const loom_op_t* op) {
+  return loom_scalar_bitcast_isa(op) || loom_scalar_fptrunc_isa(op) ||
+         loom_scalar_extf_isa(op) || loom_scalar_trunci_isa(op) ||
+         loom_scalar_extsi_isa(op) || loom_scalar_extui_isa(op) ||
+         loom_vector_bitcast_isa(op) || loom_vector_fptrunc_isa(op) ||
+         loom_vector_extf_isa(op) || loom_vector_trunci_isa(op) ||
+         loom_vector_extsi_isa(op) || loom_vector_extui_isa(op);
+}
+
+// Returns the operand that |consumer| recovers by exactly inverting
+// |producer|, or LOOM_VALUE_ID_INVALID when the pair must be retained.
+// Scalar pairs follow the scalar canonicalizer's rule; vector pairs mirror it
+// lane for lane, with the same requirement that only an exact widening lets a
+// narrowing recover its operand.
+static loom_value_id_t loom_kernel_fusion_inverse_source(
+    const loom_op_t* consumer, const loom_op_t* producer,
+    const loom_module_t* module) {
+  const bool vector = loom_vector_bitcast_isa(consumer) ||
+                      loom_vector_fptrunc_isa(consumer) ||
+                      loom_vector_trunci_isa(consumer);
+  if (!vector) {
+    return loom_scalar_conversion_inverse_source(consumer, producer, module);
+  }
+  const loom_value_id_t input = loom_op_const_operands(consumer)[0];
+  const loom_type_t result_type =
+      loom_module_value_type(module, loom_op_const_results(consumer)[0]);
+  if (loom_vector_bitcast_isa(consumer) &&
+      loom_type_equal(loom_module_value_type(module, input), result_type)) {
+    return input;
+  }
+  if (producer == NULL) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const bool inverse =
+      (loom_vector_bitcast_isa(consumer) &&
+       loom_vector_bitcast_isa(producer)) ||
+      (loom_vector_fptrunc_isa(consumer) && loom_vector_extf_isa(producer) &&
+       !producer->instance_flags) ||
+      (loom_vector_trunci_isa(consumer) &&
+       (loom_vector_extsi_isa(producer) || loom_vector_extui_isa(producer)));
+  if (!inverse) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  const loom_value_id_t source = loom_op_const_operands(producer)[0];
+  return loom_type_equal(loom_module_value_type(module, source), result_type)
+             ? source
+             : LOOM_VALUE_ID_INVALID;
+}
+
+// Returns the memory access at |ordinal|, counted exactly as the forwarding
+// walk counts it, or NULL when the body has fewer accesses.
+static const loom_op_t* loom_kernel_fusion_access_by_ordinal(
+    const loom_op_t* kernel, uint16_t ordinal) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(kernel));
+  uint16_t memory_ordinal = 0;
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(entry, op) {
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+        loom_kernel_return_isa(op)) {
+      continue;
+    }
+    bool store = false, vector = false, masked = false;
+    loom_value_id_t access_value = LOOM_VALUE_ID_INVALID;
+    if (!loom_kernel_fusion_access(op, &store, &vector, &masked,
+                                   &access_value)) {
+      continue;
+    }
+    if (memory_ordinal == ordinal) {
+      return op;
+    }
+    ++memory_ordinal;
+  }
+  return NULL;
+}
+
+// True when |value| has exactly one use and |user| is that use.
+static bool loom_kernel_fusion_single_use(const loom_module_t* module,
+                                          loom_value_id_t value,
+                                          const loom_op_t* user) {
+  const loom_value_t* definition = loom_module_value(module, value);
+  if (definition == NULL || definition->use_count != 1) {
+    return false;
+  }
+  return loom_use_user_op(loom_value_uses(definition)[0]) == user;
+}
+
+// Returns the conversion in |consumer| that exactly inverts |producer| and
+// consumes |load_result|, or NULL when the pair must be retained.
+static const loom_op_t* loom_kernel_fusion_inverse_consumer(
+    const loom_module_t* module, const loom_op_t* consumer,
+    loom_value_id_t load_result, const loom_op_t* producer) {
+  const loom_block_t* entry =
+      loom_region_const_entry_block(loom_kernel_def_body(consumer));
+  loom_op_t* op = NULL;
+  loom_block_for_each_op(entry, op) {
+    if (iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD) ||
+        loom_kernel_return_isa(op) ||
+        !loom_kernel_fusion_conversion_isa(op) ||
+        loom_op_const_operands(op)[0] != load_result) {
+      continue;
+    }
+    if (loom_kernel_fusion_inverse_source(op, producer, module) !=
+        LOOM_VALUE_ID_INVALID) {
+      return op;
+    }
+  }
+  return NULL;
+}
+
+// Decides for every binding whether its stored value crosses the boundary
+// through an exactly inverted conversion pair.
+static void loom_kernel_fusion_plan_conversion_folds(
+    const loom_module_t* module, const loom_op_t* producer,
+    const loom_op_t* consumer, const loom_kernel_forward_binding_t* bindings,
+    uint16_t binding_count, bool elide_stores,
+    loom_kernel_fusion_conversion_fold_t* folds) {
+  memset(folds, 0, binding_count * sizeof(*folds));
+  for (uint16_t b = 0; b < binding_count; ++b) {
+    folds[b].consumer_load_result = LOOM_VALUE_ID_INVALID;
+    folds[b].source = LOOM_VALUE_ID_INVALID;
+    const loom_op_t* store = loom_kernel_fusion_access_by_ordinal(
+        producer, bindings[b].producer_ordinal);
+    const loom_op_t* load = loom_kernel_fusion_access_by_ordinal(
+        consumer, bindings[b].consumer_ordinal);
+    if (store == NULL || load == NULL) {
+      continue;
+    }
+    bool is_store = false, vector = false, masked = false;
+    loom_value_id_t stored = LOOM_VALUE_ID_INVALID;
+    loom_value_id_t loaded = LOOM_VALUE_ID_INVALID;
+    loom_kernel_fusion_access(store, &is_store, &vector, &masked, &stored);
+    if (!is_store) {
+      continue;
+    }
+    loom_kernel_fusion_access(load, &is_store, &vector, &masked, &loaded);
+    if (is_store) {
+      continue;
+    }
+    const loom_value_t* definition = loom_module_value(module, stored);
+    const loom_op_t* conversion =
+        definition != NULL && !loom_value_is_block_arg(definition)
+            ? loom_value_def_op(definition)
+            : NULL;
+    if (conversion == NULL ||
+        iree_any_bit_set(conversion->flags, LOOM_OP_FLAG_DEAD) ||
+        !loom_kernel_fusion_conversion_isa(conversion)) {
+      continue;
+    }
+    const loom_op_t* inverse = loom_kernel_fusion_inverse_consumer(
+        module, consumer, loaded, conversion);
+    if (inverse == NULL) {
+      continue;
+    }
+    folds[b].producer_conversion = conversion;
+    folds[b].consumer_load_result = loaded;
+    // Dropping the producer conversion needs its store gone and nothing
+    // else using either the converted value or the loaded one.
+    folds[b].skip_producer_conversion =
+        elide_stores &&
+        loom_kernel_fusion_single_use(module, stored, store) &&
+        loom_kernel_fusion_single_use(module, loaded, inverse);
+  }
+}
+
 // Clone in program order. Keep the observable store but bind the consumer
 // load result to the stored SSA value. Proofs apply to this exact class pair.
 static iree_status_t loom_kernel_fusion_forward(
@@ -539,10 +723,20 @@ static iree_status_t loom_kernel_fusion_forward(
     bool elide_stores, iree_arena_allocator_t* arena) {
   const loom_op_t* kernels[] = {producer, consumer};
   loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  // Source result of the load the simple forward replaced, for conversion
+  // folding in the consumer body.
+  loom_value_id_t simple_load_result = LOOM_VALUE_ID_INVALID;
   loom_value_id_t forwarded_values[LOOM_KERNEL_FUSION_MAX_FORWARDS] = {0};
   bool forwarded_valid[LOOM_KERNEL_FUSION_MAX_FORWARDS] = {false};
   bool forwarded = false;
   const bool general = bindings != NULL && binding_count != 0;
+  loom_kernel_fusion_conversion_fold_t
+      folds[LOOM_KERNEL_FUSION_MAX_FORWARDS] = {{0}};
+  if (general) {
+    loom_kernel_fusion_plan_conversion_folds(module, producer, consumer,
+                                             bindings, binding_count,
+                                             elide_stores, folds);
+  }
   for (unsigned i = 0; i < 2; ++i) {
     const loom_block_t* entry =
         loom_region_const_entry_block(loom_kernel_def_body(kernels[i]));
@@ -575,14 +769,23 @@ static iree_status_t loom_kernel_fusion_forward(
           }
           if (bound) {
             if (elide_stores) {
-              loom_value_id_t remapped = LOOM_VALUE_ID_INVALID;
-              IREE_RETURN_IF_ERROR(
-                  loom_ir_remap_resolve_value(&remap, access_value, &remapped));
               for (uint16_t b = 0; b < binding_count; ++b) {
-                if (bindings[b].producer_ordinal == ordinal) {
-                  forwarded_values[b] = remapped;
-                  forwarded_valid[b] = true;
+                if (bindings[b].producer_ordinal != ordinal) {
+                  continue;
                 }
+                if (folds[b].producer_conversion != NULL) {
+                  IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+                      &remap,
+                      loom_op_const_operands(folds[b].producer_conversion)[0],
+                      &folds[b].source));
+                }
+                // A folded pair with no other use never materializes the
+                // stored value in the fused body.
+                if (!folds[b].skip_producer_conversion) {
+                  IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+                      &remap, access_value, &forwarded_values[b]));
+                }
+                forwarded_valid[b] = true;
               }
               continue;
             }
@@ -594,9 +797,18 @@ static iree_status_t loom_kernel_fusion_forward(
             loom_kernel_fusion_access(clone, &clone_store, &clone_vector,
                                       &clone_masked, &clone_value);
             for (uint16_t b = 0; b < binding_count; ++b) {
-              if (bindings[b].producer_ordinal == ordinal) {
-                forwarded_values[b] = clone_value;
-                forwarded_valid[b] = true;
+              if (bindings[b].producer_ordinal != ordinal) {
+                continue;
+              }
+              forwarded_values[b] = clone_value;
+              forwarded_valid[b] = true;
+              if (folds[b].producer_conversion != NULL) {
+                // The observable store keeps the converted value; the
+                // consumer's inverse conversion still recovers this operand.
+                IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+                    &remap,
+                    loom_op_const_operands(folds[b].producer_conversion)[0],
+                    &folds[b].source));
               }
             }
             continue;
@@ -610,8 +822,10 @@ static iree_status_t loom_kernel_fusion_forward(
                 return iree_make_status(IREE_STATUS_INTERNAL,
                                         "invalid forwarding endpoint");
               }
-              IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
-                  &remap, access_value, forwarded_values[b]));
+              if (forwarded_values[b] != LOOM_VALUE_ID_INVALID) {
+                IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+                    &remap, access_value, forwarded_values[b]));
+              }
               forwarded = true;
               bound = true;
               break;
@@ -637,8 +851,65 @@ static iree_status_t loom_kernel_fusion_forward(
                                      : loom_view_load_result(op);
         IREE_RETURN_IF_ERROR(
             loom_ir_remap_map_value(&remap, load_result, value));
+        simple_load_result = load_result;
         forwarded = true;
         continue;
+      }
+      if (general) {
+        // A folded pair crosses the boundary as the producer's original
+        // operand: the producer conversion is never cloned when nothing else
+        // uses it, and the consumer's inverse conversion is not cloned.
+        bool folded = false;
+        if (i == 0) {
+          for (uint16_t b = 0; b < binding_count; ++b) {
+            if (folds[b].skip_producer_conversion &&
+                folds[b].producer_conversion == op) {
+              folded = true;
+              break;
+            }
+          }
+        } else if (loom_kernel_fusion_conversion_isa(op)) {
+          for (uint16_t b = 0; b < binding_count; ++b) {
+            if (folds[b].producer_conversion == NULL ||
+                folds[b].source == LOOM_VALUE_ID_INVALID ||
+                loom_op_const_operands(op)[0] !=
+                    folds[b].consumer_load_result ||
+                loom_kernel_fusion_inverse_source(
+                    op, folds[b].producer_conversion, module) ==
+                    LOOM_VALUE_ID_INVALID) {
+              continue;
+            }
+            IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+                &remap, loom_op_const_results(op)[0], folds[b].source));
+            folded = true;
+            break;
+          }
+        }
+        if (folded) {
+          continue;
+        }
+      } else if (i == 1 && simple_load_result != LOOM_VALUE_ID_INVALID &&
+                 loom_kernel_fusion_conversion_isa(op) &&
+                 loom_op_const_operands(op)[0] == simple_load_result) {
+        // The simple forward binds the stored value directly, so the
+        // producer conversion is already cloned: its operand is the value
+        // the consumer's inverse conversion recovers.
+        const loom_value_t* definition = loom_module_value(module, value);
+        const loom_op_t* producer_conversion =
+            definition != NULL && !loom_value_is_block_arg(definition)
+                ? loom_value_def_op(definition)
+                : NULL;
+        if (producer_conversion != NULL &&
+            !iree_any_bit_set(producer_conversion->flags, LOOM_OP_FLAG_DEAD) &&
+            loom_kernel_fusion_conversion_isa(producer_conversion)) {
+          const loom_value_id_t source = loom_kernel_fusion_inverse_source(
+              op, producer_conversion, module);
+          if (source != LOOM_VALUE_ID_INVALID) {
+            IREE_RETURN_IF_ERROR(loom_ir_remap_map_value(
+                &remap, loom_op_const_results(op)[0], source));
+            continue;
+          }
+        }
       }
       loom_op_t* clone = NULL;
       IREE_RETURN_IF_ERROR(loom_ir_clone_op(builder, op, &remap, &clone));

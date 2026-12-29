@@ -37,6 +37,14 @@ loom_value_id_t loom_scalar_ori_forwarded_value(
 loom_value_id_t loom_scalar_conversion_forwarded_value(
     const loom_op_t* op, const loom_rewriter_t* rewriter);
 
+// Returns the operand that |consumer| recovers by exactly inverting its
+// producer conversion |producer|, or LOOM_VALUE_ID_INVALID when the pair must
+// be retained. The caller establishes that |producer| defines |consumer|'s
+// operand; a NULL producer still answers the identity bitcast case.
+loom_value_id_t loom_scalar_conversion_inverse_source(
+    const loom_op_t* consumer, const loom_op_t* producer,
+    const loom_module_t* module);
+
 // Returns the all-ones mask if |value| is a scalar.xori complement of
 // |input|, or LOOM_VALUE_ID_INVALID otherwise. The input may have a retained
 // alias on either side of the XOR. Only the actual producer of |value| can

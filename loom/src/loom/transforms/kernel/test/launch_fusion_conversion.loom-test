@@ -1,0 +1,212 @@
+// RUN: with-checks pass launch-fusion
+
+// An observable f32 intermediate carries an exact widening of an f16 value
+// and the consumer narrows it straight back. The store and its widening
+// stay observable, while the consumer's narrowing recovers the producer's
+// f16 operand.
+
+kernel.def @widen_write() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<128xf16>
+  %dst = buffer.view %mid[%zero] : buffer -> view<128xf32>
+  %half = view.load %in[%lane] : view<128xf16> -> f16
+  %wide = scalar.extf %half : f16 to f32
+  view.store %wide, %dst[%lane] : f32, view<128xf32>
+  kernel.return
+}
+
+kernel.def @narrow_read() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<128xf32>
+  %out = buffer.view %b[%zero] : buffer -> view<128xf16>
+  %wide = view.load %src[%lane] : view<128xf32> -> f32
+  %back = scalar.fptrunc %wide : f32 to f16
+  %sum = scalar.addf %back, %back : f16
+  view.store %sum, %out[%lane] : f16, view<128xf16>
+  kernel.return
+}
+
+command.def public @exact_round_trip() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @widen_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @narrow_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK: *view.store %wide, *: f32, view<128xf32>*
+// The only narrowing left in the module is the original consumer's.
+CHECK-COUNT-1: *scalar.fptrunc %wide : f32 to f16*
+CHECK: *%sum = scalar.addf %half, %half : f16*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The lossy direction: the producer narrows f32 to f16 and the consumer
+// widens it back. The round trip is not exact, so both conversions stay.
+
+kernel.def @narrow_write() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<128xf32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %full = view.load %in[%lane] : view<128xf32> -> f32
+  %half = scalar.fptrunc %full : f32 to f16
+  view.store %half, %dst[%lane] : f16, view<128xf16>
+  kernel.return
+}
+
+kernel.def @widen_read() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<128xf16>
+  %out = buffer.view %b[%zero] : buffer -> view<128xf32>
+  %half = view.load %src[%lane] : view<128xf16> -> f16
+  %back = scalar.extf %half : f16 to f32
+  %sum = scalar.addf %back, %back : f32
+  view.store %sum, %out[%lane] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @lossy_round_trip() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @narrow_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @widen_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+// Each conversion appears once in its original kernel and once more in the
+// fused product.
+CHECK-COUNT-2: *scalar.fptrunc %full : f32 to f16*
+CHECK-COUNT-2: *scalar.extf %half : f16 to f32*
+CHECK-COUNT-2: *%sum = scalar.addf %back, %back : f32*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// An exact integer round trip: the producer sign-extends i32 to i64 and the
+// consumer truncates it back. The consumer's truncation recovers the i32.
+
+kernel.def @extend_write() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %in = buffer.view %a[%zero] : buffer -> view<128xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<128xi64>
+  %short = view.load %in[%lane] : view<128xi32> -> i32
+  %wide = scalar.extsi %short : i32 to i64
+  view.store %wide, %dst[%lane] : i64, view<128xi64>
+  kernel.return
+}
+
+kernel.def @truncate_read() {
+  %one = index.constant 1 : index
+  %two = index.constant 2 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%two, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.dispatch.id<x> : index
+  %src = buffer.view %mid[%zero] : buffer -> view<128xi64>
+  %out = buffer.view %b[%zero] : buffer -> view<128xi32>
+  %wide = view.load %src[%lane] : view<128xi64> -> i64
+  %back = scalar.trunci %wide : i64 to i32
+  %sum = scalar.addi %back, %back : i32
+  view.store %sum, %out[%lane] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def public @exact_extend() launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %left, %middle, %right = buffer.assume.noalias %a, %mid, %b : buffer, buffer, buffer
+  kernel.launch @extend_write(%left, %middle) : (buffer, buffer)
+  kernel.launch @truncate_read(%middle, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %middle, %right) : (buffer, buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+CHECK-COUNT-1: *scalar.trunci %wide : i64 to i32*
+CHECK: *%sum = scalar.addi %short, %short : i32*
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// A private vector intermediate elides the store, so neither conversion of
+// the exact round trip has a use left in the fused product.
+
+kernel.def @private_widen_write() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%input: buffer, %mid: view<4xf32>) {
+  %zero = index.constant 0 : offset
+  %in = buffer.view %input[%zero] : buffer -> view<4xf16>
+  %half = vector.load %in[0] : view<4xf16> -> vector<4xf16>
+  %wide = vector.extf %half : vector<4xf16> to vector<4xf32>
+  vector.store %wide, %mid[0] : vector<4xf32>, view<4xf32>
+  kernel.return
+}
+
+kernel.def @private_narrow_read() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%mid: view<4xf32>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<4xf16>
+  %wide = vector.load %mid[0] : view<4xf32> -> vector<4xf32>
+  %back = vector.fptrunc %wide : vector<4xf32> to vector<4xf16>
+  %sum = vector.addf %back, %back : vector<4xf16>
+  vector.store %sum, %out[0] : vector<4xf16>, view<4xf16>
+  kernel.return
+}
+
+command.def public @private_round_trip() launch(%input: buffer, %output: buffer) {
+  %bytes = index.constant 16 : offset
+  %zero = index.constant 0 : offset
+  %mid = buffer.alloca<global> align(16) %bytes : buffer
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<4xf32>
+  kernel.launch @private_widen_write(%input, %mid_view) : (buffer, view<4xf32>)
+  kernel.launch @private_narrow_read(%mid_view, %output) : (view<4xf32>, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%input, %output) : (buffer, buffer)*
+CHECK: *kernel.def @__launch_fusion_0(*
+// The elided store leaves each conversion, and the store itself, only in
+// the original producer.
+CHECK-COUNT-1: *vector.extf %half : vector<4xf16> to vector<4xf32>*
+CHECK-COUNT-1: *vector.fptrunc %wide : vector<4xf32> to vector<4xf16>*
+CHECK-COUNT-1: *vector.store %wide, %mid[0] : vector<4xf32>, view<4xf32>*
+CHECK: *%sum = vector.addf %half, %half : vector<4xf16>*
