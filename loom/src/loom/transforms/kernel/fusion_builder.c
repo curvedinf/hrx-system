@@ -571,11 +571,16 @@ static iree_status_t loom_kernel_fusion_clone_branch(
 
 // Broadcast the value produced by work-item zero. The original store is
 // observable and retained. Only the dependent reload is replaced.
+// Publishes |input| to the whole workgroup through workgroup storage, or to
+// the subgroup through a broadcast. Every lane stages its value at its lane
+// behind a barrier; the read takes element zero, or with |source_index|, of
+// the index type and already computed before the load, the element that lane
+// names: a permutation through storage.
 static iree_status_t loom_kernel_fusion_broadcast(
     loom_module_t* module, loom_builder_t* builder,
     loom_kernel_exchange_t exchange, uint32_t width,
     loom_location_id_t location, loom_value_id_t input,
-    loom_value_id_t* result) {
+    loom_value_id_t source_index, loom_value_id_t* result) {
   const loom_type_t type = loom_module_value_type(module, input);
   const loom_type_t index_type = loom_type_scalar(LOOM_SCALAR_TYPE_INDEX);
   if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST) {
@@ -662,16 +667,32 @@ static iree_status_t loom_kernel_fusion_broadcast(
       builder, LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
       LOOM_ATOMIC_SCOPE_WORKGROUP, LOOM_ATOMIC_ORDERING_ACQ_REL, location,
       &barrier));
+  // The read: element zero, or the permuted lane's element, which for a
+  // vector payload lies at that lane's origin in the flat staging. The
+  // staging has one axis, and a dynamic read marks it in the static list.
+  if (source_index != LOOM_VALUE_ID_INVALID && vector &&
+      lane_element_count != 1) {
+    loom_value_id_t lane_count = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_kernel_fusion_build_index_constant(
+        builder, (int64_t)lane_element_count, location, &lane_count));
+    loom_op_t* origin = NULL;
+    IREE_RETURN_IF_ERROR(loom_index_mul_build(builder, source_index,
+                                              lane_count, location, &origin));
+    source_index = loom_index_mul_result(origin);
+  }
+  const bool permuted = source_index != LOOM_VALUE_ID_INVALID;
+  const loom_value_id_t* read_dynamic = permuted ? &source_index : NULL;
+  const int64_t* read_static = permuted ? &dynamic : &zero;
   loom_op_t* load = NULL;
   if (vector) {
     IREE_RETURN_IF_ERROR(loom_vector_load_build(
-        builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location,
-        &load));
+        builder, 0, 0, shared, read_dynamic, permuted ? 1 : 0, read_static, 1,
+        0, 0, type, location, &load));
     *result = loom_vector_load_result(load);
   } else {
     IREE_RETURN_IF_ERROR(loom_view_load_build(
-        builder, 0, 0, shared, NULL, 0, &zero, 1, 0, 0, type, location,
-        &load));
+        builder, 0, 0, shared, read_dynamic, permuted ? 1 : 0, read_static, 1,
+        0, 0, type, location, &load));
     *result = loom_view_load_result(load);
   }
   return iree_ok_status();
@@ -1416,7 +1437,18 @@ static iree_status_t loom_kernel_fusion_forward(
         } else if (exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ||
                    exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST) {
           IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(
-              module, builder, exchange, width, op->location, value, &value));
+              module, builder, exchange, width, op->location, value,
+              LOOM_VALUE_ID_INVALID, &value));
+        } else if (exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_PERMUTE) {
+          const loom_value_slice_t indices = loom_vector_load_isa(op)
+                                                 ? loom_vector_load_indices(op)
+                                                 : loom_view_load_indices(op);
+          loom_value_id_t source_index = LOOM_VALUE_ID_INVALID;
+          IREE_RETURN_IF_ERROR(loom_ir_remap_resolve_value(
+              &remap, indices.values[0], &source_index));
+          IREE_RETURN_IF_ERROR(loom_kernel_fusion_broadcast(
+              module, builder, exchange, width, op->location, value,
+              source_index, &value));
         }
         const loom_value_id_t load_result =
             loom_vector_load_isa(op) ? loom_vector_load_result(op)

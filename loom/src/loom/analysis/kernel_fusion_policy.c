@@ -1175,6 +1175,31 @@ iree_status_t loom_kernel_fusion_evaluate(
       candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
     }
   }
+  // A permuted exchange that the shuffle cannot carry, in a workgroup wider
+  // than one subgroup or on a target without the matching wave, moves
+  // through workgroup storage as a broadcast does when the staging fits
+  // beside the bodies' storage: registers first, then storage, then memory.
+  if (candidate->permutes_first &&
+      candidate->exchange == LOOM_KERNEL_EXCHANGE_MEMORY && bundle &&
+      bundle->snapshot && bundle->snapshot->max_workgroup_storage_bytes &&
+      !first->body.has_dynamic_workgroup_storage &&
+      !second->body.has_dynamic_workgroup_storage) {
+    const uint64_t permute_lanes = first->body.output.vector
+                                       ? first->body.output.element_count
+                                       : 1;
+    const uint32_t permute_bytes =
+        loom_scalar_type_bitwidth(first->body.output.element) / 8;
+    const uint64_t permute_storage =
+        (permute_bytes && permute_lanes &&
+         na <= UINT64_MAX / permute_lanes / permute_bytes)
+            ? na * permute_lanes * permute_bytes
+            : UINT64_MAX;
+    if (permute_storage != UINT64_MAX &&
+        permute_storage <=
+            bundle->snapshot->max_workgroup_storage_bytes) {
+      candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_PERMUTE;
+    }
+  }
   // A memory exchange through a private intermediate moves that
   // intermediate into workgroup storage when the frame fits beside the
   // larger body's storage, which the two bodies share across the seam. The
@@ -1215,7 +1240,10 @@ iree_status_t loom_kernel_fusion_evaluate(
                 candidate->exchange == LOOM_KERNEL_EXCHANGE_FUSED_LOOPS
             ? 1400
             : candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER ? 1500
-        : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ? 1100
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_PERMUTE ||
+                  candidate->exchange ==
+                      LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST
+            ? 1100
         : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE
             ? 1100
             : 300;

@@ -160,6 +160,10 @@ typedef enum loom_kernel_exchange_e {
   // Two contractions of one activation run as one loop in the fused
   // workgroup, which loads the activation once per iteration for both.
   LOOM_KERNEL_EXCHANGE_FUSED_LOOPS,
+  // The consumer reads a permuted lane's value in a workgroup wider than one
+  // subgroup: every lane stages its value in workgroup storage behind a
+  // barrier, and each reads the lane it names.
+  LOOM_KERNEL_EXCHANGE_WORKGROUP_PERMUTE,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.

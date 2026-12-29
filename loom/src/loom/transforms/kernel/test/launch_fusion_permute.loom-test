@@ -1,0 +1,407 @@
+// RUN: with-checks emit command-program @reverse_256 report
+
+// The producer writes each lane's value and the consumer reads the element
+// of the reversed lane, in a workgroup of four wave64 subgroups. No single
+// subgroup shuffle reaches across the waves, and until now the exchange kept
+// its buffer. The values now move through workgroup storage: every lane
+// stages its value behind a barrier and reads the element it names. The
+// selection follows the resources, a shuffle within one wave, storage where
+// the staging fits, and memory when it does not.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %last = index.constant 255 : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<256xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<256xi32>
+  %val = view.load %src[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+command.def public @reverse_256() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_reverse_256(%left) : (buffer)
+  kernel.launch @permuted_read_reverse_256(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=8 *workgroup_storage_bytes=1024 storage_known=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The fused body: one allocation of 256 values, each lane's store, one
+// workgroup barrier and a read at the consumer's own index.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %last = index.constant 255 : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<256xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<256xi32>
+  %val = view.load %src[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+command.def public @reverse_256() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_reverse_256(%left) : (buffer)
+  kernel.launch @permuted_read_reverse_256(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_reverse_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %last = index.constant 255 : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<256xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<256xi32>
+  %val = view.load %src[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+command.def public @reverse_256() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @__launch_fusion_0(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+kernel.def target(@target) @__launch_fusion_0() {
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 1 : index
+  %29 = index.constant 256 : index
+  %30 = index.constant 1 : index
+  %31 = index.constant 1 : index
+  kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
+} launch(%23: buffer, %25: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst$35 = buffer.view %23[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst$35[%lane] : i32, view<256xi32>
+  %last = index.constant 255 : index
+  %src_lane = index.sub %last, %lane : index
+  %dst$39 = buffer.view %25[%zero] : buffer -> view<256xi32>
+  %40 = index.constant 1024 : offset
+  %41 = index.constant 0 : offset
+  %42 = buffer.alloca<workgroup> align(4) %40 : buffer
+  %43 = buffer.view %42[%41] : buffer -> view<256xi32>
+  %44 = kernel.workitem.id<x> : index
+  view.store %val, %43[%44] : i32, view<256xi32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %45 = view.load %43[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %45, %45 : i32
+  view.store %sum, %dst$39[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @reverse_1024 report
+
+// Sixteen waves: the same exchange with 4,096 bytes of staging.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_reverse_1024() {
+  %one = index.constant 1 : index
+  %size = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<1024xi32>
+  view.store %val, %dst[%lane] : i32, view<1024xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_reverse_1024() {
+  %one = index.constant 1 : index
+  %size = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %last = index.constant 1023 : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<1024xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<1024xi32>
+  %val = view.load %src[%src_lane] : view<1024xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<1024xi32>
+  kernel.return
+}
+
+command.def public @reverse_1024() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_reverse_1024(%left) : (buffer)
+  kernel.launch @permuted_read_reverse_1024(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=8 *workgroup_storage_bytes=4096 storage_known=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @gather_128 report
+
+// An index that is a function of the lane alone, here lane modulo 32, moves
+// through storage the same way when the workgroup is two waves wide.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_gather_128() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<128xi32>
+  view.store %val, %dst[%lane] : i32, view<128xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_gather_128() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c32 = index.constant 32 : index
+  %src_lane = index.rem %lane, %c32 : index
+  %src = buffer.view %a[%zero] : buffer -> view<128xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<128xi32>
+  %val = view.load %src[%src_lane] : view<128xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def public @gather_128() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_gather_128(%left) : (buffer)
+  kernel.launch @permuted_read_gather_128(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=8 *workgroup_storage_bytes=512 storage_known=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @vector_256 report
+
+// A vector payload per lane, four values each, reverses through storage as a
+// broadcast does: the staging holds four values per lane and each lane reads
+// the reversed lane's four.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_vector_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %packed = vector.splat %val : vector<4xi32>
+  %dst = buffer.view %a[%zero] : buffer -> view<256x4xi32>
+  vector.store %packed, %dst[%lane, 0] : vector<4xi32>, view<256x4xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_vector_256() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 255 : index
+  %lane = kernel.workitem.id<x> : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<256x4xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<256x4xi32>
+  %val = vector.load %src[%src_lane, 0] : view<256x4xi32> -> vector<4xi32>
+  %sum = vector.addi %val, %val : vector<4xi32>
+  vector.store %sum, %dst[%lane, 0] : vector<4xi32>, view<256x4xi32>
+  kernel.return
+}
+
+command.def public @vector_256() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_vector_256(%left) : (buffer)
+  kernel.launch @permuted_read_vector_256(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=8 *workgroup_storage_bytes=4096 storage_known=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @vector_large report
+
+// Control: 1,024 lanes of 32 values each need 128 KiB of staging, beyond the
+// workgroup storage of the target. The exchange keeps its buffer, and the
+// cost model prices a sixteen-wave memory exchange above the launch it
+// saves, so the pair keeps its two dispatches.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_vector_large() {
+  %one = index.constant 1 : index
+  %size = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %packed = vector.splat %val : vector<32xi32>
+  %dst = buffer.view %a[%zero] : buffer -> view<1024x32xi32>
+  vector.store %packed, %dst[%lane, 0] : vector<32xi32>, view<1024x32xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @permuted_read_vector_large() {
+  %one = index.constant 1 : index
+  %size = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 1023 : index
+  %lane = kernel.workitem.id<x> : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<1024x32xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<1024x32xi32>
+  %val = vector.load %src[%src_lane, 0] : view<1024x32xi32> -> vector<32xi32>
+  %sum = vector.addi %val, %val : vector<32xi32>
+  vector.store %sum, %dst[%lane, 0] : vector<32xi32>, view<1024x32xi32>
+  kernel.return
+}
+
+command.def public @vector_large() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_vector_large(%left) : (buffer)
+  kernel.launch @permuted_read_vector_large(%left, %right) : (buffer, buffer)
+  command.return
+}
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=unprofitable * fused=false * exchange=0 *
+CHECK: *command[0]: dispatch_direct @lane_write_vector_large arguments=1 workgroups=[1, 1, 1]
+CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @permuted_read_vector_large arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The exchange's shape on gfx908: a store into workgroup storage, one
+// rendezvous and a read from it. Nothing loads the intermediate from global
+// memory.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @permuted_fused() {
+  %26 = index.constant 1 : index
+  %27 = index.constant 1 : index
+  %28 = index.constant 1 : index
+  %29 = index.constant 256 : index
+  %30 = index.constant 1 : index
+  %31 = index.constant 1 : index
+  kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
+} launch(%23: buffer, %25: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst$35 = buffer.view %23[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst$35[%lane] : i32, view<256xi32>
+  %last = index.constant 255 : index
+  %src_lane = index.sub %last, %lane : index
+  %dst$39 = buffer.view %25[%zero] : buffer -> view<256xi32>
+  %40 = index.constant 1024 : offset
+  %41 = index.constant 0 : offset
+  %42 = buffer.alloca<workgroup> align(4) %40 : buffer
+  %43 = buffer.view %42[%41] : buffer -> view<256xi32>
+  %44 = kernel.workitem.id<x> : index
+  view.store %val, %43[%44] : i32, view<256xi32>
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %45 = view.load %43[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %45, %45 : i32
+  view.store %sum, %dst$39[%lane] : i32, view<256xi32>
+  kernel.return
+}
+// ----
+CHECK-COUNT-1: *ds_write_b32*
+CHECK-COUNT-1: *ds_read_b32*
+CHECK-COUNT-1: *s_barrier*
+CHECK-COUNT-2: *global_store_dword_saddr*
+CHECK-NOT: *global_load*

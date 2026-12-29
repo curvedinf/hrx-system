@@ -1045,8 +1045,11 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
     row->potential_load_bytes_saved =
         spared_groups * lanes * spared_per_invocation;
   }
+  // A permuted exchange through workgroup storage stages what a broadcast
+  // does.
   const uint64_t scratch =
-      row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST &&
+      (row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST ||
+       row->exchange == LOOM_KERNEL_EXCHANGE_WORKGROUP_PERMUTE) &&
               access_lanes && access_width &&
               lanes <= UINT64_MAX / access_lanes / access_width
           ? lanes * access_lanes * access_width

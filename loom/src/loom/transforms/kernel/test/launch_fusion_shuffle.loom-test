@@ -102,10 +102,10 @@ CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgro
 // ====
 // RUN: with-checks emit command-program @wide_pair report
 
-// A 128-lane reversal spans two wave64 subgroups. No single subgroup shuffle
-// reaches across them, so no shuffle is selected. On this target the product
-// would also run two waves per workgroup, which the cost model prices above
-// the launch it saves, so the pair keeps its two dispatches.
+// A 128-lane reversal spans two wave64 subgroups, and no single subgroup
+// shuffle reaches across them. The exchange then moves through workgroup
+// storage instead, as the fixture on workgroup permutations shows, so the
+// pair fuses with 512 bytes of staging rather than with a shuffle.
 
 amdgpu.target<gfx908> @target
 
@@ -147,9 +147,9 @@ command.def public @wide_pair() launch(%a: buffer, %b: buffer) {
 }
 
 // ----
-CHECK: *fusion_row[*] kind=vertical reason=unprofitable * fused=false * exchange=0 *
-CHECK: *command[0]: dispatch_direct @lane_write_wide arguments=1 workgroups=[1, 1, 1]
-CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @reverse_read_wide arguments=2 workgroups=[1, 1, 1]
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=8 *workgroup_storage_bytes=512 storage_known=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
 
 // ====
 // RUN: with-checks emit command-program @skewed_pair report

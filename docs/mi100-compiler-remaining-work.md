@@ -626,6 +626,33 @@ test. No end-to-end performance claim is made in this revision.
   been measured on hardware. Tests:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_gather`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 7 selection between registers, shuffles and workgroup storage:** a
+  permuted exchange became a subgroup shuffle only when the workgroup was
+  exactly one wave64, and any wider workgroup fell straight back to global
+  memory, although workgroup storage carries a broadcast across waves
+  already. The policy now selects in order of cost: the shuffle within one
+  wave of the target's subgroup size, then a permutation through workgroup
+  storage when the staging fits beside the bodies' storage, and only then
+  memory. The builder extends the broadcast's staging: every lane stores its
+  value at its lane behind one workgroup barrier, and each reads the element
+  its own index names, the consumer's index computed before its load, which
+  for a vector payload lies at the named lane's origin. A reversal in a
+  256-lane workgroup fuses with one kilobyte of staging, in a 1,024-lane
+  workgroup with four, and a lane-pure gather and a vector reversal move the
+  same way; on gfx908 the exchange lowers to one store into workgroup
+  storage, one rendezvous and one read, with nothing loading the
+  intermediate from global memory. The shuffle fixture's control of a
+  128-lane reversal, which kept its two dispatches for this reason, now
+  fuses with 512 bytes. A control with 1,024 lanes of 32 values each needs
+  128 KiB and does not fit; the exchange keeps its buffer and the cost model
+  prices the sixteen-wave memory exchange above the launch it saves, so that
+  pair still keeps its two dispatches. On an MI100 the fused four-wave
+  reversal produced bitwise-equal results to its reference. No speedup has
+  been measured on hardware, and the exchange is costed by the broadcast's
+  constant. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_permute`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_shuffle`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 loop-contraction recognition:** a kernel that computes one row
   of a matrix-vector product, a loop that multiplies the activation by a
   weight row and accumulates, was filed as row-elementwise work, the class
@@ -824,7 +851,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **72 of 239 task items checked**, 167
+Checklist status after this revision: **73 of 239 task items checked**, 166
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -981,7 +1008,7 @@ memory or one that crosses workgroups still keeps its buffer.
 - [x] LDS lifetime sharing between fused operations.
 - [ ] Bank-conflict-aware intermediate placement.
 - [x] Barrier minimization across fused regions.
-- [ ] Resource-aware selection between registers, shuffles and LDS.
+- [x] Resource-aware selection between registers, shuffles and LDS.
 - [ ] Hardware profitability qualification across representative kernels.
 
 ### Phase 8. Shared-input and horizontal computational fusion

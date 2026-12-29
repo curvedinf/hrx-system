@@ -1424,6 +1424,80 @@ check.scenario @fixed_read_execution {
   check.return
 }
 
+kernel.def target(@gather_target) @lane_write_p() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<256xi32>
+  view.store %val, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+kernel.def target(@gather_target) @reverse_read_p() {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 255 : index
+  %lane = kernel.workitem.id<x> : index
+  %src_lane = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<256xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<256xi32>
+  %val = view.load %src[%src_lane] : view<256xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<256xi32>
+  kernel.return
+}
+
+// A reversal across four waves of a 256-lane workgroup moves through
+// workgroup storage: every lane stages its value, one rendezvous, and each
+// reads the reversed lane's.
+command.def public @reverse_permute() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_p(%left) : (buffer)
+  kernel.launch @reverse_read_p(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_reverse_permute(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %end = index.constant 256 : index
+  %step = index.constant 1 : index
+  %last = index.constant 255 : index
+  %two = scalar.constant 2 : i32
+  %mid = buffer.view %a[%zero] : buffer -> view<256xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<256xi32>
+  scf.for %i = [%start to %end step %step] {
+    %i32 = index.cast %i : index to i32
+    view.store %i32, %mid[%i] : i32, view<256xi32>
+  }
+  scf.for %j = [%start to %end step %step] {
+    %src_lane = index.sub %last, %j : index
+    %v = view.load %mid[%src_lane] : view<256xi32> -> i32
+    %d = scalar.muli %v, %two : i32
+    view.store %d, %out[%j] : i32, view<256xi32>
+  }
+  func.return
+}
+
+check.scenario @reverse_permute_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(-1) : tensor<256xi32>
+    %b = check.generate.fill value(-2) : tensor<256xi32>
+    check.compare<@reverse_permute, @expected_reverse_permute>(%a, %b) : (tensor<256xi32>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%a) expected(%a) : tensor<256xi32>
+      check.expect.bitwise actual(%b) expected(%b) : tensor<256xi32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>
