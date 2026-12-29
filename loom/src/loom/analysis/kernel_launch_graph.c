@@ -1347,6 +1347,11 @@ static bool loom_launch_accumulated_product(
       operands[0] == carry   ? operands[1]
       : operands[1] == carry ? operands[0]
                              : LOOM_VALUE_ID_INVALID;
+  // An add that does not accumulate the carried value is not a contraction:
+  // a loop may carry several values and update this one otherwise.
+  if (term == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
   const loom_op_t* product =
       loom_launch_defining_op(loom_module_value(module, term));
   if (product && loom_func_call_isa(product)) {

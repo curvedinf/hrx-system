@@ -1,0 +1,204 @@
+// RUN: with-checks emit command-program @two_carries report
+
+// A loop that carries two values: the first is a contraction, accumulated
+// as carry plus product; the second is an add of two loads that does not
+// involve its own carried value at all. The contraction recognizer walks
+// the carries in order and, for each, traced the yielded value back through
+// its add to the operand that was not the carry — and when neither operand
+// was the carry it looked up an invalid value. That aborted the compiler
+// with an assertion in the served path the first time a fusion-enabled
+// mode summarized such a body. A yielded add that accumulates nothing is
+// now simply not a contraction: the recognizer stops there, the body files
+// as row-elementwise, and the pair co-schedules on a combined grid.
+
+kernel.def @proj_two_carries() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    %other_next = scalar.addf %x, %wv : f32
+    scf.yield %next, %other_next : f32, f32
+  }
+  view.store %acc, %o[%row] : f32, view<128xf32>
+  %rows = index.constant 64 : index
+  %row2 = index.add %row, %rows : index
+  view.store %sum, %o[%row2] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @two_carries() launch(%act: buffer, %w: buffer, %out: buffer, %out2: buffer) {
+  %na, %nw, %no, %no2 = buffer.assume.noalias %act, %w, %out, %out2 : buffer, buffer, buffer, buffer
+  kernel.launch @proj_two_carries(%na, %nw, %no) : (buffer, buffer, buffer)
+  kernel.launch @proj_two_carries(%na, %nw, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=row-elementwise second_idiom=row-elementwise match=row-elementwise-chain * fused=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=6 workgroups=[2, 1, 1]*
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// Two bodies in sequence on the combined grid, each with its own loads and
+// its own two carried values.
+
+kernel.def @proj_two_carries() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    %other_next = scalar.addf %x, %wv : f32
+    scf.yield %next, %other_next : f32, f32
+  }
+  view.store %acc, %o[%row] : f32, view<128xf32>
+  %rows = index.constant 64 : index
+  %row2 = index.add %row, %rows : index
+  view.store %sum, %o[%row2] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @two_carries() launch(%act: buffer, %w: buffer, %out: buffer, %out2: buffer) {
+  %na, %nw, %no, %no2 = buffer.assume.noalias %act, %w, %out, %out2 : buffer, buffer, buffer, buffer
+  kernel.launch @proj_two_carries(%na, %nw, %no) : (buffer, buffer, buffer)
+  kernel.launch @proj_two_carries(%na, %nw, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @proj_two_carries() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    %other_next = scalar.addf %x, %wv : f32
+    scf.yield %next, %other_next : f32, f32
+  }
+  view.store %acc, %o[%row] : f32, view<128xf32>
+  %rows = index.constant 64 : index
+  %row2 = index.add %row, %rows : index
+  view.store %sum, %o[%row2] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @two_carries() launch(%act: buffer, %w: buffer, %out: buffer, %out2: buffer) {
+  %na, %nw, %no, %no2 = buffer.assume.noalias %act, %w, %out, %out2 : buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%na, %nw, %no, %na, %nw, %no2) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %42 = index.constant 2 : index
+  %43 = index.constant 1 : index
+  %44 = index.constant 1 : index
+  %45 = index.constant 64 : index
+  %46 = index.constant 1 : index
+  %47 = index.constant 1 : index
+  kernel.launch.config workgroups(%42, %43, %44) workgroup_size(%45, %46, %47) : index
+} launch(%36: buffer, %37: buffer, %38: buffer, %39: buffer, %40: buffer, %41: buffer) {
+  %48 = kernel.workgroup.id<x> : index
+  %49 = index.constant 1 : index
+  %50 = index.cmp ult, %48, %49 : index
+  scf.if %50 {
+    %51 = index.assume %48 [range(%48, 0, 0)] : index
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a = buffer.view %36[%zero] : buffer -> view<256xf32>
+    %weights = buffer.view %37[%zero] : buffer -> view<16384xf32>
+    %o = buffer.view %38[%zero] : buffer -> view<128xf32>
+    %row_base = index.mul %row, %limit : index
+    %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      %other_next = scalar.addf %x, %wv : f32
+      scf.yield %next, %other_next : f32, f32
+    }
+    view.store %acc, %o[%row] : f32, view<128xf32>
+    %rows = index.constant 64 : index
+    %row2 = index.add %row, %rows : index
+    view.store %sum, %o[%row2] : f32, view<128xf32>
+  } else {
+    %75 = index.sub %48, %49 : index
+    %76 = index.assume %75 [range(%75, 0, 0)] : index
+    %zero = index.constant 0 : offset
+    %start = index.constant 0 : index
+    %row = kernel.workitem.id<x> : index
+    %zero_f = scalar.constant 0.0 : f32
+    %limit = index.constant 256 : index
+    %step = index.constant 1 : index
+    %a = buffer.view %39[%zero] : buffer -> view<256xf32>
+    %weights = buffer.view %40[%zero] : buffer -> view<16384xf32>
+    %o = buffer.view %41[%zero] : buffer -> view<128xf32>
+    %row_base = index.mul %row, %limit : index
+    %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %widx = index.add %row_base, %k : index
+      %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      %other_next = scalar.addf %x, %wv : f32
+      scf.yield %next, %other_next : f32, f32
+    }
+    view.store %acc, %o[%row] : f32, view<128xf32>
+    %rows = index.constant 64 : index
+    %row2 = index.add %row, %rows : index
+    view.store %sum, %o[%row2] : f32, view<128xf32>
+  }
+  kernel.return
+}

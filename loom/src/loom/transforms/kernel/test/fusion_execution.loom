@@ -4189,6 +4189,93 @@ check.scenario @inplace_chain_execution {
   check.return
 }
 
+// A loop with two carried values, only one of them a contraction, fused as
+// row-elementwise work with a second copy of itself.
+kernel.def @proj_two_carries() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %w: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %start = index.constant 0 : index
+  %row = kernel.workitem.id<x> : index
+  %zero_f = scalar.constant 0.0 : f32
+  %limit = index.constant 256 : index
+  %step = index.constant 1 : index
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %row_base = index.mul %row, %limit : index
+  %acc, %sum = scf.for %k = [%start to %limit step %step](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+    %x = view.load %a[%k] : view<256xf32> -> f32
+    %widx = index.add %row_base, %k : index
+    %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+    %p = scalar.mulf %x, %wv : f32
+    %next = scalar.addf %carry, %p : f32
+    %other_next = scalar.addf %x, %wv : f32
+    scf.yield %next, %other_next : f32, f32
+  }
+  view.store %acc, %o[%row] : f32, view<128xf32>
+  %rows = index.constant 64 : index
+  %row2 = index.add %row, %rows : index
+  view.store %sum, %o[%row2] : f32, view<128xf32>
+  kernel.return
+}
+
+command.def public @two_carries() launch(%act: buffer, %w: buffer, %out: buffer, %out2: buffer) {
+  %na, %nw, %no, %no2 = buffer.assume.noalias %act, %w, %out, %out2 : buffer, buffer, buffer, buffer
+  kernel.launch @proj_two_carries(%na, %nw, %no) : (buffer, buffer, buffer)
+  kernel.launch @proj_two_carries(%na, %nw, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// The reference computes each row's dot product and its sum of terms with
+// plain loops over the same inputs.
+func.def @expected_two_carries(%act: buffer, %w: buffer, %out: buffer, %out2: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %a = buffer.view %act[%zero] : buffer -> view<256xf32>
+  %weights = buffer.view %w[%zero] : buffer -> view<16384xf32>
+  %o = buffer.view %out[%zero] : buffer -> view<128xf32>
+  %o2 = buffer.view %out2[%zero] : buffer -> view<128xf32>
+  scf.for %row = [%c0 to %c64 step %c1] {
+    %acc, %sum = scf.for %k = [%c0 to %c256 step %c1](%carry = %zero_f : f32, %other = %zero_f : f32) -> (f32, f32) {
+      %x = view.load %a[%k] : view<256xf32> -> f32
+      %rb = index.mul %row, %c256 : index
+      %widx = index.add %rb, %k : index
+      %wv = view.load %weights[%widx] : view<16384xf32> -> f32
+      %p = scalar.mulf %x, %wv : f32
+      %next = scalar.addf %carry, %p : f32
+      %other_next = scalar.addf %x, %wv : f32
+      scf.yield %next, %other_next : f32, f32
+    }
+    view.store %acc, %o[%row] : f32, view<128xf32>
+    view.store %acc, %o2[%row] : f32, view<128xf32>
+    %row2 = index.add %row, %c64 : index
+    view.store %sum, %o[%row2] : f32, view<128xf32>
+    view.store %sum, %o2[%row2] : f32, view<128xf32>
+  }
+  func.return
+}
+
+check.scenario @two_carries_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %act = check.generate.iota offset(1.0) step(1.0) period(7) : tensor<256xf32>
+    %w = check.generate.iota offset(1.0) step(1.0) period(13) : tensor<16384xf32>
+    %out = check.generate.fill value(-1.0) : tensor<128xf32>
+    %out2 = check.generate.fill value(-1.0) : tensor<128xf32>
+    check.compare<@two_carries, @expected_two_carries>(%act, %w, %out, %out2) : (tensor<256xf32>, tensor<16384xf32>, tensor<128xf32>, tensor<128xf32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<128xf32>
+      check.expect.bitwise actual(%out2) expected(%out2) : tensor<128xf32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

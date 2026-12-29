@@ -35,6 +35,7 @@ loom_check_test_suite(
         "launch_fusion_broadcast.loom-test",
         "launch_fusion_callees.loom-test",
         "launch_fusion_disjoint.loom-test",
+        "launch_fusion_two_carries.loom-test",
         "launch_fusion_cache.loom-test",
         "launch_fusion_contraction.loom-test",
         "launch_fusion_cooperative.loom-test",
