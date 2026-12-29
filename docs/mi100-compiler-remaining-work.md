@@ -603,6 +603,45 @@ test. No end-to-end performance claim is made in this revision.
   reference. No speedup has been measured on hardware. Test:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_assumed_buffers`,
   plus the `chained_stages` scenario of `fusion_execution_test` (device).
+- **Phase 4 loop-contraction recognition:** a kernel that computes one row
+  of a matrix-vector product, a loop that multiplies the activation by a
+  weight row and accumulates, was filed as row-elementwise work, the class
+  of an elementwise map, and matched as a row-elementwise chain. The body
+  summary now recognizes the contraction: every value the loop carries
+  forward is a product of two loads added to it, or a fused multiply-add
+  with it as the addend; each load reads a kernel parameter at an index
+  that follows the induction variable, through pure ops, so a decoded or
+  rescaled weight counts and a load from private staging does not; and each
+  loop result reaches a store to a parameter, through a short pure epilogue
+  such as a bias. The summary keeps the trip count when the bounds and step
+  are constants, the activation and weight parameters, and whether the
+  weight index follows the lane. Two contractions match as a
+  loop-contraction chain. Beside another row-class body a contraction keeps
+  pairing as a row-elementwise body, so a projection and its epilogue keep
+  the match and the providers they had, and on gfx908 a contraction provider
+  mirrors the row-elementwise one. No fused body changes, which the upstream
+  package gate confirms for the production pairs. The staged Q8 GEMV is not
+  a straight-line loop: an `scf.if` guards its body and it decodes weights
+  through called helpers into workgroup storage, so it is not recognized.
+  Complete GEMV and GEMM structural recognition therefore stays open, along
+  with nested or tiled GEMM loops and contractions that live in callees.
+  Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`.
+- **Phase 4 shared-input projection recognition across differing geometry:**
+  the classifier, which alone sees both launches' actual arguments, marks a
+  horizontal pair as a shared projection when both bodies are lane-varying
+  contractions, their activation parameters receive the same actual
+  argument, and their reduction dimensions agree, as equal constant trip
+  counts or as two unknown ones. Their grids may differ. The flag travels
+  with the candidate, the realization row and both report formats, and the
+  module pass reports it beside each body's contraction facts. A 64-row and
+  a 128-row projection of one activation are recognized across grids of
+  1x1x1 and 2x1x1 while they co-schedule in one launch of three workgroups;
+  two projections of different activations are not. The recognition changes
+  no generated code: each body still reads the activation inside its own
+  loop. Sharing those reads is the loop fusion that "Differing output
+  geometry with common reduction dimensions" and "Multi-output projection
+  generation" still need. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -705,7 +744,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **68 of 239 task items checked**, 171
+Checklist status after this revision: **69 of 239 task items checked**, 170
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -793,7 +832,7 @@ planned computational provider architecture remains open.
 - [x] General normalization recognition.
 - [ ] Complete GEMV and GEMM structural recognition.
 - [ ] Quantization and dequantization pipeline recognition.
-- [ ] Shared-input projection recognition across differing geometry.
+- [x] Shared-input projection recognition across differing geometry.
 - [ ] Scatter, routing and top-k recognition.
 - [x] Recurrent state-update recognition.
 - [ ] Distributed collective recognition.

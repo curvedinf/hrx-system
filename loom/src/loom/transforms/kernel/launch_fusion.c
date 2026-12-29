@@ -6,6 +6,7 @@
 
 #include "loom/transforms/kernel/launch_fusion.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "loom/analysis/kernel_fusion_policy.h"
@@ -75,6 +76,35 @@ static iree_string_view_t loom_launch_fusion_join_alternatives(
   return iree_make_string_view(text, length);
 }
 
+// Describes a body's contraction: the trip count when the loop bounds are
+// constants, the two loaded parameters and whether the weight index follows
+// the lane. Empty for any other body.
+static iree_string_view_t loom_launch_fusion_describe_contraction(
+    const loom_kernel_body_summary_t* body, iree_arena_allocator_t* arena) {
+  if (!body->has_loop_contraction) {
+    return iree_string_view_empty();
+  }
+  char count[32];
+  if (body->contraction_count_known) {
+    iree_snprintf(count, sizeof(count), "%" PRIu64, body->contraction_count);
+  } else {
+    iree_snprintf(count, sizeof(count), "unknown");
+  }
+  char text[96];
+  iree_snprintf(text, sizeof(text), "k=%s activation=%u weights=%u rows=%s",
+                count, (unsigned)body->contraction_left_parameter,
+                (unsigned)body->contraction_right_parameter,
+                body->contraction_row_varying ? "lane" : "fixed");
+  const iree_string_view_t spelled = iree_make_cstring_view(text);
+  char* copy = NULL;
+  if (!iree_status_is_ok(iree_arena_allocate_array(
+          arena, spelled.size + 1, sizeof(char), (void**)&copy))) {
+    return iree_string_view_empty();
+  }
+  memcpy(copy, spelled.data, spelled.size + 1);
+  return iree_make_string_view(copy, spelled.size);
+}
+
 static iree_status_t loom_launch_fusion_report_candidate(
     loom_pass_t* pass, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
@@ -108,6 +138,15 @@ static iree_status_t loom_launch_fusion_report_candidate(
       loom_pass_report_detail_string_field(
           IREE_SV("alternative_providers"),
           loom_launch_fusion_join_alternatives(decision, pass->arena)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("first_contraction"),
+          loom_launch_fusion_describe_contraction(&first->body, pass->arena)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("second_contraction"),
+          loom_launch_fusion_describe_contraction(&second->body, pass->arena)),
+      loom_pass_report_detail_string_field(
+          IREE_SV("shared_projection"),
+          candidate->shared_projection ? IREE_SV("true") : IREE_SV("false")),
       loom_pass_report_detail_string_field(IREE_SV("outcome"), outcome),
   };
   return loom_pass_report_append_detail(pass, IREE_SV("launch-fusion"), fields,

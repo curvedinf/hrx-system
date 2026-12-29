@@ -1047,7 +1047,8 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           "scope=%u "
           "grids=%ux%ux%u,%ux%ux%u product_id=%u product_reused=%s "
           "same_wave=%s potential_load_bytes_saved=%" PRIu64
-          " workgroup_storage_bytes=%" PRIu64 " storage_known=%s\n",
+          " workgroup_storage_bytes=%" PRIu64 " storage_known=%s"
+          " shared_projection=%s\n",
           row->fused ? "true" : "false", row->launches_saved,
           row->structural_hash, row->exchange, row->expected_savings_ns,
           row->forward_count, row->forwarded_bytes, row->elided_store_count,
@@ -1057,7 +1058,8 @@ static iree_status_t loom_target_compile_report_format_fusion_text(
           row->second_grid_y, row->second_grid_z, row->product_id,
           row->product_reused ? "true" : "false",
           row->same_wave ? "true" : "false", row->potential_load_bytes_saved,
-          row->workgroup_storage_bytes, row->storage_known ? "true" : "false"));
+          row->workgroup_storage_bytes, row->storage_known ? "true" : "false",
+          row->shared_projection ? "true" : "false"));
     }
   }
   return iree_ok_status();

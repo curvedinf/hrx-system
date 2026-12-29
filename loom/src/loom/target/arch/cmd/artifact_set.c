@@ -72,6 +72,7 @@ static iree_status_t loom_cmd_program_artifact_set_record_fusion(
           .potential_load_bytes_saved = source->potential_load_bytes_saved,
           .workgroup_storage_bytes = source->workgroup_storage_bytes,
           .storage_known = source->storage_known,
+          .shared_projection = source->shared_projection,
           .first_site = source->first_site,
           .second_site = source->second_site,
           .first_entry = source->first_entry,

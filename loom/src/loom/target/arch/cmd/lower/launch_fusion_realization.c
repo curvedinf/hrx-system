@@ -985,6 +985,7 @@ static iree_status_t loom_cmd_launch_fusion_evaluate_pair(
   row->structural_hash = policy_decision.structural_hash;
   row->match = policy_decision.match;
   row->forward_count = candidate.forward_count;
+  row->shared_projection = candidate.shared_projection;
   row->forwarded_bytes = 0;
   for (uint16_t i = 0; i < candidate.forward_count; ++i) {
     if (row->forwarded_bytes <= UINT64_MAX - candidate.forward[i].byte_count) {

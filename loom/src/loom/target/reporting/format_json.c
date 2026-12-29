@@ -1750,6 +1750,9 @@ iree_status_t loom_target_compile_report_format_json(
               row->workgroup_storage_bytes));
           IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
               &row_object, IREE_SV("storage_known"), row->storage_known));
+          IREE_RETURN_IF_ERROR(loom_json_object_write_bool_field(
+              &row_object, IREE_SV("shared_projection"),
+              row->shared_projection));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(
               &row_object, IREE_SV("first_site"), row->first_site));
           IREE_RETURN_IF_ERROR(loom_json_object_write_uint32_field(

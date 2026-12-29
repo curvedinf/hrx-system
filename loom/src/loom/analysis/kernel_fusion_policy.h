@@ -52,6 +52,8 @@ typedef enum loom_kernel_fusion_match_e {
   LOOM_KERNEL_FUSION_MATCH_PACKED_DOT_CHAIN,
   LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN,
   LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN,
+  // Both bodies are loop contractions.
+  LOOM_KERNEL_FUSION_MATCH_LOOP_CONTRACTION_CHAIN,
 } loom_kernel_fusion_match_t;
 
 // Declarative fusion provider descriptor.

@@ -109,6 +109,22 @@ static const loom_kernel_fusion_provider_t kFusionProviders[] = {
         .allows_guard_inactive_threads = true,
     },
     {
+        // A contraction pair co-schedules like a row-elementwise pair: the
+        // same bodies in one launch, each in its own workgroup.
+        .name = IREE_SVL("gfx908-wave64-contraction-horizontal"),
+        .target_family = IREE_SVL("amdgpu"),
+        .target_identity = IREE_SVL("gfx908"),
+        .subgroup_size = 64,
+        .kind = LOOM_KERNEL_LAUNCH_FUSION_HORIZONTAL,
+        .match = LOOM_KERNEL_FUSION_MATCH_LOOP_CONTRACTION_CHAIN,
+        .priority = 140,
+        .allows_workgroup_collectives = true,
+        .allows_barriers = true,
+        .allows_atomics = false,
+        .allows_workgroup_size_remap = true,
+        .allows_guard_inactive_threads = true,
+    },
+    {
         .name = IREE_SVL("gfx908-wave64-row-reduction-horizontal"),
         .target_family = IREE_SVL("amdgpu"),
         .target_identity = IREE_SVL("gfx908"),
@@ -411,6 +427,16 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
       second->idiom == LOOM_KERNEL_BODY_IDIOM_GATHER) {
     return LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN;
   }
+  // Two contractions form their own chain. Beside another row-class body a
+  // contraction pairs as a row-elementwise body does, so a projection and
+  // its epilogue keep the match they had before contractions were told apart.
+  const bool first_contraction =
+      first->idiom == LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
+  const bool second_contraction =
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
+  if (first_contraction && second_contraction) {
+    return LOOM_KERNEL_FUSION_MATCH_LOOP_CONTRACTION_CHAIN;
+  }
   const bool first_reduction =
       first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION ||
       first->reductions != 0;
@@ -419,19 +445,23 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
       second->reductions != 0;
   const bool first_row =
       first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || first_reduction;
+      first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || first_contraction ||
+      first_reduction;
   const bool second_row =
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || second_reduction;
+      second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
+      second_contraction || second_reduction;
   if (first_reduction || second_reduction) {
     if (first_row && second_row) {
       return LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE;
     }
   }
   if ((first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-       first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT) &&
+       first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
+       first_contraction) &&
       (second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-       second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT)) {
+       second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
+       second_contraction)) {
     return LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN;
   }
   if (first_row || second_row) {
@@ -985,6 +1015,8 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("recurrent");
     case LOOM_KERNEL_BODY_IDIOM_COLLECTIVE:
       return IREE_SV("collective");
+    case LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION:
+      return IREE_SV("loop-contraction");
     default:
       return IREE_SV("unknown");
   }
@@ -1005,6 +1037,8 @@ iree_string_view_t loom_kernel_fusion_match_name(
       return IREE_SV("packed-dot-chain");
     case LOOM_KERNEL_FUSION_MATCH_SCAN_CHAIN:
       return IREE_SV("scan-chain");
+    case LOOM_KERNEL_FUSION_MATCH_LOOP_CONTRACTION_CHAIN:
+      return IREE_SV("loop-contraction-chain");
     case LOOM_KERNEL_FUSION_MATCH_GATHER_CHAIN:
       return IREE_SV("gather-chain");
     case LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN:

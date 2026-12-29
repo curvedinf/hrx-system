@@ -2007,6 +2007,9 @@ typedef struct loom_target_compile_report_fusion_row_t {
   uint64_t potential_load_bytes_saved;
   // Static workgroup storage of both bodies plus any exchange scratch.
   uint64_t workgroup_storage_bytes;
+  // Two independent projections of one activation over one reduction
+  // dimension, with any output geometry.
+  bool shared_projection;
   bool storage_known;
   uint32_t first_site;
   uint32_t second_site;

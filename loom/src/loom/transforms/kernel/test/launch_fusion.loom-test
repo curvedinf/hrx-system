@@ -293,7 +293,7 @@ command.def public @vertical(%input: buffer, %mid: buffer, %output: buffer) laun
 // ----
 CHECK: *"changed":true,*
 CHECK: *"statistics":{"sites-visited":2,"candidates-considered":1,"vertical-fused":1,"horizontal-fused":0,"rejected":0}*
-CHECK: *{"category":"launch-fusion","kind":"vertical","reason":"none","first_idiom":"row-elementwise","second_idiom":"row-elementwise","match":"row-elementwise-chain","provider":"portable-single-workgroup-vertical","alternative_provider_count":0,"alternative_providers":"","outcome":"fused"}*
+CHECK: *{"category":"launch-fusion","kind":"vertical","reason":"none","first_idiom":"row-elementwise","second_idiom":"row-elementwise","match":"row-elementwise-chain","provider":"portable-single-workgroup-vertical","alternative_provider_count":0,"alternative_providers":"","first_contraction":"","second_contraction":"","shared_projection":"false","outcome":"fused"}*
 // ====
 // RUN: with-checks pass launch-fusion
 

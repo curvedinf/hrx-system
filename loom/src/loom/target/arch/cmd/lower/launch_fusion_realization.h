@@ -97,6 +97,10 @@ typedef struct loom_cmd_launch_fusion_row_t {
   // Logical scalar read bytes avoided by this exchange if selected.
   // Does not predict cache hits or physical transactions.
   uint64_t potential_load_bytes_saved;
+  // Two independent projections of one activation over one reduction
+  // dimension, with any output geometry. A recognition the exchange does
+  // not yet act on: each body still reads the activation on its own.
+  bool shared_projection;
   // Static workgroup storage of both bodies plus any exchange scratch.
   uint64_t workgroup_storage_bytes;
   bool storage_known;

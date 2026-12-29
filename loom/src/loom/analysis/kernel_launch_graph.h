@@ -46,6 +46,10 @@ typedef enum loom_kernel_body_idiom_e {
   LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION,
   LOOM_KERNEL_BODY_IDIOM_RECURRENT,
   LOOM_KERNEL_BODY_IDIOM_COLLECTIVE,
+  // A loop carries a value forward by adding products of two loaded
+  // sequences to it and stores the result: a per-row dot product when one
+  // sequence's index also follows the lane.
+  LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION,
 } loom_kernel_body_idiom_t;
 
 // Dense scalar addressing patterns with a known work-item correspondence.
@@ -209,6 +213,18 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t dequantization_ops;
   uint32_t loop_regions;
   uint32_t collective_ops;
+  // A top-level or nested loop contracts two loaded sequences (see the
+  // loop-contraction idiom). |contraction_left_parameter| supplies the
+  // sequence indexed by the induction variable alone, the activation;
+  // |contraction_right_parameter| the other, the weights, whose index also
+  // follows the lane when |contraction_row_varying|. |contraction_count| is
+  // the trip count when its bounds and step are constants.
+  bool has_loop_contraction;
+  bool contraction_row_varying;
+  bool contraction_count_known;
+  uint64_t contraction_count;
+  uint16_t contraction_left_parameter;
+  uint16_t contraction_right_parameter;
   bool reduction_feeds_rsqrt;
   bool exp_feeds_reduction;
   bool has_recurrent_update;
@@ -392,6 +408,10 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   // exactly one, so the fused workgroup reads exactly what both bodies read.
   uint16_t shared_load_count;
   loom_kernel_forward_binding_t shared_load[LOOM_KERNEL_FUSION_MAX_FORWARDS];
+  // Two independent projections read the same activation over the same
+  // reduction dimension, whatever their output geometry. Recognized, not yet
+  // realized: the bodies still read the activation each on its own.
+  bool shared_projection;
 } loom_kernel_launch_fusion_candidate_t;
 
 // Arena-owned inferred launch graph for one module snapshot.
