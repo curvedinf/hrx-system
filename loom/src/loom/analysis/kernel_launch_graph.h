@@ -272,6 +272,14 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t activation_residuals;
   uint32_t normalizations;
   uint32_t normalization_epilogues;
+  // The bytes of each parameter the body accesses, relative to the
+  // parameter's byte origin: a hull over every access through views at
+  // constant byte offsets with static shapes, and unknown for a parameter
+  // with any other access. Two launches whose accesses to one buffer fall
+  // in disjoint ranges do not conflict on it, whatever their parameters.
+  bool* parameter_interval_known;
+  int64_t* parameter_interval_begin;
+  int64_t* parameter_interval_end;
   uint32_t quantization_ops;
   uint32_t dequantization_ops;
   // Quantization pipelines as dataflow, beside the single-op counts above.

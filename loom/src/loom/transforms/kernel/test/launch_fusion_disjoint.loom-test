@@ -1,0 +1,277 @@
+// RUN: with-checks emit command-program @disjoint_halves report
+
+// Two kernels that each read and write their own half of one buffer: the
+// first bytes 256 to 512, the second bytes 0 to 256. The conflict analysis
+// worked at the granularity of the buffer, so a write to one half read as
+// feeding a read of the other, and the pair took a vertical dependency it
+// did not have. The bytes each parameter reaches are now summarized as a
+// range, and two accesses to one buffer whose ranges do not overlap neither
+// feed nor conflict with each other. The pair is independent and
+// co-schedules on a combined grid.
+
+kernel.def @half_high() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 1024 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @disjoint_halves() launch(%x: buffer, %y: buffer) {
+  %nx, %ny = buffer.assume.noalias %x, %y : buffer, buffer
+  kernel.launch @half_high(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=row-elementwise second_idiom=row-elementwise match=row-elementwise-chain * fused=true * exchange=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[2, 1, 1]*
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// Two bodies in sequence on the combined grid, each with its own load.
+
+kernel.def @half_high() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 1024 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @disjoint_halves() launch(%x: buffer, %y: buffer) {
+  %nx, %ny = buffer.assume.noalias %x, %y : buffer, buffer
+  kernel.launch @half_high(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @half_high() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 1024 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @disjoint_halves() launch(%x: buffer, %y: buffer) {
+  %nx, %ny = buffer.assume.noalias %x, %y : buffer, buffer
+  kernel.launch @__launch_fusion_0(%nx, %nx, %nx, %nx) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %30 = index.constant 2 : index
+  %31 = index.constant 1 : index
+  %32 = index.constant 1 : index
+  %33 = index.constant 64 : index
+  %34 = index.constant 1 : index
+  %35 = index.constant 1 : index
+  kernel.launch.config workgroups(%30, %31, %32) workgroup_size(%33, %34, %35) : index
+} launch(%26: buffer, %27: buffer, %28: buffer, %29: buffer) {
+  %36 = kernel.workgroup.id<x> : index
+  %37 = index.constant 1 : index
+  %38 = index.cmp ult, %36, %37 : index
+  scf.if %38 {
+    %39 = index.assume %36 [range(%36, 0, 0)] : index
+    %zero = index.constant 0 : offset
+    %lane = kernel.workitem.id<x> : index
+    %off = index.constant 1024 : offset
+    %src = buffer.view %26[%off] : buffer -> view<64xf32>
+    %dst = buffer.view %27[%off] : buffer -> view<64xf32>
+    %v = view.load %src[%lane] : view<64xf32> -> f32
+    %s = scalar.addf %v, %v : f32
+    view.store %s, %dst[%lane] : f32, view<64xf32>
+  } else {
+    %47 = index.sub %36, %37 : index
+    %48 = index.assume %47 [range(%47, 0, 0)] : index
+    %zero = index.constant 0 : offset
+    %lane = kernel.workitem.id<x> : index
+    %off = index.constant 0 : offset
+    %src = buffer.view %28[%off] : buffer -> view<64xf32>
+    %dst = buffer.view %29[%off] : buffer -> view<64xf32>
+    %v = view.load %src[%lane] : view<64xf32> -> f32
+    %s = scalar.mulf %v, %v : f32
+    view.store %s, %dst[%lane] : f32, view<64xf32>
+  }
+  kernel.return
+}
+
+// ====
+// RUN: with-checks emit command-program @overlap report
+
+// Control: the second kernel reads the bytes the first wrote in place, so
+// the pair keeps its vertical dependency and the stored value is forwarded.
+
+kernel.def @half_low() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @overlap() launch(%x: buffer, %y: buffer) {
+  %nx, %ny = buffer.assume.noalias %x, %y : buffer, buffer
+  kernel.launch @half_low(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low_again(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]*
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks emit command-program @lane_offset report
+
+// Control: a view at an offset the lane derives has a range the summary
+// cannot bound, and an unknown range keeps the conflict.
+
+kernel.def @half_high() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 1024 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low_lane() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %c4 = index.constant 4 : index
+  %lane4 = index.mul %lane, %c4 : index
+  %off0 = index.cast %lane4 : index to offset
+  %off = index.assume %off0 [range(%off0, 0, 252), multiple_of(%off0, 4)] : offset
+  %src = buffer.view %x[%off] : buffer -> view<1xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<1xf32>
+  %v = view.load %src[0] : view<1xf32> -> f32
+  %s = scalar.mulf %v, %v : f32
+  view.store %s, %dst[0] : f32, view<1xf32>
+  kernel.return
+}
+
+command.def public @lane_offset() launch(%x: buffer, %y: buffer) {
+  %nx, %ny = buffer.assume.noalias %x, %y : buffer, buffer
+  kernel.launch @half_high(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low_lane(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]*
+CHECK: *transient: none*

@@ -4072,6 +4072,123 @@ check.scenario @row_pair_execution {
   check.return
 }
 
+// Two kernels on disjoint halves of one buffer over one combined dispatch,
+// and an in-place chain whose second kernel reads what the first wrote.
+kernel.def @half_high() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 256 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @half_low_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%x: buffer, %o: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %off = index.constant 0 : offset
+  %src = buffer.view %x[%off] : buffer -> view<64xf32>
+  %dst = buffer.view %o[%off] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @disjoint_halves() launch(%x: buffer) {
+  %nx = buffer.assume.noalias %x : buffer
+  kernel.launch @half_high(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// The reference doubles each half in place.
+func.def @expected_disjoint_halves(%x: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c128 = index.constant 128 : index
+  %two = scalar.constant 2.0 : f32
+  %xv = buffer.view %x[%zero] : buffer -> view<128xf32>
+  scf.for %i = [%c0 to %c128 step %c1] {
+    %v = view.load %xv[%i] : view<128xf32> -> f32
+    %d = scalar.mulf %v, %two : f32
+    view.store %d, %xv[%i] : f32, view<128xf32>
+  }
+  func.return
+}
+
+check.scenario @disjoint_halves_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(-32.0) step(1.0) period(7) : tensor<128xf32>
+    check.compare<@disjoint_halves, @expected_disjoint_halves>(%x) : (tensor<128xf32>) -> () {
+      check.expect.bitwise actual(%x) expected(%x) : tensor<128xf32>
+    }
+  }
+  check.return
+}
+
+command.def public @inplace_chain() launch(%x: buffer) {
+  %nx = buffer.assume.noalias %x : buffer
+  kernel.launch @half_low(%nx, %nx) : (buffer, buffer)
+  kernel.launch @half_low_again(%nx, %nx) : (buffer, buffer)
+  command.return
+}
+
+// The reference doubles x in place twice: once per kernel, the second
+// reading what the first wrote.
+func.def @expected_inplace_chain(%x: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %four = scalar.constant 4.0 : f32
+  %xv = buffer.view %x[%zero] : buffer -> view<64xf32>
+  scf.for %i = [%c0 to %c64 step %c1] {
+    %v = view.load %xv[%i] : view<64xf32> -> f32
+    %q = scalar.mulf %v, %four : f32
+    view.store %q, %xv[%i] : f32, view<64xf32>
+  }
+  func.return
+}
+
+check.scenario @inplace_chain_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(1.0) step(1.0) period(5) : tensor<64xf32>
+    check.compare<@inplace_chain, @expected_inplace_chain>(%x) : (tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%x) expected(%x) : tensor<64xf32>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

@@ -1142,6 +1142,148 @@ bool loom_launch_affine_forms_equal(const loom_kernel_launch_site_t* first,
   return true;
 }
 
+// The bytes of a parameter that |view| reaches, relative to the parameter's
+// byte origin: the constant byte offsets of the views on the way down to
+// the parameter, and the static byte length of |view| itself. False when
+// an offset varies, the length is dynamic, or the view leaves the
+// parameter's projections.
+static bool loom_launch_view_byte_range(const loom_module_t* module,
+                                        loom_value_id_t view,
+                                        int64_t* out_begin, int64_t* out_end) {
+  int64_t begin = 0;
+  const loom_type_t type = loom_module_value_type(module, view);
+  uint64_t elements = 0;
+  if (!loom_type_is_view(type) ||
+      !loom_type_static_element_count(type, &elements) || elements == 0 ||
+      elements > (uint64_t)INT64_MAX / 16) {
+    return false;
+  }
+  const uint64_t bits =
+      loom_scalar_type_bitwidth(loom_type_element_type(type));
+  if (bits == 0 || bits % 8 != 0) {
+    return false;
+  }
+  uint8_t depth = LOOM_KERNEL_LAUNCH_GRAPH_MAX_VIEW_DEPTH;
+  while (depth-- != 0) {
+    const loom_value_t* value = loom_module_value(module, view);
+    if (!value) {
+      return false;
+    }
+    if (loom_value_is_block_arg(value)) {
+      *out_begin = begin;
+      *out_end = begin + (int64_t)elements * (int64_t)(bits / 8);
+      return true;
+    }
+    const loom_op_t* def = loom_launch_defining_op(value);
+    if (!def) {
+      return false;
+    }
+    switch (def->kind) {
+      case LOOM_OP_BUFFER_VIEW: {
+        const loom_op_t* offset = loom_launch_defining_op(loom_module_value(
+            module, loom_buffer_view_byte_offset(def)));
+        if (!offset || !loom_index_constant_isa(offset)) {
+          return false;
+        }
+        begin += loom_attr_as_i64(loom_index_constant_value(offset));
+        view = loom_buffer_view_buffer(def);
+        break;
+      }
+      case LOOM_OP_BUFFER_ASSUME_MEMORY_SPACE:
+        view = loom_buffer_assume_memory_space_buffer(def);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_SAME_ROOT:
+        view = loom_buffer_assume_same_root_buffer(def);
+        break;
+      case LOOM_OP_BUFFER_ASSUME_ALIGNMENT:
+      case LOOM_OP_BUFFER_ASSUME_NOALIAS:
+      case LOOM_OP_VIEW_ASSUME_ALIGNMENT:
+      case LOOM_OP_VIEW_DUPLICATE:
+        view = loom_op_const_operands(def)[0];
+        break;
+      default:
+        // A subview, a refinement or a bitcast re-based the view; the
+        // length belongs to the accessed type, but its offset is not a
+        // chain of constant byte displacements this walk follows.
+        return false;
+    }
+  }
+  return false;
+}
+
+// Widens a parameter's accessed range to cover [|begin|, |end|); a range
+// that cannot be placed makes the parameter's range unknown.
+static void loom_launch_record_parameter_interval(
+    loom_kernel_body_summary_t* summary, uint16_t parameter, bool known,
+    int64_t begin, int64_t end) {
+  if (parameter >= summary->parameter_count ||
+      summary->parameter_interval_known == NULL) {
+    return;
+  }
+  if (!known) {
+    summary->parameter_interval_known[parameter] = false;
+    return;
+  }
+  if (!summary->parameter_interval_known[parameter]) {
+    return;
+  }
+  // An empty hull has begin > end.
+  int64_t* low = &summary->parameter_interval_begin[parameter];
+  int64_t* high = &summary->parameter_interval_end[parameter];
+  if (*low > *high) {
+    *low = begin;
+    *high = end;
+    return;
+  }
+  *low = iree_min(*low, begin);
+  *high = iree_max(*high, end);
+}
+
+// True when the accesses of two launches to one buffer cannot meet: both
+// parameters' ranges are known, each argument's base in the buffer is a
+// constant, and the ranges do not overlap.
+static bool loom_launch_accesses_are_disjoint(
+    const loom_value_fact_table_t* facts,
+    const loom_kernel_launch_site_t* first, uint16_t first_parameter,
+    const loom_kernel_launch_site_t* second, uint16_t second_parameter) {
+  const loom_kernel_body_summary_t* a = &first->body;
+  const loom_kernel_body_summary_t* b = &second->body;
+  if (first_parameter >= a->parameter_count ||
+      second_parameter >= b->parameter_count ||
+      a->parameter_interval_known == NULL ||
+      b->parameter_interval_known == NULL ||
+      !a->parameter_interval_known[first_parameter] ||
+      !b->parameter_interval_known[second_parameter]) {
+    return false;
+  }
+  // The argument's own base in the buffer: zero for the buffer, the view's
+  // exact displacement for a view of it.
+  int64_t base[2] = {0, 0};
+  const loom_value_id_t values[2] = {
+      first->arguments.values[first_parameter],
+      second->arguments.values[second_parameter]};
+  for (int i = 0; i < 2; ++i) {
+    const loom_value_facts_t value =
+        loom_value_fact_table_lookup(facts, values[i]);
+    loom_value_fact_view_reference_t view = {0};
+    if (loom_value_facts_query_view_reference(&facts->context, value, &view)) {
+      if (!loom_value_facts_is_exact(view.base_byte_offset)) {
+        return false;
+      }
+      base[i] = view.base_byte_offset.range_lo;
+    }
+  }
+  const int64_t a_begin =
+      base[0] + a->parameter_interval_begin[first_parameter];
+  const int64_t a_end = base[0] + a->parameter_interval_end[first_parameter];
+  const int64_t b_begin =
+      base[1] + b->parameter_interval_begin[second_parameter];
+  const int64_t b_end = base[1] + b->parameter_interval_end[second_parameter];
+  // An empty range touches nothing.
+  return a_begin >= a_end || b_begin >= b_end || a_end <= b_begin ||
+         b_end <= a_begin;
+}
+
 // Collects the entry arguments a load's placement depends on: through its
 // indices and its view's byte offset, each block argument of the function
 // body sets its bit.
@@ -3996,6 +4138,11 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           // and no part of the intermediate. Staging through it does not
           // disqualify a body from register forwarding.
         } else {
+          int64_t begin = 0, end = 0;
+          const bool range_known =
+              loom_launch_view_byte_range(module, view_value, &begin, &end);
+          loom_launch_record_parameter_interval(summary, argument_index,
+                                                range_known, begin, end);
           summary->loads +=
               iree_any_bit_set(access_flags, LOOM_VIEW_ACCESS_READ);
           summary->stores +=
@@ -4188,6 +4335,16 @@ static bool loom_launch_merge_call(loom_launch_summary_context_t* context,
     }
     context->summary->read_parameters[parameter] |= reads;
     context->summary->write_parameters[parameter] |= writes;
+    loom_launch_record_parameter_interval(
+        context->summary, parameter,
+        callee_summary->parameter_interval_known != NULL &&
+            callee_summary->parameter_interval_known[j],
+        callee_summary->parameter_interval_known != NULL
+            ? callee_summary->parameter_interval_begin[j]
+            : 0,
+        callee_summary->parameter_interval_known != NULL
+            ? callee_summary->parameter_interval_end[j]
+            : 0);
     loom_launch_add_saturating(
         &context->summary->load_counts_by_parameter[parameter],
         callee_summary->load_counts_by_parameter[j]);
@@ -4334,10 +4491,24 @@ static iree_status_t loom_kernel_launch_graph_summarize_function(
         arena, entry->arg_count, sizeof(uint16_t),
         (void**)&out_summary->load_counts_by_parameter));
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(bool),
+        (void**)&out_summary->parameter_interval_known));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(int64_t),
+        (void**)&out_summary->parameter_interval_begin));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, entry->arg_count, sizeof(int64_t),
+        (void**)&out_summary->parameter_interval_end));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         arena, entry->arg_count, sizeof(uint16_t),
         (void**)&out_summary->store_counts_by_parameter));
     memset(out_summary->read_parameters, 0, entry->arg_count);
     memset(out_summary->write_parameters, 0, entry->arg_count);
+    memset(out_summary->parameter_interval_known, 0 ? 0 : 1, entry->arg_count);
+    for (uint16_t i = 0; i < entry->arg_count; ++i) {
+      out_summary->parameter_interval_begin[i] = INT64_MAX;
+      out_summary->parameter_interval_end[i] = INT64_MIN;
+    }
     memset(out_summary->load_counts_by_parameter, 0,
            entry->arg_count * sizeof(uint16_t));
     memset(out_summary->store_counts_by_parameter, 0,
@@ -4915,6 +5086,13 @@ void loom_kernel_launch_classify_pair(
           (lhs.root_value_id != rhs.root_value_id &&
            loom_value_fact_restrict_accesses_are_independent(
                lhs.restrict_access, rhs.restrict_access))) {
+        continue;
+      }
+      // One buffer, but the two bodies may touch disjoint bytes of it: a
+      // write to one range neither feeds nor conflicts with an access to
+      // another. Unknown ranges keep the conflict.
+      if (lhs.root_value_id == rhs.root_value_id &&
+          loom_launch_accesses_are_disjoint(facts, first, i, second, j)) {
         continue;
       }
       ++conflicts;

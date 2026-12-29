@@ -111,6 +111,31 @@ test. No end-to-end performance claim is made in this revision.
   source cache, keeps per-plan products, and the cache does not yet evict:
   a full cache stops keeping. Test:
   `//loom/binding/c/test/target/cmd:specialization_test`.
+- **Phase 1 subview interval analysis in the launch graph:** the
+  dependency analysis between two launches worked at the granularity of the
+  buffer: a kernel's write to any byte of a parameter read as feeding, or
+  conflicting with, any other kernel's access to the same buffer, so two
+  kernels that each read and wrote their own half of one buffer took a
+  vertical dependency they did not have. The body summary now records, for
+  every parameter, the bytes its accesses reach: a hull over the accesses
+  through views at constant byte offsets with static shapes, relative to the
+  argument's own base in the buffer, and unknown for a parameter with any
+  other access. In the conflict analysis of a pair, two accesses to one
+  buffer whose ranges do not overlap neither feed nor conflict; an unknown
+  range keeps the conflict; and an empty range touches nothing. The
+  summarizer's view-region analysis already proves symbolic disjointness
+  within a kernel; this brings the byte ranges to the launch graph, where
+  the decision to fuse is made. Kernels on disjoint halves of one buffer
+  now co-schedule on a combined grid as independent, while a second kernel
+  reading what the first wrote in place keeps its vertical dependency with
+  the stored value forwarded, and a view at an offset the lane derives, of
+  unknown range, keeps the conflict. On an MI100 the disjoint pair and the
+  in-place chain produced bitwise-equal results to references. The ranges
+  are hulls of constant-offset, static-shape accesses, not per-access
+  symbolic intervals, and a callee's ranges reach its caller through the
+  merge of Part 0's sibling notes. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_disjoint`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 1 affine and strided memory-access proofs:** two accesses were
   proved to address the same element only by a canonical hash of their
   layout, so `4 lane + 2` and `(lane + 1) 4 - 2` were different elements
@@ -1106,7 +1131,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **79 of 257 task items checked**, 178
+Checklist status after this revision: **80 of 257 task items checked**, 177
 open. Part 0 adds 18 items for the int8-aiter integration, which is now the
 priority and begins with the coverage inventory; one is checked.
 
@@ -1275,7 +1300,7 @@ The original major fusion correctness defects have received fixes. The
 analysis remains conservative on more complicated programs.
 
 - [ ] General multidimensional symbolic index equivalence.
-- [ ] Precise overlapping and disjoint subview interval analysis.
+- [x] Precise overlapping and disjoint subview interval analysis.
 - [x] More general affine and strided memory-access proofs.
 - [ ] Dependency classification across complex control flow.
 - [ ] Generalized synchronization-scope inference.
