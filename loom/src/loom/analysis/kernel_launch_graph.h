@@ -56,8 +56,23 @@ typedef enum loom_kernel_lane_index_e {
   LOOM_KERNEL_LANE_INDEX_GLOBAL_X,
 } loom_kernel_lane_index_t;
 
+// Lane permutation applied to a local-x access index. Both kinds permute
+// the lane range once the classification checks the constant against the
+// launch width: a reversal is (width - 1) - lane, and an xor with a constant
+// below a power-of-two width is a bijection.
+typedef enum loom_kernel_lane_permute_e {
+  LOOM_KERNEL_LANE_PERMUTE_NONE = 0,
+  LOOM_KERNEL_LANE_PERMUTE_REVERSE,
+  LOOM_KERNEL_LANE_PERMUTE_XOR,
+} loom_kernel_lane_permute_t;
+
 typedef struct loom_kernel_lane_access_t {
   loom_kernel_lane_index_t index;
+  // Permutation of the local-x lane in |index|, or NONE for the identity.
+  // Set only beside LOOM_KERNEL_LANE_INDEX_LOCAL_X.
+  loom_kernel_lane_permute_t permute;
+  // The reversal constant or the xor constant of |permute|.
+  uint32_t permute_offset;
   uint16_t parameter;
   loom_scalar_type_t element;
   // True when the access is a vector.load/vector.store footprint.
@@ -114,6 +129,9 @@ typedef enum loom_kernel_exchange_e {
   LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST,
   LOOM_KERNEL_EXCHANGE_SHARED_LOAD,
   LOOM_KERNEL_EXCHANGE_VECTOR_REGISTER,
+  // The consumer reads a permutation of the producer's lanes within one
+  // wave64 subgroup; a subgroup shuffle moves the value in registers.
+  LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE,
 } loom_kernel_exchange_t;
 
 // Body-structure facts inferred from one kernel definition.
@@ -318,6 +336,9 @@ typedef struct loom_kernel_launch_fusion_candidate_t {
   // A single workgroup publishes a dense row, then every lane reads element
   // zero.
   bool broadcasts_first;
+  // A single workgroup publishes a dense row, then every lane reads the
+  // element of a permuted lane, a reversal or an xor, within one subgroup.
+  bool permutes_first;
   // Legal to rewrite.
   bool legal;
   // Reason classification when not legal.

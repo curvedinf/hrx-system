@@ -751,6 +751,60 @@ static bool loom_launch_has_input(const loom_module_t* module,
 
 // Require the formal itself, or a dense zero-offset projection of the
 // formal buffer. Root equality alone cannot prove element correspondence.
+static bool loom_launch_is_local_x_lane(const loom_op_t* op) {
+  return op != NULL && loom_kernel_workitem_id_isa(op) &&
+         loom_kernel_workitem_id_dimension(op) == LOOM_KERNEL_DIMENSION_X;
+}
+
+// Classifies a lane permutation of a local-x access index: (C) - lane for a
+// reversal or lane xor (C) with C a non-negative constant. Whether C makes
+// the expression a permutation of the launch width is checked where the
+// width is known.
+static loom_kernel_lane_permute_t loom_launch_lane_permute(
+    const loom_module_t* module, const loom_op_t* index,
+    uint32_t* out_offset) {
+  *out_offset = 0;
+  if (index == NULL) {
+    return LOOM_KERNEL_LANE_PERMUTE_NONE;
+  }
+  const loom_op_t* lhs = NULL;
+  const loom_op_t* rhs = NULL;
+  loom_kernel_lane_permute_t permute = LOOM_KERNEL_LANE_PERMUTE_NONE;
+  if (loom_index_sub_isa(index) &&
+      loom_launch_is_local_x_lane(loom_launch_defining_op(loom_module_value(
+          module, loom_index_sub_rhs(index))))) {
+    lhs = loom_launch_defining_op(
+        loom_module_value(module, loom_index_sub_lhs(index)));
+    permute = LOOM_KERNEL_LANE_PERMUTE_REVERSE;
+  } else if (loom_index_xori_isa(index)) {
+    permute = LOOM_KERNEL_LANE_PERMUTE_XOR;
+    if (loom_launch_is_local_x_lane(loom_launch_defining_op(
+            loom_module_value(module, loom_index_xori_lhs(index))))) {
+      rhs = loom_launch_defining_op(
+          loom_module_value(module, loom_index_xori_rhs(index)));
+    } else if (loom_launch_is_local_x_lane(loom_launch_defining_op(
+                   loom_module_value(module, loom_index_xori_rhs(index))))) {
+      lhs = loom_launch_defining_op(
+          loom_module_value(module, loom_index_xori_lhs(index)));
+    } else {
+      return LOOM_KERNEL_LANE_PERMUTE_NONE;
+    }
+  } else {
+    return LOOM_KERNEL_LANE_PERMUTE_NONE;
+  }
+  const loom_op_t* constant = lhs != NULL ? lhs : rhs;
+  if (constant == NULL || !loom_index_constant_isa(constant)) {
+    return LOOM_KERNEL_LANE_PERMUTE_NONE;
+  }
+  const loom_attribute_t value = loom_index_constant_value(constant);
+  if (value.kind != LOOM_ATTR_I64 || loom_attr_as_i64(value) < 0 ||
+      loom_attr_as_i64(value) > UINT32_MAX) {
+    return LOOM_KERNEL_LANE_PERMUTE_NONE;
+  }
+  *out_offset = (uint32_t)loom_attr_as_i64(value);
+  return permute;
+}
+
 loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     const loom_module_t* module, const loom_block_t* entry, const loom_op_t* op,
     bool store) {
@@ -835,6 +889,12 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
       if (id && loom_kernel_workitem_id_isa(id) &&
           loom_kernel_workitem_id_dimension(id) == LOOM_KERNEL_DIMENSION_X) {
         access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+      } else {
+        access.permute =
+            loom_launch_lane_permute(module, id, &access.permute_offset);
+        if (access.permute != LOOM_KERNEL_LANE_PERMUTE_NONE) {
+          access.index = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+        }
       }
     }
     return access;
@@ -898,6 +958,12 @@ loom_kernel_lane_access_t loom_kernel_launch_lane_access(
     } else if (index_op && loom_index_constant_isa(index_op) &&
                loom_attr_as_i64(loom_index_constant_value(index_op)) == 0) {
       classified = LOOM_KERNEL_LANE_INDEX_ZERO;
+    } else {
+      access.permute =
+          loom_launch_lane_permute(module, index_op, &access.permute_offset);
+      if (access.permute != LOOM_KERNEL_LANE_PERMUTE_NONE) {
+        classified = LOOM_KERNEL_LANE_INDEX_LOCAL_X;
+      }
     }
     if (classified == LOOM_KERNEL_LANE_INDEX_UNKNOWN) {
       return access;
@@ -1935,8 +2001,11 @@ void loom_kernel_launch_classify_pair(
     // value is workgroup-uniform needs no addressing proof within a single
     // workgroup: every lane holds the value any lane would reload, which is
     // how a reduction result stored at one element reaches its consumer.
+    // A permuted consumer index is a lane-to-lane exchange, not a forward.
     if (producer.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN &&
         producer.index == consumer.index &&
+        producer.permute == LOOM_KERNEL_LANE_PERMUTE_NONE &&
+        consumer.permute == LOOM_KERNEL_LANE_PERMUTE_NONE &&
         producer.element == consumer.element &&
         producer.parameter == out->producer_write_argument &&
         consumer.parameter == out->consumer_read_argument &&
@@ -2094,6 +2163,28 @@ void loom_kernel_launch_classify_pair(
         first->arguments.values[producer.parameter] ==
             second->arguments.values[consumer.parameter] &&
         !first->body.read_parameters[producer.parameter];
+    // A permuted exchange: the producer writes lane i's element and the
+    // consumer reads the element of a permuted lane. A reversal permutes the
+    // lane range only when its constant is the last lane; an xor permutes a
+    // power-of-two range only below the width.
+    const bool permute_permutes_range =
+        consumer.permute == LOOM_KERNEL_LANE_PERMUTE_REVERSE
+            ? consumer.permute_offset + 1 == threads[0]
+            : consumer.permute == LOOM_KERNEL_LANE_PERMUTE_XOR &&
+                  consumer.permute_offset < threads[0] &&
+                  threads[0] != 0 && (threads[0] & (threads[0] - 1)) == 0;
+    out->permutes_first =
+        conflicts == 1 && threads[0] > 1 && a.y == 1 && a.z == 1 &&
+        producer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X &&
+        consumer.index == LOOM_KERNEL_LANE_INDEX_LOCAL_X &&
+        consumer.permute != LOOM_KERNEL_LANE_PERMUTE_NONE &&
+        permute_permutes_range && producer.element == consumer.element &&
+        (scalar_broadcast || vector_broadcast) &&
+        producer.parameter == out->producer_write_argument &&
+        consumer.parameter == out->consumer_read_argument &&
+        first->arguments.values[producer.parameter] ==
+            second->arguments.values[consumer.parameter] &&
+        !first->body.read_parameters[producer.parameter];
     out->scope = threads[0] == 1 ? LOOM_KERNEL_DEPENDENCY_WORKITEM
                                  : LOOM_KERNEL_DEPENDENCY_WORKGROUP;
     out->kind = LOOM_KERNEL_LAUNCH_FUSION_VERTICAL;
@@ -2123,6 +2214,9 @@ void loom_kernel_launch_classify_pair(
     const loom_target_dispatch_workgroup_count_t ga = first->workgroup_count,
                                                  gb = second->workgroup_count;
     if (x.index != LOOM_KERNEL_LANE_INDEX_UNKNOWN && x.index == y.index &&
+        x.permute == y.permute &&
+        (x.permute == LOOM_KERNEL_LANE_PERMUTE_NONE ||
+         x.permute_offset == y.permute_offset) &&
         x.element == y.element && first->body.loads == 1 &&
         second->body.loads == 1 && first->body.scalar_load_count == 1 &&
         second->body.scalar_load_count == 1 &&

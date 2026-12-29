@@ -1,0 +1,290 @@
+// RUN: with-checks emit command-program @reverse_pair report
+
+// The producer writes each lane's value and the consumer reads the element of
+// the reversed lane. Within one wave64 subgroup a shuffle moves the value in
+// registers: the consumer's reload disappears and the observable store stays.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @reverse_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%mirrored] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @reverse_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write(%left) : (buffer)
+  kernel.launch @reverse_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=6 *
+CHECK: *provider=gfx908-wave64-vertical *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks emit command-program @xor_pair report
+
+// The consumer reads the element of the lane xor 32: the two half-waves swap
+// values. An xor below a power-of-two width permutes the lane range, so the
+// xor addressing mode with that constant moves the value.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_xor() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @xor_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %mask = index.constant 32 : index
+  %lane = kernel.workitem.id<x> : index
+  %partner = index.xori %lane, %mask : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%partner] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @xor_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_xor(%left) : (buffer)
+  kernel.launch @xor_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=6 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @wide_pair report
+
+// A 128-lane reversal spans two wave64 subgroups. No single subgroup shuffle
+// reaches across them, so no shuffle is selected. On this target the product
+// would also run two waves per workgroup, which the cost model prices above
+// the launch it saves, so the pair keeps its two dispatches.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_wide() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<128xi32>
+  view.store %val, %dst[%lane] : i32, view<128xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @reverse_read_wide() {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 127 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<128xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<128xi32>
+  %val = view.load %src[%mirrored] : view<128xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<128xi32>
+  kernel.return
+}
+
+command.def public @wide_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_wide(%left) : (buffer)
+  kernel.launch @reverse_read_wide(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=unprofitable * fused=false * exchange=0 *
+CHECK: *command[0]: dispatch_direct @lane_write_wide arguments=1 workgroups=[1, 1, 1]
+CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @reverse_read_wide arguments=2 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks emit command-program @skewed_pair report
+
+// A consumer reading 62 minus its lane is not a permutation of the 64 lanes:
+// no lane reads element 63 and none reads a negative one. The pair must
+// neither forward lane to lane nor shuffle; it keeps the memory exchange.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_skewed() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @skewed_read() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %skew = index.constant 62 : index
+  %lane = kernel.workitem.id<x> : index
+  %shifted = index.sub %skew, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%shifted] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @skewed_pair() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_skewed(%left) : (buffer)
+  kernel.launch @skewed_read(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none * fused=true * exchange=0 * potential_load_bytes_saved=0 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+
+// ====
+// RUN: with-checks pass launch-fusion
+
+// The fused body of the reversal on gfx908: the consumer's load is replaced
+// by a shuffle whose source lane is the mirrored lane, and the consumer's
+// reload survives only in its original kernel.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @lane_write_portable() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %dst = buffer.view %a[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+kernel.def target(@target) @reverse_read_portable() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %last = index.constant 63 : index
+  %lane = kernel.workitem.id<x> : index
+  %mirrored = index.sub %last, %lane : index
+  %src = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xi32>
+  %val = view.load %src[%mirrored] : view<64xi32> -> i32
+  %sum = scalar.addi %val, %val : i32
+  view.store %sum, %dst[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+command.def public @reverse_portable() launch(%a: buffer, %b: buffer) {
+  %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
+  kernel.launch @lane_write_portable(%left) : (buffer)
+  kernel.launch @reverse_read_portable(%left, %right) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *kernel.launch @__launch_fusion_0(%left, %right) : (buffer, buffer)*
+CHECK: *kernel.def target(@target) @__launch_fusion_0(*
+CHECK: *kernel.subgroup.shuffle<index>*
+CHECK-COUNT-1: *%val = view.load %src[%mirrored] : view<64xi32> -> i32*
+CHECK-NOT: *kernel.barrier*
+
+// ====
+// RUN: with-checks emit source-low target=amdgpu:gfx908 output=low
+
+// The fused reversal's shape on gfx908: one hardware permute moves the value
+// between lanes, with no storage and no barrier.
+
+amdgpu.target<gfx908> @target
+
+kernel.def target(@target) @reverse_fused(%a: buffer, %mid: buffer, %b: buffer) {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%a: buffer, %mid: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %val = index.cast %lane : index to i32
+  %in = buffer.view %a[%zero] : buffer -> view<64xi32>
+  %dst = buffer.view %mid[%zero] : buffer -> view<64xi32>
+  %out = buffer.view %b[%zero] : buffer -> view<64xi32>
+  view.store %val, %dst[%lane] : i32, view<64xi32>
+  %lane_i32 = index.cast %lane : index to i32
+  %last = scalar.constant 63 : i32
+  %mirrored = scalar.subi %last, %lane_i32 : i32
+  %width = scalar.constant 64 : i32
+  %shuffled, %valid = kernel.subgroup.shuffle<index> %val, %mirrored, %width : i32, i32, i32
+  %sum = scalar.addi %shuffled, %shuffled : i32
+  view.store %sum, %out[%lane] : i32, view<64xi32>
+  kernel.return
+}
+
+// ----
+CHECK-COUNT-1: *ds_bpermute_b32*
+CHECK-NOT: *low.storage<workgroup>*
+CHECK-NOT: *s_barrier*

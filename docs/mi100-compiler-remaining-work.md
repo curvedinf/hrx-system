@@ -402,6 +402,22 @@ test. No end-to-end performance claim is made in this revision.
   single-block and remains out of reach. Tests:
   `//loom/src/loom/transforms/kernel/test:launch_fusion_storage`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_barrier`.
+- **Phase 7 shuffle and permutation selection:** the lane access
+  classification now recognizes two permutations of the local lane in a
+  consumer's index: a reversal, a constant minus the lane, and an xor of the
+  lane with a constant. A candidate becomes a permuted exchange when a
+  single-workgroup producer writes each lane's element and the consumer reads
+  the element of a permuted lane, which requires the reversal constant to be
+  the last lane and the xor constant to lie below a power-of-two width. On a
+  wave64 target with the workgroup exactly one subgroup the policy selects a
+  subgroup shuffle, which the builder emits from the forwarded value: the
+  reversal names the source lane in index mode and the xor uses the xor mode
+  with the constant itself. The exchange lowers to one hardware
+  `ds_bpermute_b32` with no storage and no barrier. A permuted index is never
+  treated as a lane-to-lane forward, a 128-lane reversal across two subgroups
+  is not selected, and a constant that leaves the lane range unpermuted keeps
+  the memory exchange. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_shuffle`.
 - **Dispatch geometry attribution:** `tools/mi100/dispatch_delta.py` labeled an
   exactly matching command-program dispatch `partial-static` and could never
   emit `command-direct-exact`, because command records carry no workgroup
@@ -504,7 +520,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **59 of 239 task items checked**, 180
+Checklist status after this revision: **60 of 239 task items checked**, 179
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -643,11 +659,12 @@ deliberately retains observable producer stores.
 **Status — Early implementation**
 
 The implemented broadcast cases, the workgroup-uniform reduction forward, the
-LDS lifetime sharing between the bodies of a vertical fusion and the seam's
-barrier minimization cover a limited subset of possible exchanges.
+LDS lifetime sharing between the bodies of a vertical fusion, the seam's
+barrier minimization and the subgroup shuffle for reversed and xor-permuted
+exchanges cover a limited subset of possible exchanges.
 
 - [ ] Arbitrary lane-to-lane exchange recognition.
-- [ ] Shuffle and permutation selection.
+- [x] Shuffle and permutation selection.
 - [x] General reduction-result forwarding.
 - [x] Vector-valued subgroup exchanges.
 - [ ] Workgroup-local intermediate allocation.

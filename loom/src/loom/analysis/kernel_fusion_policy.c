@@ -1141,6 +1141,14 @@ iree_status_t loom_kernel_fusion_evaluate(
       candidate->exchange = LOOM_KERNEL_EXCHANGE_WORKGROUP_BROADCAST;
     }
   }
+  // A permuted exchange is one subgroup shuffle only when the workgroup is
+  // exactly one wave64 subgroup on the concrete wave64 target; any wider
+  // launch spans several subgroups and keeps its synchronization boundary.
+  if (candidate->permutes_first && bundle && bundle->snapshot &&
+      decision->provider && decision->provider->subgroup_size == 64 &&
+      bundle->snapshot->subgroup_size == 64 && na == 64) {
+    candidate->exchange = LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE;
+  }
   // A specialized exchange may replace a costly memory barrier estimate,
   // never a legality or resource veto.
   if (candidate->exchange != LOOM_KERNEL_EXCHANGE_MEMORY &&
@@ -1153,7 +1161,9 @@ iree_status_t loom_kernel_fusion_evaluate(
         candidate->exchange == LOOM_KERNEL_EXCHANGE_SHARED_LOAD          ? 1400
         : candidate->exchange == LOOM_KERNEL_EXCHANGE_REGISTER           ? 1500
         : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_BROADCAST ? 1100
-                                                                         : 300;
+        : candidate->exchange == LOOM_KERNEL_EXCHANGE_SUBGROUP_SHUFFLE
+            ? 1100
+            : 300;
   }
   if (!decision->allowed) {
     candidate->legal = false;
