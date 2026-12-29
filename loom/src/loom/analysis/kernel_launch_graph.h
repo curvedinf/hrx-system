@@ -50,6 +50,11 @@ typedef enum loom_kernel_body_idiom_e {
   // sequences to it and stores the result: a per-row dot product when one
   // sequence's index also follows the lane.
   LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION,
+  // A body with no contraction that decodes loaded quantized values to float
+  // for its stores, and one that scales, rounds and narrows float values
+  // into packed integers for its stores.
+  LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION,
+  LOOM_KERNEL_BODY_IDIOM_QUANTIZATION,
 } loom_kernel_body_idiom_t;
 
 // Dense scalar addressing patterns with a known work-item correspondence.
@@ -224,6 +229,24 @@ typedef struct loom_kernel_body_summary_t {
   uint32_t normalization_epilogues;
   uint32_t quantization_ops;
   uint32_t dequantization_ops;
+  // Quantization pipelines as dataflow, beside the single-op counts above.
+  // A dequantization pipeline converts a value loaded in a packed or
+  // integer representation to float; |dequant_scale_loaded| and
+  // |dequant_scale_constant| say that a loaded or a constant scale
+  // multiplies its result, and |dequant_in_loop| that the conversion sits
+  // inside a loop. A quantization pipeline stores a scaled float value to a
+  // parameter as an integer or an encoding, optionally rounding and clamping
+  // it first and packing it for the store.
+  uint32_t dequant_pipelines;
+  bool dequant_scale_loaded;
+  bool dequant_scale_constant;
+  bool dequant_in_loop;
+  uint32_t quant_pipelines;
+  bool quant_scale_loaded;
+  bool quant_scale_constant;
+  bool quant_rounds;
+  bool quant_clamps;
+  bool quant_packs;
   uint32_t loop_regions;
   uint32_t collective_ops;
   // A top-level or nested loop contracts two loaded sequences (see the

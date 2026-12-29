@@ -134,6 +134,16 @@ static bool loom_launch_projection_source(const loom_op_t* def,
 
 static uint32_t loom_launch_op_ordinal(const loom_block_t* block,
                                        const loom_op_t* op);
+static bool loom_kernel_launch_graph_view_is_parameter(
+    const loom_module_t* module, const loom_block_t* body_block,
+    loom_value_id_t view_value, uint16_t* out_parameter);
+static bool loom_launch_is_integer_to_float(const loom_op_t* op);
+static void loom_launch_recognize_dequantization(
+    const loom_module_t* module, const loom_op_t* op, bool in_loop,
+    loom_kernel_body_summary_t* summary);
+static void loom_launch_recognize_quantization(
+    const loom_module_t* module, const loom_op_t* op,
+    loom_kernel_body_summary_t* summary);
 
 static uint64_t loom_launch_canonical_op_hash(loom_launch_canonical_hash_t* map,
                                               const loom_op_t* op,
@@ -347,9 +357,10 @@ static bool loom_launch_has_normalization_root_input(
   return false;
 }
 
-static void loom_launch_record_structure(const loom_module_t* module,
-                                         const loom_op_t* op,
-                                         loom_kernel_body_summary_t* summary) {
+static void loom_launch_record_structure(
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_block_t* body_block, bool in_loop,
+    loom_kernel_body_summary_t* summary) {
   if (loom_launch_is_reduction(op)) {
     ++summary->reductions;
     summary->exp_feeds_reduction |= loom_launch_has_input(module, op, false, 2);
@@ -391,6 +402,23 @@ static void loom_launch_record_structure(const loom_module_t* module,
   }
   if (loom_launch_op_is_dequantization(op)) {
     ++summary->dequantization_ops;
+  }
+  if (loom_launch_is_integer_to_float(op) || op->kind == LOOM_OP_SCALAR_EXTF ||
+      op->kind == LOOM_OP_VECTOR_EXTF ||
+      op->kind == LOOM_OP_VECTOR_DECODE ||
+      op->kind == LOOM_OP_VECTOR_TABLE_LOOKUP) {
+    loom_launch_recognize_dequantization(module, op, in_loop, summary);
+  }
+  if (loom_view_store_isa(op) || loom_vector_store_isa(op)) {
+    const loom_value_id_t stored_view = loom_view_store_isa(op)
+                                            ? loom_view_store_view(op)
+                                            : loom_vector_store_view(op);
+    uint16_t stored_parameter = UINT16_MAX;
+    if (loom_kernel_launch_graph_view_is_parameter(module, body_block,
+                                                   stored_view,
+                                                   &stored_parameter)) {
+      loom_launch_recognize_quantization(module, op, summary);
+    }
   }
   if (loom_kernel_launch_graph_op_is_collective(op)) {
     ++summary->collective_ops;
@@ -1023,6 +1051,524 @@ static uint32_t loom_launch_op_ordinal(const loom_block_t* block,
     ++ordinal;
   }
   return ordinal;
+}
+
+// True when |value| descends, through the operations that extract a packed
+// field from a word, from a load. |out_load| receives that load, and
+// |out_packed| says whether a field extraction or a codebook lay on the way.
+static bool loom_launch_decoded_load(const loom_module_t* module,
+                                     loom_value_id_t value, uint8_t depth,
+                                     loom_value_id_t* out_load,
+                                     bool* out_packed) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_value_t* definition = loom_module_value(module, value);
+  const loom_op_t* def =
+      definition ? loom_launch_defining_op(definition) : NULL;
+  if (!def) {
+    return false;
+  }
+  if (loom_view_load_isa(def) || loom_vector_load_isa(def)) {
+    *out_load = value;
+    return true;
+  }
+  switch (def->kind) {
+    case LOOM_OP_VECTOR_BITUNPACKU:
+    case LOOM_OP_VECTOR_BITUNPACKS:
+    case LOOM_OP_VECTOR_DECODE:
+    case LOOM_OP_VECTOR_TABLE_LOOKUP:
+    case LOOM_OP_SCALAR_BITFIELD_EXTRACTU:
+    case LOOM_OP_SCALAR_BITFIELD_EXTRACTS:
+      *out_packed = true;
+      break;
+    case LOOM_OP_VECTOR_EXTRACT:
+    case LOOM_OP_VECTOR_SELECT:
+    case LOOM_OP_SCALAR_BITCAST:
+    case LOOM_OP_VECTOR_BITCAST:
+    case LOOM_OP_SCALAR_ANDI:
+    case LOOM_OP_SCALAR_ORI:
+    case LOOM_OP_SCALAR_XORI:
+    case LOOM_OP_SCALAR_SHLI:
+    case LOOM_OP_SCALAR_SHRSI:
+    case LOOM_OP_SCALAR_SHRUI:
+    case LOOM_OP_SCALAR_TRUNCI:
+    case LOOM_OP_VECTOR_TRUNCI:
+    case LOOM_OP_SCALAR_EXTSI:
+    case LOOM_OP_SCALAR_EXTUI:
+    case LOOM_OP_VECTOR_EXTSI:
+    case LOOM_OP_VECTOR_EXTUI:
+      break;
+    default:
+      return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (loom_launch_decoded_load(module, operands[i], (uint8_t)(depth - 1),
+                                 out_load, out_packed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loom_launch_is_float_typed(const loom_module_t* module,
+                                       loom_value_id_t value) {
+  return loom_scalar_type_is_float(
+      loom_type_element_type(loom_module_value_type(module, value)));
+}
+
+// True when |value| is, or descends through the operations that only move a
+// value, from |ancestor|.
+static bool loom_launch_descends_from(const loom_module_t* module,
+                                      loom_value_id_t value,
+                                      loom_value_id_t ancestor, uint8_t depth) {
+  if (value == ancestor) {
+    return true;
+  }
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_value_t* definition = loom_module_value(module, value);
+  const loom_op_t* def =
+      definition ? loom_launch_defining_op(definition) : NULL;
+  if (!def) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    if (loom_launch_descends_from(module, operands[i], ancestor,
+                                  (uint8_t)(depth - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A splat of a register value is not a constant; the value behind it
+// decides.
+static bool loom_launch_is_constant_value(const loom_op_t* def) {
+  return def && (loom_scalar_constant_isa(def) ||
+                 loom_vector_constantf_isa(def) ||
+                 loom_vector_splati_isa(def));
+}
+
+// True when |value| is a load or a constant, each possibly through the
+// conversions and splats that prepare a scale. Records a load.
+static bool loom_launch_is_scale(const loom_module_t* module,
+                                 loom_value_id_t value, uint8_t depth,
+                                 bool* out_loaded) {
+  *out_loaded = false;
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  const loom_value_t* definition = loom_module_value(module, value);
+  const loom_op_t* def =
+      definition ? loom_launch_defining_op(definition) : NULL;
+  if (!def) {
+    return false;
+  }
+  if (loom_view_load_isa(def) || loom_vector_load_isa(def)) {
+    *out_loaded = true;
+    return true;
+  }
+  if (loom_launch_is_constant_value(def)) {
+    return true;
+  }
+  switch (def->kind) {
+    case LOOM_OP_SCALAR_EXTF:
+    case LOOM_OP_VECTOR_EXTF:
+    case LOOM_OP_SCALAR_SITOFP:
+    case LOOM_OP_SCALAR_UITOFP:
+    case LOOM_OP_VECTOR_SITOFP:
+    case LOOM_OP_VECTOR_UITOFP:
+    case LOOM_OP_VECTOR_EXTRACT:
+    case LOOM_OP_VECTOR_SPLAT:
+    case LOOM_OP_VECTOR_SPLATF:
+      break;
+    default:
+      return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    bool loaded = false;
+    if (loom_launch_is_scale(module, operands[i], (uint8_t)(depth - 1),
+                             &loaded)) {
+      *out_loaded = loaded;
+      return true;
+    }
+  }
+  return false;
+}
+
+// How a value could serve as a scale: not at all, as a constant, or as a
+// loaded value.
+typedef enum loom_launch_scale_kind_e {
+  LOOM_LAUNCH_SCALE_NONE = 0,
+  LOOM_LAUNCH_SCALE_CONSTANT = 1,
+  LOOM_LAUNCH_SCALE_LOADED = 2,
+} loom_launch_scale_kind_t;
+
+static loom_launch_scale_kind_t loom_launch_scale_kind(
+    const loom_module_t* module, loom_value_id_t value) {
+  bool loaded = false;
+  if (!loom_launch_is_scale(module, value, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH,
+                            &loaded)) {
+    return LOOM_LAUNCH_SCALE_NONE;
+  }
+  return loaded ? LOOM_LAUNCH_SCALE_LOADED : LOOM_LAUNCH_SCALE_CONSTANT;
+}
+
+// Records one scale value, when it is one, as loaded or constant.
+static void loom_launch_classify_scale(const loom_module_t* module,
+                                       loom_value_id_t value, bool* out_loaded,
+                                       bool* out_constant) {
+  switch (loom_launch_scale_kind(module, value)) {
+    case LOOM_LAUNCH_SCALE_CONSTANT:
+      *out_constant = true;
+      break;
+    case LOOM_LAUNCH_SCALE_LOADED:
+      *out_loaded = true;
+      break;
+    default:
+      break;
+  }
+}
+
+// Records the scale of |product|, which multiplies a dequantized or soon
+// quantized value: a constant operand wins over a loaded one, since the
+// value a scale multiplies may itself be loaded.
+static void loom_launch_record_product_scale(const loom_module_t* module,
+                                             const loom_op_t* product,
+                                             bool* out_loaded,
+                                             bool* out_constant) {
+  loom_launch_scale_kind_t best = LOOM_LAUNCH_SCALE_NONE;
+  for (uint16_t i = 0; i < product->operand_count; ++i) {
+    const loom_launch_scale_kind_t kind = loom_launch_scale_kind(
+        module, loom_op_const_operands(product)[i]);
+    if (kind == LOOM_LAUNCH_SCALE_CONSTANT) {
+      best = kind;
+      break;
+    }
+    if (kind != LOOM_LAUNCH_SCALE_NONE) {
+      best = kind;
+    }
+  }
+  if (best == LOOM_LAUNCH_SCALE_CONSTANT) {
+    *out_constant = true;
+  } else if (best == LOOM_LAUNCH_SCALE_LOADED) {
+    *out_loaded = true;
+  }
+}
+
+// The conversions to float that end a dequantization pipeline.
+static bool loom_launch_is_integer_to_float(const loom_op_t* op) {
+  switch (op->kind) {
+    case LOOM_OP_SCALAR_SITOFP:
+    case LOOM_OP_SCALAR_UITOFP:
+    case LOOM_OP_VECTOR_SITOFP:
+    case LOOM_OP_VECTOR_UITOFP:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Follows a decoded value through the operations that only move it to the
+// multiplies that consume it, and records their scales. A multiply whose
+// every operand descends from the value has no scale to record.
+static void loom_launch_record_scale_uses(const loom_module_t* module,
+                                          loom_value_id_t decoded,
+                                          uint8_t depth,
+                                          loom_kernel_body_summary_t* summary) {
+  if (depth == 0) {
+    return;
+  }
+  const loom_value_t* result = loom_module_value(module, decoded);
+  if (!result) {
+    return;
+  }
+  for (uint32_t use_index = 0; use_index < result->use_count; ++use_index) {
+    const loom_op_t* user =
+        loom_use_user_op(loom_value_uses(result)[use_index]);
+    if (!user || user->result_count == 0 || user->operand_count == 0) {
+      continue;
+    }
+    if (user->operand_count == 2 &&
+        (loom_scalar_mulf_isa(user) || loom_vector_mulf_isa(user))) {
+      const loom_value_id_t* operands = loom_op_const_operands(user);
+      bool every_operand_decoded = true;
+      for (uint16_t i = 0; i < 2; ++i) {
+        every_operand_decoded &= loom_launch_descends_from(
+            module, operands[i], decoded, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH);
+      }
+      if (every_operand_decoded) {
+        continue;
+      }
+      loom_launch_record_product_scale(module, user,
+                                       &summary->dequant_scale_loaded,
+                                       &summary->dequant_scale_constant);
+      continue;
+    }
+    switch (user->kind) {
+      case LOOM_OP_VECTOR_EXTRACT:
+      case LOOM_OP_VECTOR_SELECT:
+      case LOOM_OP_VECTOR_SPLAT:
+      case LOOM_OP_VECTOR_SPLATF:
+      case LOOM_OP_SCALAR_BITCAST:
+      case LOOM_OP_VECTOR_BITCAST:
+        loom_launch_record_scale_uses(
+            module, loom_op_const_results(user)[0], (uint8_t)(depth - 1),
+            summary);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+// Recognizes a dequantization pipeline at |op|: a value loaded in a packed
+// or integer representation, converted to float, and scaled. Three forms
+// end one: an integer-to-float conversion of a loaded value, a float
+// widening of a codebook lookup, and a decode whose result is already
+// float with its scale as an auxiliary operand.
+static void loom_launch_recognize_dequantization(
+    const loom_module_t* module, const loom_op_t* op, bool in_loop,
+    loom_kernel_body_summary_t* summary) {
+  if (op->result_count == 0 || op->operand_count == 0) {
+    return;
+  }
+  const loom_value_id_t decoded = loom_op_const_results(op)[0];
+  loom_value_id_t load = LOOM_VALUE_ID_INVALID;
+  bool packed = false;
+  if (loom_launch_is_integer_to_float(op) || op->kind == LOOM_OP_SCALAR_EXTF ||
+      op->kind == LOOM_OP_VECTOR_EXTF ||
+      op->kind == LOOM_OP_VECTOR_TABLE_LOOKUP) {
+    // A float widening only dequantizes what a codebook or a packed field
+    // produced; an f16 activation widened to f32 is a precision conversion.
+    const bool widening = op->kind == LOOM_OP_SCALAR_EXTF ||
+                          op->kind == LOOM_OP_VECTOR_EXTF;
+    const loom_value_id_t source =
+        op->kind == LOOM_OP_VECTOR_TABLE_LOOKUP
+            ? loom_vector_table_lookup_indices(op)
+            : loom_op_const_operands(op)[0];
+    if (!loom_launch_decoded_load(module, source,
+                                  LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &load,
+                                  &packed) ||
+        (widening && !packed)) {
+      return;
+    }
+  } else if (op->kind == LOOM_OP_VECTOR_DECODE) {
+    if (!loom_launch_is_float_typed(module, decoded) ||
+        !loom_launch_decoded_load(module, loom_vector_decode_payload(op),
+                                  LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &load,
+                                  &packed)) {
+      return;
+    }
+  } else {
+    return;
+  }
+  ++summary->dequant_pipelines;
+  summary->dequant_in_loop |= in_loop;
+  if (op->kind == LOOM_OP_VECTOR_DECODE) {
+    // The schema's scale and zero point stay visible as auxiliary operands.
+    const loom_value_slice_t auxiliary = loom_vector_decode_auxiliary(op);
+    for (uint16_t i = 0; i < auxiliary.count; ++i) {
+      loom_launch_classify_scale(module, auxiliary.values[i],
+                                 &summary->dequant_scale_loaded,
+                                 &summary->dequant_scale_constant);
+    }
+    return;
+  }
+  if (op->kind == LOOM_OP_VECTOR_TABLE_LOOKUP) {
+    return;
+  }
+  loom_launch_record_scale_uses(module, decoded,
+                                LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, summary);
+}
+
+// True for a float rounding or clamping operation, setting which.
+static bool loom_launch_is_round_or_clamp(const loom_op_t* op, bool* rounds,
+                                          bool* clamps) {
+  switch (op->kind) {
+    case LOOM_OP_SCALAR_ROUNDF:
+    case LOOM_OP_SCALAR_ROUNDEVENF:
+    case LOOM_OP_SCALAR_TRUNCF:
+    case LOOM_OP_SCALAR_CEILF:
+    case LOOM_OP_SCALAR_FLOORF:
+    case LOOM_OP_VECTOR_ROUNDF:
+    case LOOM_OP_VECTOR_ROUNDEVENF:
+    case LOOM_OP_VECTOR_TRUNCF:
+      *rounds = true;
+      return true;
+    case LOOM_OP_SCALAR_CLAMPF:
+    case LOOM_OP_VECTOR_CLAMPF:
+    case LOOM_OP_SCALAR_MINNUMF:
+    case LOOM_OP_SCALAR_MAXNUMF:
+    case LOOM_OP_VECTOR_MINNUMF:
+    case LOOM_OP_VECTOR_MAXNUMF:
+    case LOOM_OP_SCALAR_MINIMUMF:
+    case LOOM_OP_SCALAR_MAXIMUMF:
+    case LOOM_OP_VECTOR_MINIMUMF:
+    case LOOM_OP_VECTOR_MAXIMUMF:
+      *clamps = true;
+      return true;
+    default:
+      return false;
+  }
+}
+
+// True for an operation between the conversion and the store that clamps
+// the integer against a constant bound.
+static bool loom_launch_is_integer_clamp(const loom_module_t* module,
+                                         const loom_op_t* op) {
+  if (op->kind != LOOM_OP_SCALAR_MINSI && op->kind != LOOM_OP_SCALAR_MAXSI &&
+      op->kind != LOOM_OP_VECTOR_MINSI && op->kind != LOOM_OP_VECTOR_MAXSI) {
+    return false;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  bool constant = false;
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    const loom_value_t* bound = loom_module_value(module, operands[i]);
+    constant |= loom_launch_is_constant_value(
+        bound ? loom_launch_defining_op(bound) : NULL);
+  }
+  return constant;
+}
+
+// Walks |value| back from a store through the operations that narrow, pack
+// and clamp an integer, as far as the conversion that produced it: a
+// float-to-integer conversion, or an encode or table quantization of a
+// float value. Records a clamp and the packing on the way.
+static const loom_op_t* loom_launch_quantizing_conversion(
+    const loom_module_t* module, loom_value_id_t value, uint8_t depth,
+    bool* out_clamps, bool* out_packs) {
+  if (depth == 0 || value == LOOM_VALUE_ID_INVALID) {
+    return NULL;
+  }
+  const loom_value_t* definition = loom_module_value(module, value);
+  const loom_op_t* def =
+      definition ? loom_launch_defining_op(definition) : NULL;
+  if (!def || def->operand_count == 0) {
+    return NULL;
+  }
+  switch (def->kind) {
+    case LOOM_OP_SCALAR_FPTOSI:
+    case LOOM_OP_SCALAR_FPTOUI:
+    case LOOM_OP_VECTOR_FPTOSI:
+    case LOOM_OP_VECTOR_FPTOUI:
+      return def;
+    case LOOM_OP_VECTOR_ENCODE:
+    case LOOM_OP_VECTOR_TABLE_QUANTIZE:
+      if (loom_launch_is_float_typed(module, loom_op_const_operands(def)[0])) {
+        *out_packs = true;
+        return def;
+      }
+      *out_packs = true;
+      break;
+    case LOOM_OP_SCALAR_SHLI:
+    case LOOM_OP_SCALAR_SHRSI:
+    case LOOM_OP_SCALAR_SHRUI:
+    case LOOM_OP_SCALAR_ORI:
+    case LOOM_OP_SCALAR_ANDI:
+    case LOOM_OP_VECTOR_SHLI:
+    case LOOM_OP_VECTOR_ORI:
+    case LOOM_OP_VECTOR_ANDI:
+    case LOOM_OP_VECTOR_INSERT:
+    case LOOM_OP_VECTOR_CONCAT:
+    case LOOM_OP_VECTOR_BITPACK:
+    case LOOM_OP_SCALAR_TRUNCI:
+    case LOOM_OP_VECTOR_TRUNCI:
+      *out_packs = true;
+      break;
+    case LOOM_OP_SCALAR_EXTSI:
+    case LOOM_OP_SCALAR_EXTUI:
+    case LOOM_OP_VECTOR_EXTSI:
+    case LOOM_OP_VECTOR_EXTUI:
+    case LOOM_OP_SCALAR_BITCAST:
+    case LOOM_OP_VECTOR_BITCAST:
+      break;
+    case LOOM_OP_SCALAR_MINSI:
+    case LOOM_OP_SCALAR_MAXSI:
+    case LOOM_OP_VECTOR_MINSI:
+    case LOOM_OP_VECTOR_MAXSI:
+      if (!loom_launch_is_integer_clamp(module, def)) {
+        return NULL;
+      }
+      *out_clamps = true;
+      break;
+    default:
+      return NULL;
+  }
+  const loom_value_id_t* operands = loom_op_const_operands(def);
+  for (uint16_t i = 0; i < def->operand_count; ++i) {
+    const loom_op_t* conversion = loom_launch_quantizing_conversion(
+        module, operands[i], (uint8_t)(depth - 1), out_clamps, out_packs);
+    if (conversion != NULL) {
+      return conversion;
+    }
+  }
+  return NULL;
+}
+
+// Recognizes a quantization pipeline at |op|, a store to a parameter of a
+// value narrowed from float: the scale the float value carried before a
+// rounding, a clamp and the narrowing. An encode carries its scale as an
+// auxiliary operand; a conversion with no scale behind it is plain.
+static void loom_launch_recognize_quantization(
+    const loom_module_t* module, const loom_op_t* op,
+    loom_kernel_body_summary_t* summary) {
+  const loom_value_id_t stored = loom_view_store_isa(op)
+                                     ? loom_view_store_value(op)
+                                     : loom_vector_store_value(op);
+  bool clamps = false, packs = false;
+  const loom_op_t* conversion = loom_launch_quantizing_conversion(
+      module, stored, LOOM_KERNEL_LAUNCH_GRAPH_HASH_DEPTH, &clamps, &packs);
+  if (conversion == NULL) {
+    return;
+  }
+  const bool encodes = conversion->kind == LOOM_OP_VECTOR_ENCODE ||
+                       conversion->kind == LOOM_OP_VECTOR_TABLE_QUANTIZE;
+  // Rounding and clamping precede the narrowing on the float side; the
+  // scale lies behind them.
+  const loom_op_t* scaled = NULL;
+  loom_value_id_t value = loom_op_const_operands(conversion)[0];
+  for (uint8_t steps = 0; steps < 4; ++steps) {
+    scaled = loom_launch_defining_op(loom_module_value(module, value));
+    if (scaled == NULL || scaled->operand_count == 0) {
+      return;
+    }
+    bool rounds = false;
+    if (!loom_launch_is_round_or_clamp(scaled, &rounds, &clamps)) {
+      break;
+    }
+    summary->quant_rounds |= rounds;
+    value = loom_op_const_operands(scaled)[0];
+  }
+  bool loaded = false, constant = false;
+  if (scaled->operand_count == 2 &&
+      (loom_scalar_mulf_isa(scaled) || loom_vector_mulf_isa(scaled))) {
+    loom_launch_record_product_scale(module, scaled, &loaded, &constant);
+  } else if (encodes && conversion->operand_count > 2) {
+    // The encode's scale and amax stay visible as auxiliary operands,
+    // behind its source and its schema.
+    for (uint16_t i = 2; i < conversion->operand_count; ++i) {
+      loom_launch_classify_scale(module, loom_op_const_operands(conversion)[i],
+                                 &loaded, &constant);
+      if (loaded || constant) {
+        break;
+      }
+    }
+    constant = !loaded;
+  } else {
+    // A narrowing without a scale is a plain conversion.
+    return;
+  }
+  ++summary->quant_pipelines;
+  summary->quant_clamps |= clamps;
+  summary->quant_packs |= packs;
+  summary->quant_scale_loaded |= loaded;
+  summary->quant_scale_constant |= constant;
 }
 
 static bool loom_kernel_launch_graph_op_is_atomic(const loom_op_t* op) {
@@ -2309,7 +2855,8 @@ static iree_status_t loom_kernel_launch_graph_summarize_region(
           context->input_recorded = true;
         }
       }
-      loom_launch_record_structure(module, op, summary);
+      loom_launch_record_structure(module, op, body_block,
+                                   context->loop_depth > 0, summary);
       ++summary->operation_count;
       // The structural identity sums each op's canonical hash, so the order
       // of independent definitions does not matter while the dataflow, the
@@ -2502,16 +3049,16 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
       out_summary->has_recurrent_update = true;
     }
   }
+  const bool quantized = out_summary->dequant_pipelines != 0 ||
+                         out_summary->quant_pipelines != 0;
   if (out_summary->has_matrix_operations) {
-    if (out_summary->quantization_ops != 0 ||
-        out_summary->dequantization_ops != 0) {
+    if (quantized) {
       out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION;
     } else {
       out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_TILED_MATRIX;
     }
   } else if (out_summary->packed_dots || out_summary->dots) {
-    if (out_summary->quantization_ops != 0 ||
-        out_summary->dequantization_ops != 0) {
+    if (quantized) {
       out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION;
     } else if (out_summary->packed_dots) {
       out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_PACKED_DOT;
@@ -2541,7 +3088,15 @@ static iree_status_t loom_kernel_launch_graph_summarize_kernel_body(
   } else if (out_summary->normalizations) {
     out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_NORMALIZATION;
   } else if (out_summary->has_loop_contraction) {
-    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
+    out_summary->idiom =
+        quantized ? LOOM_KERNEL_BODY_IDIOM_QUANTIZED_CONTRACTION
+                  : LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
+  } else if (out_summary->dequant_pipelines != 0 &&
+             out_summary->quant_pipelines == 0) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION;
+  } else if (out_summary->quant_pipelines != 0 &&
+             out_summary->dequant_pipelines == 0) {
+    out_summary->idiom = LOOM_KERNEL_BODY_IDIOM_QUANTIZATION;
   } else if (!out_summary->has_opaque_memory &&
              (out_summary->stores || out_summary->has_vector_memory ||
               out_summary->workgroup_id_axes_mask != 0 ||

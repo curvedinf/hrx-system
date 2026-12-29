@@ -105,13 +105,55 @@ static iree_string_view_t loom_launch_fusion_describe_contraction(
   return iree_make_string_view(copy, spelled.size);
 }
 
+// The spelling of a pipeline's scale: loaded, constant or both.
+static const char* loom_launch_fusion_scale_name(bool loaded,
+                                                 bool constant) {
+  if (loaded && constant) {
+    return "loaded,constant";
+  }
+  if (loaded) {
+    return "loaded";
+  }
+  return constant ? "constant" : "none";
+}
+
+// Describes a body's quantization pipelines; empty when it has none.
+static iree_string_view_t loom_launch_fusion_describe_quantization(
+    const loom_kernel_body_summary_t* body, iree_arena_allocator_t* arena) {
+  if (body->dequant_pipelines == 0 && body->quant_pipelines == 0) {
+    return iree_string_view_empty();
+  }
+  char text[160];
+  iree_snprintf(text, sizeof(text),
+                "dequant=%" PRIu64 " scale=%s%s quant=%" PRIu64
+                " scale=%s%s%s%s",
+                (uint64_t)body->dequant_pipelines,
+                loom_launch_fusion_scale_name(body->dequant_scale_loaded,
+                                              body->dequant_scale_constant),
+                body->dequant_in_loop ? " in_loop" : "",
+                (uint64_t)body->quant_pipelines,
+                loom_launch_fusion_scale_name(body->quant_scale_loaded,
+                                              body->quant_scale_constant),
+                body->quant_rounds ? " rounds" : "",
+                body->quant_clamps ? " clamps" : "",
+                body->quant_packs ? " packs" : "");
+  const iree_string_view_t spelled = iree_make_cstring_view(text);
+  char* copy = NULL;
+  if (!iree_status_is_ok(iree_arena_allocate_array(
+          arena, spelled.size + 1, sizeof(char), (void**)&copy))) {
+    return iree_string_view_empty();
+  }
+  memcpy(copy, spelled.data, spelled.size + 1);
+  return iree_make_string_view(copy, spelled.size);
+}
+
 static iree_status_t loom_launch_fusion_report_candidate(
     loom_pass_t* pass, const loom_kernel_launch_site_t* first,
     const loom_kernel_launch_site_t* second,
     const loom_kernel_launch_fusion_candidate_t* candidate,
     iree_string_view_t outcome,
     const loom_kernel_fusion_decision_t* decision) {
-  const loom_pass_report_detail_field_t fields[] = {
+  const loom_pass_report_detail_field_t base_fields[] = {
       loom_pass_report_detail_string_field(
           IREE_SV("kind"), loom_kernel_fusion_kind_name(candidate->kind)),
       loom_pass_report_detail_string_field(
@@ -149,8 +191,23 @@ static iree_status_t loom_launch_fusion_report_candidate(
           candidate->shared_projection ? IREE_SV("true") : IREE_SV("false")),
       loom_pass_report_detail_string_field(IREE_SV("outcome"), outcome),
   };
+  // The quantization pipelines follow the outcome, and only when either body
+  // has one, so that every other row reads as it did.
+  loom_pass_report_detail_field_t fields[IREE_ARRAYSIZE(base_fields) + 2];
+  memcpy(fields, base_fields, sizeof(base_fields));
+  size_t field_count = IREE_ARRAYSIZE(base_fields);
+  const iree_string_view_t first_quantization =
+      loom_launch_fusion_describe_quantization(&first->body, pass->arena);
+  const iree_string_view_t second_quantization =
+      loom_launch_fusion_describe_quantization(&second->body, pass->arena);
+  if (first_quantization.size != 0 || second_quantization.size != 0) {
+    fields[field_count++] = loom_pass_report_detail_string_field(
+        IREE_SV("first_quantization"), first_quantization);
+    fields[field_count++] = loom_pass_report_detail_string_field(
+        IREE_SV("second_quantization"), second_quantization);
+  }
   return loom_pass_report_append_detail(pass, IREE_SV("launch-fusion"), fields,
-                                        IREE_ARRAYSIZE(fields));
+                                        field_count);
 }
 
 static iree_status_t loom_launch_fusion_reserve_symbol(

@@ -400,6 +400,15 @@ uint64_t loom_kernel_fusion_pair_structural_hash(
   return hash;
 }
 
+// The idioms whose bodies work one row or lane at a time without a
+// reduction: they pair with one another as a row-elementwise chain.
+static bool loom_kernel_fusion_is_row_class(loom_kernel_body_idiom_t idiom) {
+  return idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
+         idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
+         idiom == LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION ||
+         idiom == LOOM_KERNEL_BODY_IDIOM_QUANTIZATION;
+}
+
 loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
     const loom_kernel_body_summary_t* first,
     const loom_kernel_body_summary_t* second,
@@ -408,7 +417,14 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   if (first == NULL || second == NULL) {
     return LOOM_KERNEL_FUSION_MATCH_UNKNOWN;
   }
-  if (first->has_matrix_operations || second->has_matrix_operations) {
+  // A contraction that decodes its weights is a quantized contraction, so
+  // the flag rather than the idiom says that a body holds a contraction.
+  const bool first_contraction = first->has_loop_contraction;
+  const bool second_contraction = second->has_loop_contraction;
+  // Matrix operations keep their tiled match even when the body's loop
+  // contracts.
+  if ((first->has_matrix_operations || second->has_matrix_operations) &&
+      !first_contraction && !second_contraction) {
     return LOOM_KERNEL_FUSION_MATCH_TILED_CHAIN;
   }
   if (first->idiom == LOOM_KERNEL_BODY_IDIOM_PACKED_DOT ||
@@ -430,10 +446,6 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   // Two contractions form their own chain. Beside another row-class body a
   // contraction pairs as a row-elementwise body does, so a projection and
   // its epilogue keep the match they had before contractions were told apart.
-  const bool first_contraction =
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
-  const bool second_contraction =
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION;
   if (first_contraction && second_contraction) {
     return LOOM_KERNEL_FUSION_MATCH_LOOP_CONTRACTION_CHAIN;
   }
@@ -443,25 +455,21 @@ loom_kernel_fusion_match_t loom_kernel_fusion_match_bodies(
   const bool second_reduction =
       second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_REDUCTION ||
       second->reductions != 0;
+  // A decode or a quantization epilogue works per row as an elementwise
+  // body does, and pairs with any row-class body the same way.
   const bool first_row =
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-      first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT || first_contraction ||
+      loom_kernel_fusion_is_row_class(first->idiom) || first_contraction ||
       first_reduction;
   const bool second_row =
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-      second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
-      second_contraction || second_reduction;
+      loom_kernel_fusion_is_row_class(second->idiom) || second_contraction ||
+      second_reduction;
   if (first_reduction || second_reduction) {
     if (first_row && second_row) {
       return LOOM_KERNEL_FUSION_MATCH_ROW_REDUCTION_EPILOGUE;
     }
   }
-  if ((first->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-       first->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
-       first_contraction) &&
-      (second->idiom == LOOM_KERNEL_BODY_IDIOM_ROW_ELEMENTWISE ||
-       second->idiom == LOOM_KERNEL_BODY_IDIOM_RECURRENT ||
-       second_contraction)) {
+  if ((loom_kernel_fusion_is_row_class(first->idiom) || first_contraction) &&
+      (loom_kernel_fusion_is_row_class(second->idiom) || second_contraction)) {
     return LOOM_KERNEL_FUSION_MATCH_ROW_ELEMENTWISE_CHAIN;
   }
   if (first_row || second_row) {
@@ -1017,6 +1025,10 @@ iree_string_view_t loom_kernel_fusion_idiom_name(
       return IREE_SV("collective");
     case LOOM_KERNEL_BODY_IDIOM_LOOP_CONTRACTION:
       return IREE_SV("loop-contraction");
+    case LOOM_KERNEL_BODY_IDIOM_DEQUANTIZATION:
+      return IREE_SV("dequantization");
+    case LOOM_KERNEL_BODY_IDIOM_QUANTIZATION:
+      return IREE_SV("quantization");
     default:
       return IREE_SV("unknown");
   }

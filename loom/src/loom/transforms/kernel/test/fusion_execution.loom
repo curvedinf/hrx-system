@@ -1498,6 +1498,122 @@ check.scenario @reverse_permute_execution {
   check.return
 }
 
+kernel.def @decode_fields() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  vector.store %scaled_fields, %mid_view[%base] : vector<4xf32>, view<256xf32>
+  kernel.return
+}
+
+kernel.def @quantize_epilogue() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %inv = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %out_view = buffer.view %out[%zero] : buffer -> view<256xi8>
+  %base = index.mul %lane, %four : index
+  %inv_v = vector.splat %inv : vector<4xf32>
+  %c127_v = vector.splat %c127 : vector<4xf32>
+  %cneg_v = vector.splat %cneg : vector<4xf32>
+  %vals = vector.load %mid_view[%base] : view<256xf32> -> vector<4xf32>
+  %scaled = vector.mulf %vals, %inv_v : vector<4xf32>
+  %rounded = vector.roundevenf %scaled : vector<4xf32>
+  %clamped_lo = vector.maximumf %rounded, %cneg_v : vector<4xf32>
+  %clamped = vector.minimumf %clamped_lo, %c127_v : vector<4xf32>
+  %ints = vector.fptosi %clamped : vector<4xf32> to vector<4xi32>
+  %narrow = vector.trunci %ints : vector<4xi32> to vector<4xi8>
+  vector.store %narrow, %out_view[%base] : vector<4xi8>, view<256xi8>
+  kernel.return
+}
+
+// A decode of packed signed bytes to scaled floats, then an epilogue that
+// doubles, rounds, clamps and narrows them for a byte store. The epilogue's
+// floats arrive from the decode's registers.
+command.def public @decode_then_quantize() launch(%fields: buffer, %scales: buffer, %mid: buffer, %out: buffer) {
+  %nf, %ns, %nm, %no = buffer.assume.noalias %fields, %scales, %mid, %out : buffer, buffer, buffer, buffer
+  kernel.launch @decode_fields(%nf, %ns, %nm) : (buffer, buffer, buffer)
+  kernel.launch @quantize_epilogue(%nm, %no) : (buffer, buffer)
+  command.return
+}
+
+func.def @expected_decode_then_quantize(%fields: buffer, %scales: buffer, %mid: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c64 = index.constant 64 : index
+  %c4 = index.constant 4 : index
+  %c1 = index.constant 1 : index
+  %eight = scalar.constant 8 : i32
+  %two = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %fields_v = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scales_v = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %mid_v = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %out_v = buffer.view %out[%zero] : buffer -> view<256xi8>
+  scf.for %lane = [%c0 to %c64 step %c1] {
+    %packed = view.load %fields_v[%lane] : view<64xi32> -> i32
+    %scale16 = view.load %scales_v[%lane] : view<64xf16> -> f16
+    %scale = scalar.extf %scale16 : f16 to f32
+    scf.for %i = [%c0 to %c4 step %c1] {
+      %lane4 = index.mul %lane, %c4 : index
+      %e = index.add %lane4, %i : index
+      %i32 = index.cast %i : index to i32
+      %shift = scalar.muli %i32, %eight : i32
+      %shifted = scalar.shrsi %packed, %shift : i32
+      %byte = scalar.trunci %shifted : i32 to i8
+      %signed = scalar.extsi %byte : i8 to i32
+      %field = scalar.sitofp %signed : i32 to f32
+      %scaled = scalar.mulf %field, %scale : f32
+      view.store %scaled, %mid_v[%e] : f32, view<256xf32>
+      %doubled = scalar.mulf %scaled, %two : f32
+      %rounded = scalar.roundevenf %doubled : f32
+      %lo = scalar.maximumf %rounded, %cneg : f32
+      %clamped = scalar.minimumf %lo, %c127 : f32
+      %ints = scalar.fptosi %clamped : f32 to i32
+      %narrow = scalar.trunci %ints : i32 to i8
+      view.store %narrow, %out_v[%e] : i8, view<256xi8>
+    }
+  }
+  func.return
+}
+
+check.scenario @decode_then_quantize_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %fields = check.generate.iota offset(-32) step(16843009) : tensor<64xi32>
+    %scales = check.generate.iota offset(0.5) step(0.25) : tensor<64xf16>
+    %mid = check.generate.fill value(-1.0) : tensor<256xf32>
+    %out = check.generate.fill value(-1) : tensor<256xi8>
+    check.compare<@decode_then_quantize, @expected_decode_then_quantize>(%fields, %scales, %mid, %out) : (tensor<64xi32>, tensor<64xf16>, tensor<256xf32>, tensor<256xi8>) -> () {
+      check.expect.bitwise actual(%mid) expected(%mid) : tensor<256xf32>
+      check.expect.bitwise actual(%out) expected(%out) : tensor<256xi8>
+    }
+  }
+  check.return
+}
+
 check.scenario @offset_argument {
   check.trial[2](%trial: index, %entropy: check.entropy) {
     %mid = check.generate.iota offset(1000) step(1) : tensor<256xi32>

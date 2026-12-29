@@ -1,0 +1,609 @@
+// RUN: with-checks pass-report launch-fusion
+
+// A dot over packed signed bytes, scaled from f16: the smallest checked
+// benchmark's body. Quantization was recognized by counting conversion
+// operations, so any float widening made a body quantized and no loop
+// contraction ever was. Pipelines are now followed as dataflow: a value
+// loaded in a packed or integer representation, converted to float, and
+// the scale it multiplies. The row names the pipelines after the outcome,
+// and only when a body has one.
+
+kernel.def @packed_dot() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %rhs: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %rhs_view = buffer.view %rhs[%zero] : buffer -> view<256xf32>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %rhs_base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %rhs_values = vector.load %rhs_view[%rhs_base] : view<256xf32> -> vector<4xf32>
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %scaled_fields, %rhs_values, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @packed_dot_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %rhs: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %rhs_view = buffer.view %rhs[%zero] : buffer -> view<256xf32>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %rhs_base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %rhs_values = vector.load %rhs_view[%rhs_base] : view<256xf32> -> vector<4xf32>
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %scaled_fields, %rhs_values, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @pair() launch(%f: buffer, %s: buffer, %r: buffer, %o1: buffer, %o2: buffer) {
+  %nf, %ns, %nr, %no1, %no2 = buffer.assume.noalias %f, %s, %r, %o1, %o2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @packed_dot(%nf, %ns, %nr, %no1) : (buffer, buffer, buffer, buffer)
+  kernel.launch @packed_dot_again(%nf, %ns, %nr, %no2) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"quantized-contraction","second_idiom":"quantized-contraction"*
+CHECK: *"outcome":"fused","first_quantization":"dequant=1 scale=loaded quant=0 scale=none","second_quantization":"dequant=1 scale=loaded quant=0 scale=none"*
+
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+// Control: the same dot over f16 values widened to f32 is a precision
+// conversion, not a quantization, and the row carries no pipeline.
+
+kernel.def @f16_dot() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %wt: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %act_view = buffer.view %act[%zero] : buffer -> view<256xf16>
+  %w_view = buffer.view %wt[%zero] : buffer -> view<256xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %base = index.mul %lane, %four : index
+  %a = vector.load %act_view[%base] : view<256xf16> -> vector<4xf16>
+  %wv = vector.load %w_view[%base] : view<256xf16> -> vector<4xf16>
+  %af = vector.extf %a : vector<4xf16> to vector<4xf32>
+  %wf = vector.extf %wv : vector<4xf16> to vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %af, %wf, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @f16_dot_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%act: buffer, %wt: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %act_view = buffer.view %act[%zero] : buffer -> view<256xf16>
+  %w_view = buffer.view %wt[%zero] : buffer -> view<256xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %base = index.mul %lane, %four : index
+  %a = vector.load %act_view[%base] : view<256xf16> -> vector<4xf16>
+  %wv = vector.load %w_view[%base] : view<256xf16> -> vector<4xf16>
+  %af = vector.extf %a : vector<4xf16> to vector<4xf32>
+  %wf = vector.extf %wv : vector<4xf16> to vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %af, %wf, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @pair() launch(%a: buffer, %w: buffer, %o1: buffer, %o2: buffer) {
+  %na, %nw, %no1, %no2 = buffer.assume.noalias %a, %w, %o1, %o2 : buffer, buffer, buffer, buffer
+  kernel.launch @f16_dot(%na, %nw, %no1) : (buffer, buffer, buffer)
+  kernel.launch @f16_dot_again(%na, %nw, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"dot","second_idiom":"dot","match":"dot-chain"*
+CHECK-NOT: *quantization":"
+
+// ====
+// RUN: with-checks emit command-program @pair report
+
+// The packed pair fuses as two identical bodies: one dispatch, every load
+// shared, nothing transient.
+
+kernel.def @packed_dot() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %rhs: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %rhs_view = buffer.view %rhs[%zero] : buffer -> view<256xf32>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %rhs_base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %rhs_values = vector.load %rhs_view[%rhs_base] : view<256xf32> -> vector<4xf32>
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %scaled_fields, %rhs_values, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @packed_dot_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %rhs: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %rhs_view = buffer.view %rhs[%zero] : buffer -> view<256xf32>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xf32>
+  %rhs_base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %rhs_values = vector.load %rhs_view[%rhs_base] : view<256xf32> -> vector<4xf32>
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  %dot_initial = scalar.constant 0.0 : f32
+  %dot = vector.dotf %scaled_fields, %rhs_values, %dot_initial : vector<4xf32>, vector<4xf32>, f32
+  view.store %dot, %output_view[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+command.def public @pair() launch(%f: buffer, %s: buffer, %r: buffer, %o1: buffer, %o2: buffer) {
+  %nf, %ns, %nr, %no1, %no2 = buffer.assume.noalias %f, %s, %r, %o1, %o2 : buffer, buffer, buffer, buffer, buffer
+  kernel.launch @packed_dot(%nf, %ns, %nr, %no1) : (buffer, buffer, buffer, buffer)
+  kernel.launch @packed_dot_again(%nf, %ns, %nr, %no2) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=horizontal reason=none first_idiom=quantized-contraction second_idiom=quantized-contraction * fused=true * exchange=4 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+// A decode whose result is already float carries its scale as an
+// auxiliary operand; a loaded scale reads as loaded. The bodies are
+// elementwise per lane and pair as a row chain.
+
+kernel.def @decode_fields_op() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%payload: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %payload_view = buffer.view %payload[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<256xf16>
+  %base = index.mul %lane, %four : index
+  %schema = encoding.define #encoding.operand<element_format=i8, payload_elements=4, payload_packing=dense_lanes> : encoding<schema>
+  %packed = vector.load %payload_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %scale_v = vector.splat %scale : vector<1xf16>
+  %decoded = vector.decode %packed using %schema {scale = %scale_v : vector<1xf16>} : vector<1xi32>, encoding<schema> -> vector<4xf16>
+  vector.store %decoded, %output_view[%base] : vector<4xf16>, view<256xf16>
+  kernel.return
+}
+
+kernel.def @decode_fields_op_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%payload: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %payload_view = buffer.view %payload[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<256xf16>
+  %base = index.mul %lane, %four : index
+  %schema = encoding.define #encoding.operand<element_format=i8, payload_elements=4, payload_packing=dense_lanes> : encoding<schema>
+  %packed = vector.load %payload_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %scale_v = vector.splat %scale : vector<1xf16>
+  %decoded = vector.decode %packed using %schema {scale = %scale_v : vector<1xf16>} : vector<1xi32>, encoding<schema> -> vector<4xf16>
+  vector.store %decoded, %output_view[%base] : vector<4xf16>, view<256xf16>
+  kernel.return
+}
+
+command.def public @pair() launch(%p: buffer, %s: buffer, %o1: buffer, %o2: buffer) {
+  %np, %ns, %no1, %no2 = buffer.assume.noalias %p, %s, %o1, %o2 : buffer, buffer, buffer, buffer
+  kernel.launch @decode_fields_op(%np, %ns, %no1) : (buffer, buffer, buffer)
+  kernel.launch @decode_fields_op_again(%np, %ns, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"dequantization","second_idiom":"dequantization","match":"row-elementwise-chain"*
+CHECK: *"outcome":"fused","first_quantization":"dequant=1 scale=loaded quant=0 scale=none","second_quantization":"dequant=1 scale=loaded quant=0 scale=none"*
+
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+// An encode of float lanes is a quantization pipeline on its own: packed
+// for the store, scaled by its auxiliary operand.
+
+kernel.def @encode_fields() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%values: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %value_view = buffer.view %values[%zero] : buffer -> view<256xf32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %base = index.mul %lane, %four : index
+  %schema = encoding.define #encoding.operand<element_format=i8, payload_elements=4, payload_packing=dense_lanes> : encoding<schema>
+  %vals = vector.load %value_view[%base] : view<256xf32> -> vector<4xf32>
+  %scale = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %scale_v = vector.splat %scale : vector<1xf16>
+  %encoded = vector.encode %vals using %schema {scale = %scale_v : vector<1xf16>} : vector<4xf32>, encoding<schema> -> vector<1xi32>
+  vector.store %encoded, %output_view[%lane] : vector<1xi32>, view<64xi32>
+  kernel.return
+}
+
+kernel.def @encode_fields_again() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%values: buffer, %scales: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %value_view = buffer.view %values[%zero] : buffer -> view<256xf32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %output_view = buffer.view %output[%zero] : buffer -> view<64xi32>
+  %base = index.mul %lane, %four : index
+  %schema = encoding.define #encoding.operand<element_format=i8, payload_elements=4, payload_packing=dense_lanes> : encoding<schema>
+  %vals = vector.load %value_view[%base] : view<256xf32> -> vector<4xf32>
+  %scale = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %scale_v = vector.splat %scale : vector<1xf16>
+  %encoded = vector.encode %vals using %schema {scale = %scale_v : vector<1xf16>} : vector<4xf32>, encoding<schema> -> vector<1xi32>
+  vector.store %encoded, %output_view[%lane] : vector<1xi32>, view<64xi32>
+  kernel.return
+}
+
+command.def public @pair() launch(%v: buffer, %s: buffer, %o1: buffer, %o2: buffer) {
+  %nv, %ns, %no1, %no2 = buffer.assume.noalias %v, %s, %o1, %o2 : buffer, buffer, buffer, buffer
+  kernel.launch @encode_fields(%nv, %ns, %no1) : (buffer, buffer, buffer)
+  kernel.launch @encode_fields_again(%nv, %ns, %no2) : (buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"quantization","second_idiom":"quantization","match":"row-elementwise-chain"*
+CHECK: *"outcome":"fused","first_quantization":"dequant=0 scale=none quant=1 scale=loaded packs","second_quantization":"dequant=0 scale=none quant=1 scale=loaded packs"*
+
+// ====
+// RUN: with-checks emit command-program @decode_then_quantize report
+
+// A decode writing floats, then an epilogue that scales them by a
+// constant, rounds to nearest even, clamps to the signed byte range and
+// narrows for its store. The epilogue reads its floats from the decode's
+// registers: one dispatch, nothing transient.
+
+kernel.def @decode_fields() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  vector.store %scaled_fields, %mid_view[%base] : vector<4xf32>, view<256xf32>
+  kernel.return
+}
+
+kernel.def @quantize_epilogue() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %inv = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %out_view = buffer.view %out[%zero] : buffer -> view<256xi8>
+  %base = index.mul %lane, %four : index
+  %inv_v = vector.splat %inv : vector<4xf32>
+  %c127_v = vector.splat %c127 : vector<4xf32>
+  %cneg_v = vector.splat %cneg : vector<4xf32>
+  %vals = vector.load %mid_view[%base] : view<256xf32> -> vector<4xf32>
+  %scaled = vector.mulf %vals, %inv_v : vector<4xf32>
+  %rounded = vector.roundevenf %scaled : vector<4xf32>
+  %clamped_lo = vector.maximumf %rounded, %cneg_v : vector<4xf32>
+  %clamped = vector.minimumf %clamped_lo, %c127_v : vector<4xf32>
+  %ints = vector.fptosi %clamped : vector<4xf32> to vector<4xi32>
+  %narrow = vector.trunci %ints : vector<4xi32> to vector<4xi8>
+  vector.store %narrow, %out_view[%base] : vector<4xi8>, view<256xi8>
+  kernel.return
+}
+
+command.def public @decode_then_quantize() launch(%fields: buffer, %scales: buffer, %mid: buffer, %out: buffer) {
+  %nf, %ns, %nm, %no = buffer.assume.noalias %fields, %scales, %mid, %out : buffer, buffer, buffer, buffer
+  kernel.launch @decode_fields(%nf, %ns, %nm) : (buffer, buffer, buffer)
+  kernel.launch @quantize_epilogue(%nm, %no) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *fusion_row[*] kind=vertical reason=none first_idiom=dequantization second_idiom=quantization match=row-elementwise-chain * fused=true * exchange=5 *
+CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+CHECK: *transient: none*
+
+// ====
+// RUN: pass launch-fusion
+
+// The fused body: the decode's scaled fields go to the epilogue's
+// arithmetic without a store or a load between them.
+
+kernel.def @decode_fields() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  vector.store %scaled_fields, %mid_view[%base] : vector<4xf32>, view<256xf32>
+  kernel.return
+}
+
+kernel.def @quantize_epilogue() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %inv = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %out_view = buffer.view %out[%zero] : buffer -> view<256xi8>
+  %base = index.mul %lane, %four : index
+  %inv_v = vector.splat %inv : vector<4xf32>
+  %c127_v = vector.splat %c127 : vector<4xf32>
+  %cneg_v = vector.splat %cneg : vector<4xf32>
+  %vals = vector.load %mid_view[%base] : view<256xf32> -> vector<4xf32>
+  %scaled = vector.mulf %vals, %inv_v : vector<4xf32>
+  %rounded = vector.roundevenf %scaled : vector<4xf32>
+  %clamped_lo = vector.maximumf %rounded, %cneg_v : vector<4xf32>
+  %clamped = vector.minimumf %clamped_lo, %c127_v : vector<4xf32>
+  %ints = vector.fptosi %clamped : vector<4xf32> to vector<4xi32>
+  %narrow = vector.trunci %ints : vector<4xi32> to vector<4xi8>
+  vector.store %narrow, %out_view[%base] : vector<4xi8>, view<256xi8>
+  kernel.return
+}
+
+command.def public @decode_then_quantize() launch(%fields: buffer, %scales: buffer, %mid: buffer, %out: buffer) {
+  %nf, %ns, %nm, %no = buffer.assume.noalias %fields, %scales, %mid, %out : buffer, buffer, buffer, buffer
+  kernel.launch @decode_fields(%nf, %ns, %nm) : (buffer, buffer, buffer)
+  kernel.launch @quantize_epilogue(%nm, %no) : (buffer, buffer)
+  command.return
+}
+
+// ----
+kernel.def @decode_fields() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%fields: buffer, %scales: buffer, %mid: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %fields[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %scales[%zero] : buffer -> view<64xf16>
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  vector.store %scaled_fields, %mid_view[%base] : vector<4xf32>, view<256xf32>
+  kernel.return
+}
+
+kernel.def @quantize_epilogue() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%mid: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %inv = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %mid_view = buffer.view %mid[%zero] : buffer -> view<256xf32>
+  %out_view = buffer.view %out[%zero] : buffer -> view<256xi8>
+  %base = index.mul %lane, %four : index
+  %inv_v = vector.splat %inv : vector<4xf32>
+  %c127_v = vector.splat %c127 : vector<4xf32>
+  %cneg_v = vector.splat %cneg : vector<4xf32>
+  %vals = vector.load %mid_view[%base] : view<256xf32> -> vector<4xf32>
+  %scaled = vector.mulf %vals, %inv_v : vector<4xf32>
+  %rounded = vector.roundevenf %scaled : vector<4xf32>
+  %clamped_lo = vector.maximumf %rounded, %cneg_v : vector<4xf32>
+  %clamped = vector.minimumf %clamped_lo, %c127_v : vector<4xf32>
+  %ints = vector.fptosi %clamped : vector<4xf32> to vector<4xi32>
+  %narrow = vector.trunci %ints : vector<4xi32> to vector<4xi8>
+  vector.store %narrow, %out_view[%base] : vector<4xi8>, view<256xi8>
+  kernel.return
+}
+
+command.def public @decode_then_quantize() launch(%fields: buffer, %scales: buffer, %mid: buffer, %out: buffer) {
+  %nf, %ns, %nm, %no = buffer.assume.noalias %fields, %scales, %mid, %out : buffer, buffer, buffer, buffer
+  kernel.launch @__launch_fusion_0(%nf, %ns, %nm, %no) : (buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def @__launch_fusion_0() {
+  %55 = index.constant 1 : index
+  %56 = index.constant 1 : index
+  %57 = index.constant 1 : index
+  %58 = index.constant 64 : index
+  %59 = index.constant 1 : index
+  %60 = index.constant 1 : index
+  kernel.launch.config workgroups(%55, %56, %57) workgroup_size(%58, %59, %60) : index
+} launch(%50: buffer, %51: buffer, %52: buffer, %54: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %four = index.constant 4 : index
+  %field_view = buffer.view %50[%zero] : buffer -> view<64xi32>
+  %scale_view = buffer.view %51[%zero] : buffer -> view<64xf16>
+  %mid_view = buffer.view %52[%zero] : buffer -> view<256xf32>
+  %base = index.mul %lane, %four : index
+  %packed = vector.load %field_view[%lane] : view<64xi32> -> vector<1xi32>
+  %scale_f16 = view.load %scale_view[%lane] : view<64xf16> -> f16
+  %field_i32 = vector.bitunpacks<8> %packed : vector<1xi32> -> vector<4xi32>
+  %field_f32 = vector.sitofp %field_i32 : vector<4xi32> to vector<4xf32>
+  %scale_f32 = scalar.extf %scale_f16 : f16 to f32
+  %scale_vector = vector.splat %scale_f32 : vector<4xf32>
+  %scaled_fields = vector.mulf %field_f32, %scale_vector : vector<4xf32>
+  vector.store %scaled_fields, %mid_view[%base] : vector<4xf32>, view<256xf32>
+  %inv = scalar.constant 2.0 : f32
+  %c127 = scalar.constant 127.0 : f32
+  %cneg = scalar.constant -128.0 : f32
+  %out_view = buffer.view %54[%zero] : buffer -> view<256xi8>
+  %inv_v = vector.splat %inv : vector<4xf32>
+  %c127_v = vector.splat %c127 : vector<4xf32>
+  %cneg_v = vector.splat %cneg : vector<4xf32>
+  %scaled = vector.mulf %scaled_fields, %inv_v : vector<4xf32>
+  %rounded = vector.roundevenf %scaled : vector<4xf32>
+  %clamped_lo = vector.maximumf %rounded, %cneg_v : vector<4xf32>
+  %clamped = vector.minimumf %clamped_lo, %c127_v : vector<4xf32>
+  %ints = vector.fptosi %clamped : vector<4xf32> to vector<4xi32>
+  %narrow = vector.trunci %ints : vector<4xi32> to vector<4xi8>
+  vector.store %narrow, %out_view[%base] : vector<4xi8>, view<256xi8>
+  kernel.return
+}
+
+// ====
+// RUN: with-checks pass-report launch-fusion
+
+// Control: a float widening of a loaded f16 value and a narrowing of a
+// loaded float without a scale are plain conversions. Neither is a
+// pipeline, and the row carries none.
+
+kernel.def @widen() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%in: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %in[%zero] : buffer -> view<64xf16>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf16> -> f16
+  %w = scalar.extf %v : f16 to f32
+  view.store %w, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @truncate() {
+  %one = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%in: buffer, %out: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %in[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %out[%zero] : buffer -> view<64xi8>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %i = scalar.fptosi %v : f32 to i32
+  %n = scalar.trunci %i : i32 to i8
+  view.store %n, %dst[%lane] : i8, view<64xi8>
+  kernel.return
+}
+
+command.def public @plain_pair() launch(%a: buffer, %b: buffer, %c: buffer, %d: buffer) {
+  %na, %nb, %nc, %nd = buffer.assume.noalias %a, %b, %c, %d : buffer, buffer, buffer, buffer
+  kernel.launch @widen(%na, %nb) : (buffer, buffer)
+  kernel.launch @truncate(%nc, %nd) : (buffer, buffer)
+  command.return
+}
+
+// ----
+CHECK: *"first_idiom":"row-elementwise","second_idiom":"row-elementwise"*
+CHECK-NOT: *quantization":"

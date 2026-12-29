@@ -158,7 +158,9 @@ CHECK: *command[0]: dispatch_direct @__launch_fusion_entry_0 arguments=5 workgro
 // bounds are constants, the parameter that supplies the activation and the
 // one that supplies the weight rows, and that the weight index follows the
 // lane. A fused multiply-add in place of the product and the add is the same
-// contraction, and so is a bias added after the loop.
+// contraction, and so is a bias added after the loop. Weights loaded as
+// integers and scaled from f16 inside the loop make it a quantized
+// contraction, and the row says what that pipeline scales by.
 
 kernel.def @fma_with_bias() {
   %one = index.constant 1 : index
@@ -229,12 +231,12 @@ command.def public @variants() launch(%act: buffer, %w1: buffer, %b: buffer, %w2
 }
 
 // ----
-CHECK: *"first_idiom":"loop-contraction","second_idiom":"loop-contraction"*
+CHECK: *"first_idiom":"loop-contraction","second_idiom":"quantized-contraction"*
 CHECK: *"match":"loop-contraction-chain"*
 CHECK: *"first_contraction":"k=256 activation=0 weights=1 rows=lane"*
 CHECK: *"second_contraction":"k=256 activation=0 weights=1 rows=lane"*
 CHECK: *"shared_projection":"true"*
-CHECK: *"outcome":"fused"*
+CHECK: *"outcome":"fused","first_quantization":"","second_quantization":"dequant=1 scale=loaded in_loop quant=0 scale=none"*
 
 // ====
 // RUN: with-checks pass-report launch-fusion

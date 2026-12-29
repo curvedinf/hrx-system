@@ -653,6 +653,38 @@ test. No end-to-end performance claim is made in this revision.
   `//loom/src/loom/transforms/kernel/test:launch_fusion_permute`,
   `//loom/src/loom/transforms/kernel/test:launch_fusion_shuffle`,
   `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
+- **Phase 4 quantization pipeline recognition:** quantization was
+  recognized by counting conversion operations, so any float widening made
+  a matrix or dot body a quantized contraction, an f16 GEMM included, and
+  no loop contraction was ever one; the fixture's own projection over
+  integer weights with f16 scales read as a plain contraction. Pipelines
+  are now followed as dataflow. A dequantization pipeline is a value
+  loaded in a packed or integer representation and converted to float: an
+  integer-to-float conversion of a loaded value, a float widening of a
+  codebook lookup, or a decode whose result is already float with its scale
+  as an auxiliary operand. Its scale is what the decoded value multiplies,
+  found through the extracts and splats that move it, a constant operand
+  over a loaded one, and the summary says whether the conversion sits in a
+  loop. A quantization pipeline is a store to a parameter of a value that
+  narrows from float, or an encode of float lanes, behind a scale; the
+  summary records a rounding, a clamp against a constant bound and the
+  packing on the way. Bodies that are not contractions take a
+  dequantization or a quantization idiom, and they pair with any row-class
+  body as an elementwise body does. A matrix, dot or loop body with either
+  pipeline is a quantized contraction. The report row gains the two
+  pipelines after its outcome, and only when a body has one, so every other
+  row reads as before. The packed signed-byte dot with f16 scale of the
+  checked benchmarks reports one pipeline with a loaded scale; the f16 dot
+  beside it reports none; a vertical pair that decodes packed bytes to
+  scaled floats and then doubles, rounds, clamps and narrows them for a
+  byte store fuses with the epilogue reading the decode's registers, one
+  dispatch and nothing transient, and on an MI100 produced bitwise-equal
+  floats and bytes to a scalar reference. Recognition only: no body is
+  costed by its pipeline yet, a quantized pair keeps the contraction or row
+  match it had, and no speedup has been measured. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_quantization`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`,
+  `//loom/src/loom/transforms/kernel/test:fusion_execution_test` (device).
 - **Phase 4 loop-contraction recognition:** a kernel that computes one row
   of a matrix-vector product, a loop that multiplies the activation by a
   weight row and accumulates, was filed as row-elementwise work, the class
@@ -851,7 +883,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **73 of 239 task items checked**, 166
+Checklist status after this revision: **74 of 239 task items checked**, 165
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -938,7 +970,7 @@ planned computational provider architecture remains open.
 - [x] General activation and residual recognition.
 - [x] General normalization recognition.
 - [ ] Complete GEMV and GEMM structural recognition.
-- [ ] Quantization and dequantization pipeline recognition.
+- [x] Quantization and dequantization pipeline recognition.
 - [x] Shared-input projection recognition across differing geometry.
 - [ ] Scatter, routing and top-k recognition.
 - [x] Recurrent state-update recognition.
