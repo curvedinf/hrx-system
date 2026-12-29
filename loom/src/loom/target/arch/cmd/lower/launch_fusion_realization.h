@@ -113,6 +113,11 @@ typedef struct loom_cmd_launch_fusion_kernel_t {
   // Independently closed source product containing the fused kernel.
   loom_kernel_class_product_t product;
 
+  // Original argument ordinals retained by the fused kernel, in increasing
+  // order. Borrowed from the realization arena.
+  const uint16_t* used_argument_indices;
+  uint16_t used_argument_count;
+
   // Number of original dispatches replaced by this generated entry.
   uint32_t launches_replaced;
 } loom_cmd_launch_fusion_kernel_t;

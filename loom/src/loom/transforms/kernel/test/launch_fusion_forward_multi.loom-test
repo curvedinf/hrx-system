@@ -43,7 +43,8 @@ command.def public @multi_forward() launch(%mid: buffer, %output: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * fused=true * exchange=1 * forward_count=2 *
-CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*
 
 // ====
 // RUN: with-checks emit command-program @vector_forward report
@@ -81,7 +82,8 @@ command.def public @vector_forward() launch(%input: buffer, %mid: buffer, %outpu
 
 // ----
 CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * fused=true * exchange=5 * forward_count=1 *
-CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *transient: none*
 
 // ====
 // RUN: with-checks emit command-program @redundant_loads report
@@ -123,4 +125,5 @@ command.def public @redundant_loads() launch(%mid: buffer, %output: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * fused=true * exchange=1 * forward_count=2 *
-CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[1, 1, 1]
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*

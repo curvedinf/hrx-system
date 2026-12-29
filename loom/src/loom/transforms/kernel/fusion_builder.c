@@ -14,6 +14,7 @@
 #include "loom/ops/buffer/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
+#include "loom/ops/mutation.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
@@ -949,6 +950,25 @@ iree_status_t loom_kernel_fusion_prune_unused_arguments(
   loom_block_t* entry = loom_region_entry_block(loom_func_like_body(function));
   if (entry == NULL || entry->arg_count == 0) {
     return iree_ok_status();
+  }
+  // Forwarding can leave pure view/assume chains that only fed the removed
+  // store/load. Erase those dead ops before deciding which entry arguments are
+  // still used.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    loom_op_t* dead = NULL;
+    loom_op_t* op = NULL;
+    loom_block_for_each_op(entry, op) {
+      if (loom_op_is_trivially_dead(module, op)) {
+        dead = op;
+        break;
+      }
+    }
+    if (dead != NULL) {
+      IREE_RETURN_IF_ERROR(loom_op_erase(module, dead));
+      changed = true;
+    }
   }
   const uint16_t arg_count = entry->arg_count;
   bool* remove = NULL;

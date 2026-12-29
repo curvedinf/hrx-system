@@ -142,16 +142,19 @@ test. No end-to-end performance claim is made in this revision.
   pair, in the command-plan fusion path. Tests:
   `launch_fusion_forward_multi.loom-test`,
   `launch_fusion_forward_private.loom-test`.
-- **Phase 6 module-pass argument pruning:** the `launch-fusion` pass now
+- **Phase 6 intermediate-allocation elimination:** the `launch-fusion` pass
   removes fused entry arguments unused by the body and predicates, rewrites the
   launch site to pass only the retained arguments, and erases dead private
-  intermediate views and their allocation roots. A regression case in
-  `launch_fusion.loom-test` checks that the fused launch drops both middle
-  arguments and that the intermediate `buffer.alloca`/`buffer.view` disappear.
-  Command-plan realization remains open: its fused body is built from
-  specialized products whose memory-access ordinals differ, so forwarding
-  bindings computed on the original kernels do not match and the intermediate
-  stays live.
+  intermediate views and their allocation roots. Command-plan realization now
+  performs the same pruning after a local dead-op sweep removes pure
+  `view.assume`/`buffer.view` chains left behind by forwarding. Regression
+  coverage checks the fused launch drops the middle arguments and that the
+  command program reports `transient: none`. Tests:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_forward`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_forward_multi`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_forward_private`,
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_shared`.
 - **Phase 7 vector broadcasts:** lane-access and vector-footprint recognition
   covers rank-1 vector loads and stores with one global or local x lane axis
   and zero trailing origins. Subgroup broadcasts emit directly; wider launches
@@ -274,7 +277,7 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
-Checklist status after this revision: **45 of 239 task items checked**, 194
+Checklist status after this revision: **46 of 239 task items checked**, 193
 open. The remaining items need deeper compiler or runtime integration, or
 hardware measurements that CPU builds cannot supply. The largest gaps are 3+
 operation and shared-projection fusion, LDS and subgroup exchange,
@@ -396,7 +399,7 @@ deliberately retains observable producer stores.
 
 - [x] General vector store-to-load forwarding.
 - [x] Multiple forwarded values between kernels.
-- [ ] Intermediate allocation elimination.
+- [x] Intermediate allocation elimination.
 - [x] Dead intermediate store elimination.
 - [x] General redundant load elimination across fused bodies.
 - [ ] General epilogue inlining.

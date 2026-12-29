@@ -486,8 +486,13 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
     const uint32_t second_counts[3], loom_module_t* plan_module,
     iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* arena,
     iree_allocator_t host_allocator, uint32_t* next_fusion_name,
-    uint32_t* next_rename_ordinal, loom_kernel_class_product_t* out_product) {
+    uint32_t* next_rename_ordinal,
+    const uint16_t** out_used_argument_indices,
+    uint16_t* out_used_argument_count,
+    loom_kernel_class_product_t* out_product) {
   *out_product = (loom_kernel_class_product_t){0};
+  *out_used_argument_indices = NULL;
+  *out_used_argument_count = 0;
   loom_module_t* module_a = first->instance->product.module;
   loom_module_t* module_b = second->instance->product.module;
   loom_linker_t* linker = NULL;
@@ -601,8 +606,9 @@ static iree_status_t loom_cmd_fusion_build_linked_kernel(
     status = loom_kernel_fusion_build(linked_module, &left, &right, kind,
                                       exchange, bindings, binding_count,
                                       elide_stores, fused_ref,
-                                      /*prune_unused_arguments=*/false, NULL,
-                                      NULL, arena);
+                                      /*prune_unused_arguments=*/true,
+                                      out_used_argument_indices,
+                                      out_used_argument_count, arena);
   }
 
   // Project just the fused kernel closure into a standalone product module.
@@ -644,8 +650,10 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
     loom_cmd_fusion_site_t* second, loom_kernel_launch_fusion_kind_t kind,
     loom_kernel_exchange_t exchange, const uint32_t first_counts[3],
     const uint32_t second_counts[3], const loom_kernel_class_product_t* product,
-    loom_cmd_launch_fusion_kernel_t* reuse, uint32_t* next_entry_name,
-    loom_cmd_launch_fusion_realization_t* out, iree_arena_allocator_t* arena) {
+    loom_cmd_launch_fusion_kernel_t* reuse,
+    const uint16_t* used_argument_indices, uint16_t used_argument_count,
+    uint32_t* next_entry_name, loom_cmd_launch_fusion_realization_t* out,
+    iree_arena_allocator_t* arena) {
   const loom_location_id_t location = first->dispatch_op->location;
 
   loom_symbol_ref_t new_entry_ref = loom_symbol_ref_null();
@@ -677,20 +685,20 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
         loom_kernel_entry_decl_args(existing_entry_op);
     const loom_value_slice_t second_decl_args =
         loom_kernel_entry_decl_args(second_entry_op);
-    const iree_host_size_t argument_count =
-        (iree_host_size_t)first_decl_args.count + second_decl_args.count;
     loom_type_t* argument_types = NULL;
-    if (argument_count != 0) {
-      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, argument_count,
-                                                     sizeof(*argument_types),
-                                                     (void**)&argument_types));
-      for (uint16_t i = 0; i < first_decl_args.count; ++i) {
+    if (used_argument_count != 0) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          arena, used_argument_count, sizeof(*argument_types),
+          (void**)&argument_types));
+      for (uint16_t i = 0; i < used_argument_count; ++i) {
+        const uint16_t index = used_argument_indices[i];
+        IREE_ASSERT_LT(index, first_decl_args.count + second_decl_args.count);
         argument_types[i] =
-            loom_module_value_type(module, first_decl_args.values[i]);
-      }
-      for (uint16_t i = 0; i < second_decl_args.count; ++i) {
-        argument_types[first_decl_args.count + i] =
-            loom_module_value_type(module, second_decl_args.values[i]);
+            index < first_decl_args.count
+                ? loom_module_value_type(module, first_decl_args.values[index])
+                : loom_module_value_type(
+                      module,
+                      second_decl_args.values[index - first_decl_args.count]);
       }
     }
     // The entry declaration is a module-level symbol definition.
@@ -700,27 +708,48 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
     loom_op_t* entry_op = NULL;
     IREE_RETURN_IF_ERROR(loom_kernel_entry_decl_build(
         &module_builder, entry_flags, /*retain=*/0, target, new_entry_ref,
-        argument_types, argument_count, requirements, location, &entry_op));
+        argument_types, used_argument_count, requirements, location,
+        &entry_op));
   }
   loom_builder_t* builder = &rewriter->builder;
   // Insert the fused dispatch at the second site so values defined in
   // transparent operations between both original sites dominate every operand.
   loom_builder_set_before(builder, second->dispatch_op);
 
-  const iree_host_size_t total_arguments =
-      first->arguments.count + second->arguments.count;
+  const uint16_t first_argument_count = first->arguments.count;
+  const uint16_t total_arguments =
+      first_argument_count + second->arguments.count;
   loom_value_id_t* arguments = NULL;
-  if (total_arguments != 0) {
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate_array(rewriter->arena, total_arguments,
-                                  sizeof(*arguments), (void**)&arguments));
-    if (first->arguments.count != 0) {
-      memcpy(arguments, first->arguments.values,
-             first->arguments.count * sizeof(*arguments));
+  if (used_argument_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, used_argument_count, sizeof(*arguments),
+        (void**)&arguments));
+    for (uint16_t i = 0; i < used_argument_count; ++i) {
+      const uint16_t index = used_argument_indices[i];
+      IREE_ASSERT_LT(index, total_arguments);
+      arguments[i] =
+          index < first_argument_count
+              ? first->arguments.values[index]
+              : second->arguments.values[index - first_argument_count];
     }
-    if (second->arguments.count != 0) {
-      memcpy(arguments + first->arguments.count, second->arguments.values,
-             second->arguments.count * sizeof(*arguments));
+  }
+  loom_value_id_t* unused_values = NULL;
+  uint16_t unused_count = 0;
+  if (used_argument_count < total_arguments) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        rewriter->arena, total_arguments - used_argument_count,
+        sizeof(*unused_values), (void**)&unused_values));
+    uint16_t used_index = 0;
+    for (uint16_t i = 0; i < total_arguments; ++i) {
+      if (used_index < used_argument_count &&
+          used_argument_indices[used_index] == i) {
+        ++used_index;
+        continue;
+      }
+      unused_values[unused_count++] =
+          i < first_argument_count
+              ? first->arguments.values[i]
+              : second->arguments.values[i - first_argument_count];
     }
   }
 
@@ -765,10 +794,12 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
   loom_op_t* new_dispatch = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_dispatch_build(
       builder, new_entry_ref, counts, IREE_ARRAYSIZE(counts), arguments,
-      total_arguments, first->workgroup_size.values,
+      used_argument_count, first->workgroup_size.values,
       first->workgroup_size.count, location, &new_dispatch));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, second->dispatch_op));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, first->dispatch_op));
+  IREE_RETURN_IF_ERROR(loom_kernel_fusion_erase_dead_intermediates(
+      rewriter, unused_values, unused_count));
 
   if (reuse) {
     reuse->launches_replaced += 2;
@@ -790,6 +821,8 @@ static iree_status_t loom_cmd_fusion_rewrite_pair(
   out->kernels[out->kernel_count++] = (loom_cmd_launch_fusion_kernel_t){
       .entry = new_entry_ref,
       .product = *product,
+      .used_argument_indices = used_argument_indices,
+      .used_argument_count = used_argument_count,
       .launches_replaced = 2,
   };
   return iree_ok_status();
@@ -987,11 +1020,14 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
   loom_cmd_launch_fusion_kernel_t* reuse =
       slot->kernel_plus_one ? &out->kernels[slot->kernel_plus_one - 1] : NULL;
   loom_kernel_class_product_t fused_product = {0};
+  const uint16_t* used_argument_indices = NULL;
+  uint16_t used_argument_count = 0;
   if (!reuse) {
     iree_status_t link_status = loom_cmd_fusion_build_linked_kernel(
         first, second, kind, row->exchange, bindings, binding_count,
         elide_stores, first_counts, second_counts, module, block_pool, arena,
-        host_allocator, next_fusion_name, next_rename_ordinal, &fused_product);
+        host_allocator, next_fusion_name, next_rename_ordinal,
+        &used_argument_indices, &used_argument_count, &fused_product);
     if (!iree_status_is_ok(link_status)) {
       loom_kernel_class_product_deinitialize(&fused_product);
       row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_VERIFICATION_FAILED;
@@ -1005,10 +1041,14 @@ static iree_status_t loom_cmd_launch_fusion_apply_pair(
       ++out->rejected;
       return iree_ok_status();
     }
+  } else {
+    used_argument_indices = reuse->used_argument_indices;
+    used_argument_count = reuse->used_argument_count;
   }
   iree_status_t status = loom_cmd_fusion_rewrite_pair(
       module, facts, rewriter, first, second, kind, row->exchange, first_counts,
-      second_counts, &fused_product, reuse, next_entry_name, out, arena);
+      second_counts, &fused_product, reuse, used_argument_indices,
+      used_argument_count, next_entry_name, out, arena);
   if (!iree_status_is_ok(status)) {
     loom_kernel_class_product_deinitialize(&fused_product);
     return status;

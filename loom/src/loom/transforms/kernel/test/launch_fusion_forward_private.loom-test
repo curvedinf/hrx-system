@@ -35,4 +35,5 @@ command.def public @private_forward() launch(%input: buffer, %output: buffer) {
 
 // ----
 CHECK: COMPILE-REPORT: fusion_row[*] kind=vertical reason=none * fused=true * exchange=5 * forward_count=1 * elided_stores=1 *
-CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=4 workgroups=[1, 1, 1]
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[1, 1, 1]
+CHECK: *transient: none*

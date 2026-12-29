@@ -462,7 +462,7 @@ kernel.def @lane_read() {
 
 command.def public @lane_pair() launch(%a: buffer, %b: buffer) {
   %left, %right = buffer.assume.noalias %a, %b : buffer, buffer
-  kernel.launch @__launch_fusion_0(%left, %left, %right) : (buffer, buffer, buffer)
+  kernel.launch @__launch_fusion_0(%left, %right) : (buffer, buffer)
   command.return
 }
 
@@ -474,7 +474,7 @@ kernel.def @__launch_fusion_0() {
   %30 = index.constant 1 : index
   %31 = index.constant 1 : index
   kernel.launch.config workgroups(%26, %27, %28) workgroup_size(%29, %30, %31) : index
-} launch(%23: buffer, %24: buffer, %25: buffer) {
+} launch(%23: buffer, %25: buffer) {
   %zero$32 = index.constant 0 : offset
   %x$33 = kernel.workitem.dispatch.id<x> : index
   %val = index.cast %x$33 : index to i32
@@ -482,7 +482,6 @@ kernel.def @__launch_fusion_0() {
   view.store %val, %dst$35[%x$33] : i32, view<128xi32>
   %zero$36 = index.constant 0 : offset
   %x$37 = kernel.workitem.dispatch.id<x> : index
-  %src = buffer.view %24[%zero$36] : buffer -> view<128xi32>
   %dst$39 = buffer.view %25[%zero$36] : buffer -> view<128xi32>
   %sum = scalar.addi %val, %val : i32
   view.store %sum, %dst$39[%x$37] : i32, view<128xi32>

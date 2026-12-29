@@ -39,4 +39,5 @@ command.def public @lane_pair() launch(%a: buffer, %b: buffer) {
 
 // ----
 CHECK: *fusion_row[*] kind=vertical reason=none * fused=true *exchange=1 *
-CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=3 workgroups=[2, 1, 1]
+CHECK: *dispatch_direct @__launch_fusion_entry_0 arguments=2 workgroups=[2, 1, 1]
+CHECK: *transient: none*
