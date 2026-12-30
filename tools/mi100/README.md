@@ -1148,6 +1148,25 @@ The [run table](results/2026-12-30-checkpoint-3b007ee925.csv) and the
 [gate report](results/2026-12-30-checkpoint-3b007ee925.json) carry the
 per-run rates and digests.
 
+### Checkpoint `7ad1cc03c5`
+
+Three commits later the command-program format carries each entry's declared
+launch facts (version 4). Entries of Loom's own kernels declare nothing, so
+no served dispatch was expected to change, and none did beyond noise: both
+arms compiled their usual kernels and every output digest matched.
+
+| Arm | Mode | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode |
+|---|---|---:|---:|---:|---:|---:|
+| A | off | 62.99 | 1398.2 | 60.29 | 1280.4 | 59.77 |
+| B | both | 64.58 | 1407.3 | 61.48 | 1287.5 | 61.01 |
+
+Arm medians, tok/s over a request. Every rate of the `both` arm exceeds the
+`off` arm for the first time in these checkpoints (ratios 1.006 to 1.025), so the strict five-rate comparison passes; one block cannot say whether that holds. The `both` runs booted in 39.6 s and compiled their first request in 55 s, where the `off` runs took 24 s and 58–120 s. No run reached the targets (16% of the decode and 35% of the prefill target at the best arm medians).
+
+The [run table](results/2026-12-30-checkpoint-7ad1cc03c5.csv) and the
+[gate report](results/2026-12-30-checkpoint-7ad1cc03c5.json) carry the
+per-run rates and digests.
+
 ## External kernels on the device
 
 A kernel of a code object compiled outside Loom can be declared, planned and
