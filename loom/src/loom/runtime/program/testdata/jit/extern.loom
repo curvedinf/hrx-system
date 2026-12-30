@@ -1,24 +1,47 @@
-// An external kernel and the command that dispatches it, for the serving
-// JIT's binding of a code object. The kernel is the int8-aiter fork's
-// rms_norm_g128 as Triton compiled it for gfx908; a package carries its code
-// object, stamped with the workgroup size, beside this module and declares it.
-// The kernel row-normalizes with a reciprocal square root, multiplies by the
-// weight and quantizes each row into groups of 128. It takes 4,096 bytes of
-// workgroup storage, which the dispatch provides.
+// A site of a region family and the int8-aiter kernel registered as one of
+// its providers, for the serving JIT. Nothing at the site names the kernel:
+// when the command program is compiled, selection proves the site's width and
+// its target against the provider, the provider's body is inlined, and the
+// selected launch binds to the code object the package declares. The kernel is
+// the fork's rms_norm_g128 as Triton compiled it for gfx908; it row-normalizes
+// with a reciprocal square root, multiplies by the weight and quantizes each
+// row into groups of 128, and takes 4,096 bytes of workgroup storage, which
+// the dispatch provides.
 
-kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) {
+amdgpu.target<gfx908> @norm_target {subgroup_size = 64}
+
+template.decl @norm.rms_quant_g128(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer)
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) requires [#target.subgroup.size<64>] {
   %one = index.constant 1 : index
   %size = index.constant 256 : index
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
 
-// The grid is the program count the kernel was compiled to stride its rows
-// by. The row count is an argument, so a caller may dispatch a few rows.
-command.def public @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+// The int8-aiter kernel, for the width it was compiled for and on the wave64
+// target its code object was compiled for. Its grid is the program count it
+// strides its rows by; its side output and Triton's scratch, which this kernel
+// does not use, are the family's transient storage.
+template.def<@norm.rms_quant_g128> requires [#target.subgroup.size<64>] priority(20) @norm_rms_quant_g128_aiter(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) where [eq(%width, 4096)] {
   %programs = index.constant 120 : index
-  %stride = scalar.constant 4096 : i32
-  %rows = scalar.constant 8 : i32
+  %stride = index.cast %width : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %four = index.constant 4 : index
+  %rsigma_count = index.mul %rows, %four : index
+  %rsigma_bytes = index.cast %rsigma_count : index to offset
+  %rsigma = buffer.alloca<global> align(256) %rsigma_bytes : buffer
+  %sixteen = index.constant 16 : offset
+  %global_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  %profile_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows32, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.return
+}
+
+// The row count is an argument, so a site may dispatch a few rows.
+command.def public target(@norm_target) @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
+  %rows = index.constant 8 : index
+  %width = index.constant 4096 : index
   %epsilon = scalar.constant 9.9999999999999995e-07 : f32
-  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

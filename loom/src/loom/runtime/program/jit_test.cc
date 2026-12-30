@@ -327,11 +327,19 @@ std::string StatusToStringAndFree(iree_status_t status) {
   return result;
 }
 
-// An external kernel in the package of testdata/jit/extern.loom: a module
-// naming a code object that the package carries beside it. The kernel is the
-// int8-aiter fork's rms_norm_g128 as Triton compiled it for gfx908.
+// An external kernel in the package of testdata/jit/extern.loom: a site of a
+// region family and the int8-aiter kernel registered as one of its providers,
+// with the code object the package carries beside it. The kernel is the
+// fork's rms_norm_g128 as Triton compiled it for gfx908.
 class JitExternTest : public JitTest {
  protected:
+  // The fixture declares a gfx908 target and its code object is gfx908 code;
+  // off AMDGPU it does not parse.
+  static bool SkipUnlessAmdgpu() {
+    return iree_string_view_equal(loom_runtime_test_device()->driver_name,
+                                  IREE_SV("amdgpu"));
+  }
+
   // Replaces the fixture's catalog with one over that package, declaring
   // |code_objects|. The module is the package's one provider.
   iree_status_t OpenPackage(
@@ -370,19 +378,20 @@ class JitExternTest : public JitTest {
   }
 };
 
-// The package declares the code object its kernel names, the catalog opens
-// it, and a request binds the kernel to those bytes instead of compiling.
-// The command's eight bindings follow its launch signature.
+// A site of a region family names no kernel. Compiling its command, the
+// catalog proves the site's width and target against the int8-aiter provider,
+// inlines the provider, and binds the selected launch to the code object the
+// package declares instead of compiling. The command's five bindings follow
+// its launch signature; the provider's allocations are its transient root.
 TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
-  if (!iree_string_view_equal(loom_runtime_test_device()->driver_name,
-                              IREE_SV("amdgpu"))) {
-    GTEST_SKIP() << "the code object is gfx908 code";
+  if (!SkipUnlessAmdgpu()) {
+    GTEST_SKIP() << "the fixture is a gfx908 package";
   }
   IREE_ASSERT_OK(OpenPackage({IREE_SV("rms_norm_g128_fp32.co")}));
   IREE_ASSERT_OK(Compile(nullptr, 0, IREE_SV("rms_norm_command")));
 
   // Eight rows of 4,096 in one buffer, each role at its own 4 KiB-aligned
-  // range and in binding order.
+  // range and in binding order, the provider's transient storage after them.
   constexpr int32_t kRows = 8;
   constexpr int32_t kColumns = 4096;
   constexpr uint32_t kAlign = 4096;
@@ -393,12 +402,10 @@ TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
   const uint32_t kInput = 0;
   const uint32_t kOutput = kInput + aligned(kRows * kRowBytes);
   const uint32_t kWeight = kOutput + aligned(kRows * kRowBytes);
-  const uint32_t kRsigma = kWeight + aligned(kRowBytes);
-  const uint32_t kQ = kRsigma + kAlign;
+  const uint32_t kQ = kWeight + aligned(kRowBytes);
   const uint32_t kScales = kQ + aligned(kRows * kColumns);
-  const uint32_t kGlobalScratch = kScales + aligned(kRows * 32 * 4);
-  const uint32_t kProfileScratch = kGlobalScratch + kAlign;
-  const uint32_t kBytes = kProfileScratch + kAlign;
+  const uint32_t kTransient = kScales + aligned(kRows * 32 * 4);
+  const uint32_t kBytes = kTransient + kAlign;
   std::vector<uint8_t> host(kBytes, 0);
   auto* input = reinterpret_cast<float*>(host.data() + kInput);
   auto* weight = reinterpret_cast<float*>(host.data() + kWeight);
@@ -453,21 +460,27 @@ TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
   uint64_t completion = 0;
   IREE_ASSERT_OK(
       loom_runtime_execution_transfer(execution_, 1, &upload, &completion));
-  const uint32_t ranges[8][2] = {
+  const uint32_t ranges[5][2] = {
       {kInput, uint32_t(kRows * kRowBytes)},
       {kOutput, uint32_t(kRows * kRowBytes)},
       {kWeight, kRowBytes},
-      {kRsigma, uint32_t(kRows * 4)},
       {kQ, uint32_t(kRows * kColumns)},
       {kScales, uint32_t(kRows * 32 * 4)},
-      {kGlobalScratch, 16},
-      {kProfileScratch, 16},
   };
-  iree_hal_buffer_binding_t bindings[8] = {};
-  for (size_t i = 0; i < 8; ++i) {
+  // The provider's side output and scratch: 4 bytes a row at 256-byte
+  // alignment, then two 16-byte scratches.
+  const loom_cmd_program_transient_requirement_t transient = transients_[0];
+  ASSERT_EQ(transient.required_byte_length, 528u);
+  ASSERT_EQ(transient.minimum_alignment, 256u);
+  ASSERT_EQ(transient.binding_index, IREE_ARRAYSIZE(ranges));
+  iree_hal_buffer_binding_t bindings[IREE_ARRAYSIZE(ranges) + 1] = {};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(ranges); ++i) {
     bindings[i] = {buffer_, ranges[i][0], ranges[i][1]};
   }
-  const iree_hal_buffer_binding_table_t table = {8, bindings};
+  bindings[transient.binding_index] = {
+      buffer_, kTransient, (uint32_t)transient.required_byte_length};
+  const iree_hal_buffer_binding_table_t table = {IREE_ARRAYSIZE(bindings),
+                                                bindings};
   IREE_ASSERT_OK(loom_runtime_execution_execute(execution_, commands_[0],
                                                 table, &completion));
   // Transfers are accepted, not completed: the upload's source stays intact
@@ -486,15 +499,9 @@ TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
   auto close = [&](double actual, double expected) {
     return std::abs(actual - expected) <= kRelative * std::abs(expected);
   };
-  const auto* rsigma = reinterpret_cast<const float*>(result.data() + kRsigma);
   const auto* output = reinterpret_cast<const float*>(result.data() + kOutput);
   const auto* quantized = reinterpret_cast<const int8_t*>(result.data() + kQ);
   const auto* scale = reinterpret_cast<const float*>(result.data() + kScales);
-  for (int32_t row = 0; row < kRows; ++row) {
-    EXPECT_TRUE(close(rsigma[row], factors[row]))
-        << "rsigma of row " << row << ": " << rsigma[row]
-        << " against " << factors[row];
-  }
   for (int32_t i = 0; i < kRows * kColumns; ++i) {
     ASSERT_TRUE(close(output[i], reference[i]))
         << "output " << i << ": " << output[i] << " against " << reference[i];
@@ -510,6 +517,9 @@ TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
 // The module names a code object the package does not declare: the catalog
 // builds, and the request is refused at its binding, naming the kernel.
 TEST_P(JitExternTest, AnUndeclaredCodeObjectIsNotBound) {
+  if (!SkipUnlessAmdgpu()) {
+    GTEST_SKIP() << "the fixture is a gfx908 package";
+  }
   IREE_ASSERT_OK(OpenPackage({}));
   EXPECT_THAT(StatusToStringAndFree(CompileCommand()),
               testing::HasSubstr(
@@ -521,6 +531,9 @@ TEST_P(JitExternTest, AnUndeclaredCodeObjectIsNotBound) {
 // A declared code object that the package does not carry fails the catalog
 // as it is built, before any request.
 TEST_P(JitExternTest, AMissingDeclaredCodeObjectFailsTheCatalog) {
+  if (!SkipUnlessAmdgpu()) {
+    GTEST_SKIP() << "the fixture is a gfx908 package";
+  }
   EXPECT_THAT(StatusToStringAndFree(OpenPackage({IREE_SV("absent.co")})),
               testing::HasSubstr("declared code object 'absent.co'"));
   EXPECT_EQ(jit_, nullptr);

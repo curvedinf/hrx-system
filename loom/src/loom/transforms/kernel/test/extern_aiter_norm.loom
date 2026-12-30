@@ -1,7 +1,12 @@
-// The int8-aiter fork's rms_norm_g128 for gfx908, bound through a
-// kernel.extern. Its code object is Triton's compilation of the fork's
-// kernel at the recorded revision, for FP32 input, weight and output; it was
-// extracted with tools/mi100/aiter_code_object.py and stamped with the
+// The int8-aiter fork's rms_norm_g128 for gfx908, registered as a provider of
+// a region family and selected by the shape of a site.
+//
+// Nothing at the site names the kernel. The command applies the family; the
+// provider states the width its code object was compiled for, and selection
+// proves the site's width against it; the provider's body fits the family's
+// signature to the kernel's. The code object is Triton's compilation of the
+// fork's kernel at the recorded revision, for FP32 input, weight and output;
+// it was extracted with tools/mi100/aiter_code_object.py and stamped with the
 // workgroup size it was compiled for. The kernel row-normalizes with a
 // reciprocal square root, multiplies by the weight and quantizes each row
 // into groups of 128: the scale of a group is its largest magnitude over
@@ -16,25 +21,48 @@
 // differ by one where a quotient lies within that of a rounding boundary.
 // The tolerances say so with margin: 2^-16 relative, and one code.
 
-kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) {
+// The site's target, with the facts a provider's requirements are proven
+// against.
+amdgpu.target<gfx908> @norm_target {subgroup_size = 64}
+
+template.decl @norm.rms_quant_g128(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer)
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) requires [#target.subgroup.size<64>] {
   %one = index.constant 1 : index
   %size = index.constant 256 : index
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
 
-// The kernel was compiled to stride its rows by its program count, so the
-// grid is the count it was compiled for: the MI100's 120 compute units. The
-// two trailing buffers are Triton's scratch, which this kernel does not use.
-command.def public @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+// The int8-aiter kernel, for the width it was compiled for and on the wave64
+// target its code object was compiled for. The kernel was compiled to stride
+// its rows by its program count, so its grid is the count it was compiled
+// for: the MI100's 120 compute units. Its side output and Triton's scratch,
+// which this kernel does not use, are the family's transient storage.
+template.def<@norm.rms_quant_g128> requires [#target.subgroup.size<64>] priority(20) @norm_rms_quant_g128_aiter(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) where [eq(%width, 4096)] {
   %programs = index.constant 120 : index
-  %stride = scalar.constant 4096 : i32
-  %rows = scalar.constant 256 : i32
+  %stride = index.cast %width : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %four = index.constant 4 : index
+  %rsigma_count = index.mul %rows, %four : index
+  %rsigma_bytes = index.cast %rsigma_count : index to offset
+  %rsigma = buffer.alloca<global> align(256) %rsigma_bytes : buffer
+  %sixteen = index.constant 16 : offset
+  %global_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  %profile_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows32, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.return
+}
+
+// A site of the region: the family, its shape and its target.
+command.def public target(@norm_target) @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
+  %rows = index.constant 256 : index
+  %width = index.constant 4096 : index
   %epsilon = scalar.constant 9.9999999999999995e-07 : f32
-  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
-func.def @expected_rms_norm(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+func.def @expected_rms_norm(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -50,13 +78,12 @@ func.def @expected_rms_norm(%input: buffer, %output: buffer, %weight: buffer, %r
   %in = buffer.view %input[%zero] : buffer -> view<1048576xf32>
   %out = buffer.view %output[%zero] : buffer -> view<1048576xf32>
   %w = buffer.view %weight[%zero] : buffer -> view<4096xf32>
-  %rs = buffer.view %rsigma[%zero] : buffer -> view<256xf32>
   %codes = buffer.view %q[%zero] : buffer -> view<1048576xi8>
   %s = buffer.view %scales[%zero] : buffer -> view<8192xf32>
   scf.for %row = [%c0 to %c256 step %c1] {
     %row_base = index.mul %row, %c4096 : index
 
-    // The reciprocal square root of the mean square, as the kernel stores it.
+    // The reciprocal square root of the mean square.
     %sum = scf.for %col = [%c0 to %c4096 step %c1](%acc = %zero_f : f32) -> (f32) {
       %element = index.add %row_base, %col : index
       %x = view.load %in[%element] : view<1048576xf32> -> f32
@@ -67,7 +94,6 @@ func.def @expected_rms_norm(%input: buffer, %output: buffer, %weight: buffer, %r
     %mean = scalar.divf %sum, %width : f32
     %biased = scalar.addf %mean, %epsilon : f32
     %factor = scalar.rsqrtf %biased : f32
-    view.store %factor, %rs[%row] : f32, view<256xf32>
 
     // The normalized row: value times factor times weight.
     scf.for %col = [%c0 to %c4096 step %c1] {
@@ -118,13 +144,9 @@ check.scenario @extern_rms_norm_execution {
     %input = check.generate.random.uniform seed(%seed) range(-8.0 to 8.0) : tensor<1048576xf32>
     %output = check.generate.fill value(0.0) : tensor<1048576xf32>
     %weight = check.generate.iota offset(0.5) step(0.01) period(257) : tensor<4096xf32>
-    %rsigma = check.generate.fill value(0.0) : tensor<256xf32>
     %q = check.generate.fill value(0) : tensor<1048576xi8>
     %scales = check.generate.fill value(0.0) : tensor<8192xf32>
-    %global_scratch = check.generate.fill value(0) : tensor<16xi8>
-    %profile_scratch = check.generate.fill value(0) : tensor<16xi8>
-    check.compare<@rms_norm_command, @expected_rms_norm>(%input, %output, %weight, %rsigma, %q, %scales, %global_scratch, %profile_scratch) : (tensor<1048576xf32>, tensor<1048576xf32>, tensor<4096xf32>, tensor<256xf32>, tensor<1048576xi8>, tensor<8192xf32>, tensor<16xi8>, tensor<16xi8>) -> () {
-      check.expect.approximate actual(%rsigma) expected(%rsigma) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<256xf32>, tensor<256xf32>
+    check.compare<@rms_norm_command, @expected_rms_norm>(%input, %output, %weight, %q, %scales) : (tensor<1048576xf32>, tensor<1048576xf32>, tensor<4096xf32>, tensor<1048576xi8>, tensor<8192xf32>) -> () {
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<1048576xf32>, tensor<1048576xf32>
       check.expect.approximate actual(%scales) expected(%scales) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<8192xf32>, tensor<8192xf32>
       check.expect.close.signed actual(%q) expected(%q) max_distance(1) : tensor<1048576xi8>, tensor<1048576xi8>

@@ -1260,10 +1260,11 @@ compiler, the digest and the launch facts. Two runs gave the same bytes. The
 build stamps in 256×1×1, and the `kernel.extern` declares the 4,096 bytes
 of shared memory the kernel takes as dynamic local storage.
 
-The scenario dispatches it as the fork does and compares it with a reference
-written in Loom's own arithmetic from the fork's definition of the
-operation. Over eight trials of random input all 32 expectations pass on
-the MI100, and the tolerances were measured rather than guessed:
+The scenario applies the kernel's region family at a 4,096-wide site and
+compares the result with a reference written in Loom's own arithmetic from the
+fork's definition of the operation. Over eight trials of random input all 24
+expectations pass on the MI100, and the tolerances were measured rather than
+guessed:
 
 | Probe | Result |
 |---|---|
@@ -1282,6 +1283,51 @@ its code object is checked in, and only the stamping runs in the build.
 [`aiter_code_object_test`](aiter_code_object_test.py) ties the checked-in
 bytes to their digest, the record to the bytes, and the declaration and the
 stamping to the record.
+
+### A registered kernel is fitted to a site by shape
+
+No model names the kernel. A program applies a region family, and the kernel
+registers as a provider of that family with the machinery Loom already has
+for its own kernels:
+
+```loom
+template.decl @norm.rms_quant_g128(%rows: index, %width: index, %epsilon: f32, ...)
+template.def<@norm.rms_quant_g128> requires [#target.subgroup.size<64>] priority(20)
+    @norm_rms_quant_g128_aiter(...) where [eq(%width, 4096)] { kernel.launch @rms_norm_g128[...](...) }
+command.def public target(@norm_target) @rms_norm_command() launch(...) {
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, ...)
+}
+```
+
+The family states the region's signature. The provider's `where` states the
+width its code object was compiled for, and its `requires` the target facts it
+needs, proven against the target the site's command declares. The provider's
+body is the adapter that fits the family's signature to the kernel's:
+contiguous row strides from the width, the row count, epsilon, the kernel's
+side output and Triton's scratch as the program's transient storage, and the
+grid it strides its rows by.
+
+`extern_fit.loom-test` plans two sites, and three mutations fail it:
+
+| Sites and providers | What each site dispatches |
+|---|---|
+| 4,096 wide and 2,048 wide; the kernel and a generated implementation | the kernel at 4,096 with twelve arguments; the generated one at 2,048 |
+| `where` widened to 2,048 | fails: the narrow site would dispatch the kernel |
+| Priorities swapped | fails: the wide site keeps the generated one |
+| Target facts wave32 | fails: the wide site falls back to the generated one |
+| The kernel alone, a 2,048 site | refused when planned: `all_rejected` |
+
+On the MI100 the kernel has now run through the adoption path on both
+runtimes. `extern_aiter_norm_test` applies the family in the test harness, and
+`JitExternTest` applies it in the serving JIT, where selection happens as the
+command program is compiled; each matches the Loom reference, and the JIT test
+binds the provider's transient root as the program assigns it.
+
+The served model does not benefit yet. Its programs launch
+`@llm.mistral5.rms_rows` directly, and that region consumes no int8
+quantization: the library must express the region as a family, and the fork
+must provide a kernel that fits it. The selection's per-provider evidence is a
+pass report, which the served compile report does not yet carry.
 
 ### The served package declares its code objects
 

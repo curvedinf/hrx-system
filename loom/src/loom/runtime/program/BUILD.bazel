@@ -31,6 +31,7 @@ exports_files(
         "testdata/control/kernels.loom",
         "testdata/jit/config.loom",
         "testdata/jit/control.loom",
+        "testdata/jit/declared.loom",
         "testdata/jit/elastic_bounds.loom",
         "testdata/jit/extern.loom",
         "testdata/jit/preparation.loom",
@@ -233,11 +234,11 @@ loom_cc_test(
     name = "source_index_test",
     srcs = ["source_index_test.cc"],
     args = [
-        "--extern_module=$(rootpath :testdata/jit/extern.loom)",
+        "--extern_module=$(rootpath :testdata/jit/declared.loom)",
         "--extern_code_object=$(rootpath :extern_code_object)",
     ],
     data = [
-        "testdata/jit/extern.loom",
+        "testdata/jit/declared.loom",
         ":extern_code_object",
     ],
     deps = [

@@ -1,0 +1,116 @@
+// A region family, the int8-aiter kernel registered as one of its providers,
+// and sites that name only the family. The provider states the width its code
+// object was compiled for, and selection proves each site's width against it;
+// the provider's body fits the family's signature to the kernel's.
+// RUN: with-checks emit command-program @wide_norm,@narrow_norm report
+
+amdgpu.target<gfx908> @norm_target {subgroup_size = 64}
+
+template.decl @norm.rms_quant_g128(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer)
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) requires [#target.subgroup.size<64>] {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
+
+// The int8-aiter kernel, for the width it was compiled for. Its grid is the
+// program count it strides its rows by, and its scratch and its side output
+// are the family's transient storage.
+template.def<@norm.rms_quant_g128> requires [#target.subgroup.size<64>] priority(20) @norm_rms_quant_g128_aiter(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) where [eq(%width, 4096)] {
+  %programs = index.constant 120 : index
+  %stride = index.cast %width : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %four = index.constant 4 : index
+  %rsigma_count = index.mul %rows, %four : index
+  %rsigma_bytes = index.cast %rsigma_count : index to offset
+  %rsigma = buffer.alloca<global> align(256) %rsigma_bytes : buffer
+  %sixteen = index.constant 16 : offset
+  %global_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  %profile_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows32, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.return
+}
+
+// The generated implementation, for every width.
+kernel.def @norm_rows_generated(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) {
+  kernel.return
+}
+
+template.def<@norm.rms_quant_g128> priority(1) @norm_rms_quant_g128_generated(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) {
+  kernel.launch @norm_rows_generated[%rows](%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : [index](index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+command.def public target(@norm_target) @wide_norm() launch(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
+  %rows = index.constant 8 : index
+  %width = index.constant 4096 : index
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public target(@norm_target) @narrow_norm() launch(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
+  %rows = index.constant 8 : index
+  %width = index.constant 2048 : index
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+// The wide site dispatches the int8-aiter kernel with the kernel's twelve
+// arguments on its grid, and the provider's allocations are that program's
+// transient storage. The narrow site keeps the generated implementation. The
+// checks run in order: the kernel is not dispatched again after it.
+// CHECK: command_program[0]: @wide_norm
+// CHECK: transient: root[5] bytes=528 alignment=256
+// CHECK: command[0]: dispatch_direct @rms_norm_g128 arguments=12 workgroups=[120, 1, 1]
+// CHECK: command_program[1]: @narrow_norm
+// CHECK: transient: none
+// CHECK: command[0]: dispatch_direct @norm_rows_generated arguments=8 workgroups=[8, 1, 1]
+// CHECK-NOT: rms_norm_g128
+
+// ====
+
+// A site no provider fits is refused when its program is planned. The kernel
+// is never fitted where it was not compiled to run.
+// RUN: emit command-program @narrow_norm
+
+amdgpu.target<gfx908> @norm_target {subgroup_size = 64}
+
+template.decl @norm.rms_quant_g128(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer)
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) requires [#target.subgroup.size<64>] {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
+
+template.def<@norm.rms_quant_g128> requires [#target.subgroup.size<64>] priority(20) @norm_rms_quant_g128_aiter(%rows: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer, %q: buffer, %scales: buffer) where [eq(%width, 4096)] {
+  %programs = index.constant 120 : index
+  %stride = index.cast %width : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %four = index.constant 4 : index
+  %rsigma_count = index.mul %rows, %four : index
+  %rsigma_bytes = index.cast %rsigma_count : index to offset
+  %rsigma = buffer.alloca<global> align(256) %rsigma_bytes : buffer
+  %sixteen = index.constant 16 : offset
+  %global_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  %profile_scratch = buffer.alloca<global> align(256) %sixteen : buffer
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows32, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  template.return
+}
+
+command.def public target(@norm_target) @narrow_norm() launch(%input: buffer, %output: buffer, %weight: buffer, %q: buffer, %scales: buffer) {
+  %rows = index.constant 8 : index
+  %width = index.constant 2048 : index
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  // ERROR@+1: LOWERING/045 {op_name="template.apply", phase_name="select-templates", contract_key="norm.rms_quant_g128", failure_code="all_rejected"}
+  template.apply<@norm.rms_quant_g128>(%rows, %width, %epsilon, %input, %weight, %output, %q, %scales) : (index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}

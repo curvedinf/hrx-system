@@ -1148,6 +1148,27 @@ implemented capability. The live owners are `loom_kernel_fusion_plan_pairs`
 for fusion selection, `target/arch/cmd/lower/transients.c` for intermediate
 lifetimes and the compile-time wave scheduler for independent dispatch.
 
+**Test baseline.** A full-tree run at `4824ac0681` — `//loom/src/...`,
+`//loom/binding/c/test/...`, `//loom/py/...` and `//tools/mi100:all` — reports
+3,741 tests passing, 109 failing and 592 skipped. Fifty-five of the failing
+targets need no device. Fifty-one of them fail as well at `6facb138fa`, the
+commit before the external-kernel work, so they predate it: lowering goldens
+for the x86, SPIR-V, VM, scf and XDNA targets, which those sampled differ by
+block numbering and eliminated copies, and at least four logs that carry
+launch fusion's default of `71c4fa2ed9` — the two `loom-benchmark` tests, a
+CPU serve text test and the command-scenario harness, where a fused kernel's
+`kernel.barrier` is rejected. This work does not address them. Four Python
+tests passed there and failed at `4824ac0681`: `kernel.launch.config` had
+gained a second `HasParent` trait for `kernel.extern`, which the generated C
+metadata reads as an alternative parent and the Python verifier, used by the
+exporter and the importers, read as a second requirement that no parent could
+satisfy. The verifier now reads the traits as the C metadata does, with a test
+for either parent and for one outside them. Three command-program goldens in
+`target/arch/cmd/test` that predate the fusion default and format version 4
+are refreshed to the plans the compiler emits. The AMDGPU serve `jit_test`
+keeps its eight pre-existing workspace failures and the
+`program_plan_benchmark_test` abort remains.
+
 Checklist status after this revision: **80 of 257 task items checked**, 177
 open. Part 0 adds 18 items for the int8-aiter integration, which is now the
 priority and begins with the coverage inventory; one is checked.
@@ -1398,8 +1419,8 @@ so the unified attention's adoption includes quantizing the cache.
   eight bindings and matches a reference in double precision, floats within
   2^-16 relative and codes within one; a module naming an undeclared code
   object is refused at its binding, and a declared code object the package
-  lacks fails the catalog. What remains: no served model names an external
-  kernel, so `ep4r46` declares none; a model region must adopt one. Tests:
+  lacks fails the catalog. What remains: no served model applies a family an
+  external kernel provides, so `ep4r46` declares none. Tests:
   `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
   `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
@@ -1411,6 +1432,8 @@ so the unified attention's adoption includes quantizing the cache.
   needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`),
   `//loom/src/loom/transforms/kernel/test:extern_aiter_norm_test` (device;
   stamping needs no toolchain),
+  `//loom/src/loom/transforms/kernel/test:extern_fit` (selection by shape and
+  target, the fallback, and a refused site),
   `//tools/mi100:stamp_code_object_test`,
   `//tools/mi100:aiter_code_object_test` (the bytes against their digest,
   the record against the bytes, and the declaration and the stamping
@@ -1432,6 +1455,36 @@ so the unified attention's adoption includes quantizing the cache.
   one kernel, and that kernel is bound in a test rather than adopted.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.
+  **The first int8-aiter provider is registered, and sites select it by
+  shape.** No model names a kernel. A program applies a region family, and a
+  kernel registers as a provider of that family: the family states the
+  region's signature; the provider's `where` states the shapes its code object
+  was compiled for and its `requires` the target facts it needs, proven
+  against the target the site's command declares; and the provider's body
+  fits the family's signature to the kernel's — for the fork's
+  `rms_norm_g128`, contiguous row strides from the width, the row count,
+  epsilon, the kernel's side output and Triton's scratch as the program's
+  transient storage, and the grid it strides its rows by. The machinery is
+  Loom's own template selection; nothing was added to it. On an MI100 a site
+  4,096 wide dispatches the fork's kernel and matches the Loom reference over
+  eight random trials; a site 2,048 wide keeps the generated
+  implementation; with both providers registered the generated one takes
+  every other shape; under a wave32 target's facts the wide site falls back
+  to it as well; and with no fitting provider a site is refused when its
+  program is planned. The kernel has now run through both paths, the test
+  harness's and the serving JIT's, where selection happens as the command
+  program is compiled. Mutations confirm the fixture: widening the `where`,
+  swapping the priorities and changing the target facts each fail it. What
+  remains: the served programs launch `@llm.mistral5.rms_rows` directly, and
+  that region consumes no int8 quantization, so the library must express the
+  region as a family and the fork must provide a kernel that fits it before
+  any is adopted; the selection's per-provider evidence is a pass report,
+  which the served compile report does not yet carry, and the guardrail below
+  needs it. Tests:
+  `//loom/src/loom/transforms/kernel/test:extern_fit`,
+  `//loom/src/loom/transforms/kernel/test:extern_aiter_norm_test` (device),
+  `//loom/src/loom/tooling/target/amdgpu/serve:jit_test` (`JitExternTest`;
+  device).
 
 **Selection policy.** A qualified int8-aiter kernel is expected to win its
 region whenever it exists: its cores are tuned to a depth generated kernels

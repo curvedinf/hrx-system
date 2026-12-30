@@ -339,14 +339,17 @@ device. Source-declared parameter preparation policies accept the same formats.
 
 An external kernel, declared
 [`kernel.extern`](../reference/dialects/kernel/ops/extern.md) in a program,
-has its body in a code object compiled outside Loom. The package carries that
-code object beside the programs naming it and lists it in `code_objects`; a
-card's providers list theirs as `data`. Each declared file is opened when the
-model's programs are prepared; one that is missing or empty fails the model
-then. A kernel binds only a declared code object, from the bytes read at
-preparation, and those bytes belong to the identity of the compiled programs:
-a replaced code object is compiled again rather than served from a cache of the
-old one.
+has its body in a code object compiled outside Loom. A program applies a
+region through a template family and never names the kernel: a provider of
+that family whose body launches the kernel is selected at a site where its
+predicates and target requirements are proven, like any other
+[provider](../guide/facts-and-specialization.md). The package carries the code
+object beside the programs naming it and lists it in `code_objects`; a card's
+providers list theirs as `data`. Each declared file is opened when the model's
+programs are prepared; one that is missing or empty fails the model then. A
+kernel binds only a declared code object, from the bytes read at preparation,
+and those bytes belong to the identity of the compiled programs: a replaced
+code object is compiled again rather than served from a cache of the old one.
 
 Provider order is not an execution schedule. Loom's linker indexes symbols,
 resolves imported declarations and selects definitions reachable from named
