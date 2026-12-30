@@ -1300,15 +1300,81 @@ capture's other leading entries were 11 to 19% slower, however, for example
 grouped MXFP4 64.734 against 55.342 ms and recurrence 39.461 against
 35.404 ms. One rank also did 261.0 ms of non-collective work against 232.1
 to 236.0 ms on the others; the other three then wait in the collective,
-which is why their mean exceeds the slow rank's 31.4 ms. With one
-un-interleaved capture per configuration, clock or thermal drift cannot be
-separated from the total delta; the per-call collective median falling on
-every rank, while decode's small-message path stays at 12.553 ms busy
-(all-reduce median 15.8 µs in both captures), indicates that placement
-removes the large-all-reduce bottleneck. The total difference is not a clean
-gain estimate because the other entries moved. Removing the collective
-bottleneck exposes rank imbalance in compute; measuring a repeatable gain
-needs interleaved captures.
+which is why their mean exceeds the slow rank's 31.4 ms. A single
+un-interleaved capture cannot attribute the total delta because the other
+entries moved. The paired A-B-B-A profiles below reproduce the collective
+drop and show that the other entries' slowdown is systematic.
+
+### Peer placement measurement
+
+One A-B-B-A served block on the same `ep4r46` package and server
+(sha256 `e50177b3cefe`, the `d6f45051e6` compiler) compared
+`--launch_fusion=both` with coherent collective storage (A: control bytes
+0, slots 0) against peer placement (B: `--collective_control_bytes=131072
+--collective_slots=2`). Both arms compiled 2,132 kernels and returned
+matching known-answer and probe digests. The
+[run table](results/2026-12-30-placement-d6f45051e6.csv),
+[gate report](results/2026-12-30-placement-d6f45051e6.json) and
+[placement selection](results/2026-12-30-placement-selection-d6f45051e6.json)
+carry the evidence. Each cell is the median of the two runs per arm.
+
+| Metric | A coherent | B placed | B/A |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 65.61 | 65.87 | 1.0039 |
+| Cold prefill (tok/s) | 1,401.45 | 1,623.21 | 1.1582 |
+| Warm decode (tok/s) | 62.75 | 62.69 | 0.9991 |
+| Shared-prefix prefill (tok/s) | 1,287.86 | 1,464.22 | 1.1369 |
+| Shared-prefix decode (tok/s) | 62.52 | 62.01 | 0.9918 |
+
+The cold prefill run ranges do not overlap (A 1,394.5 to 1,408.4, B
+1,620.8 to 1,625.6); cold prefill improves 15.8% and shared-prefix prefill
+13.7%. The strict gate fails on warm decode (0.09%) and shared-prefix
+decode (0.82%). The placement selector scores the layout 1.0703 and
+rejects it because every rate must pass in the block, retaining coherent
+storage. Across the four runs, sample peak temperature rose from 56 to
+63 °C and median core frequency fell from 1,147 to 1,087 MHz. In phases
+matched to probe requests, B's prefill phases ran at lower mean core
+frequency (cold 981 against 1,032 MHz, shared-prefix 915 against
+1,005 MHz) with slightly higher mean power (cold 99.7 against 95.4 W)
+against the 105 W cap. No run reached the targets: the best arm medians
+are 16.5% of 400 decode tok/s and 40.6% of 4,000 prefill tok/s.
+
+The paired kernel profiles ran the profiling build in A-B-B-A order
+(`a1`, `b1`, `b2`, `a2`) with the same workload as the single captures
+(eight 512-token prefill chunks, 18 decode steps per rank, identical
+answer digests; 2,132 kernels). The
+[profile summary](results/2026-12-30-placement-profiles.csv) has each
+capture; the two-capture averages are:
+
+| Metric | A coherent | B placed | Change |
+|---|---:|---:|---:|
+| Decode busy (1,226 dispatches) | 12.603 ms | 12.649 ms | +0.4% |
+| Decode all-reduce (68 calls) | 1.388 ms | 1.454 ms | +4.8% |
+| Decode all-reduce median call | 16.1 µs | 16.4 µs | +1.9% |
+| 512-token prefill busy (2,518 dispatches) | 347.423 ms | 299.106 ms | −13.9% |
+| Large all-reduce (188 calls) | 130.154 ms | 52.590 ms | −59.6% |
+| Large all-reduce median call | 667.0 µs | 162.3 µs | −75.7% |
+| Non-collective prefill entries | 217.268 ms | 246.516 ms | +13.5% |
+| 135-token tail busy (2,062 dispatches) | 168.982 ms | 149.348 ms | −11.6% |
+
+The non-collective slowdown reproduces in both B captures and neither A
+capture despite the ABBA order: grouped MXFP4 MMA and `mma.macro64` both
+rose 16.8%, routing top-k 16.8%, chunked recurrence 6.8%, and tail compute
+11 to 15%. The compute kernels and code objects did not change; the
+clock samples and the 105 W cap point to power-limited clock behavior
+under the shifted collective/compute mix. It also explains the served
+numbers: six 512-token chunks save about 0.50 s of collective time, while
+the measured cold prompt falls 0.32 s; the remaining ~0.18 s matches the
+13.5% slower non-collective portion. Placement also widens the
+non-collective spread across the four rank streams from about 6 ms to
+30 ms; the three faster streams then wait in the collective (their
+per-stream all-reduce is 57 to 63 ms against 31 ms on the slow stream).
+After placement, prefill dispatch time is 31.7% experts/routing/FFN,
+28.5% Mistral5 attention/recurrence, 19.8% dense MMA/projection and 17.7%
+collectives; decode remains 28.4% Q8 projections and head, 26.1%
+Mistral5 attention/recurrence, 24.4% experts/routing/FFN, 11.7%
+collectives and 7.2% fused kernels. Placement removes most of the
+large-collective cost but not the target gap.
 
 ## External kernels on the device
 

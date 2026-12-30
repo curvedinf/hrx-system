@@ -1,0 +1,209 @@
+{
+  "key": {
+    "version": 2,
+    "package": "ep4r46",
+    "server": "/home/curved/.cache/bazel/_bazel_curved/ea8aec21d66d052e17341ead90878a50/execroot/_main/bazel-out/k8-fastbuild/bin/loom/src/loom/tools/loom-serve/loom-serve",
+    "devices": "/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+    "models": [
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/model.json",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/model.json",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/model.json",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/model.json"
+    ],
+    "names": [
+      "nemochonk-ep4-r0",
+      "nemochonk-ep4-r1",
+      "nemochonk-ep4-r2",
+      "nemochonk-ep4-r3"
+    ],
+    "weights": {
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf": [
+        64256,
+        37102984,
+        49524185280,
+        1798049281740595177,
+        1798049317993247638
+      ],
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf": [
+        64256,
+        37102992,
+        3858659584,
+        1798048722615066993,
+        1798048755326801192
+      ]
+    },
+    "sha256": {
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json": "483aeddab0ebbf4c6e96f8d3c535709798eae726f546362fbf173978f7dfb7bb",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/model.json": "28442087c187212f630caf86188750306f572faf342066f720838b8eaf759e95",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/model.json": "56b29ceac52f0279572db8f273bf9b572ed68f93f61d6c6a95e49ca04e722d35",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/model.json": "b9a2d43ca18ac634ec4132952cf9ae8b5bf26ba07f1b7faf3e8a3a7dbbceeb14",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/model.json": "15a5f5a1b90b1de265af0ef5d37ac4450060a27b441e3810d788284ed4951de3",
+      "/home/curved/.cache/bazel/_bazel_curved/ea8aec21d66d052e17341ead90878a50/execroot/_main/bazel-out/k8-fastbuild/bin/loom/src/loom/tools/loom-serve/loom-serve": "e50177b3cefeb8953aa7865ed52cf07525d38bfb4f0d853c982a8a9f5cfc40e9",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/model.loombc": "408a2f899cd5532ce1dd912c37005da1daade7e28cd364edead8cbe44f08d52e",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/prepare.loom": "11ffab3cc4a5e18f3b5664f42b6a36583a96e0554072c737b2405f8acffc114d",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/control.loom": "3c498a10f7ae1f2e96ab92df3102b285737518735118a5a71b5af66520d03369",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/tokenizer.json": "2201313318d0448234bc42c43bf40a237e0edcddb5934240a53bfe83fea5f7c4",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/model.loombc": "408a2f899cd5532ce1dd912c37005da1daade7e28cd364edead8cbe44f08d52e",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/prepare.loom": "11ffab3cc4a5e18f3b5664f42b6a36583a96e0554072c737b2405f8acffc114d",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/control.loom": "3c498a10f7ae1f2e96ab92df3102b285737518735118a5a71b5af66520d03369",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/tokenizer.json": "2201313318d0448234bc42c43bf40a237e0edcddb5934240a53bfe83fea5f7c4",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/model.loombc": "408a2f899cd5532ce1dd912c37005da1daade7e28cd364edead8cbe44f08d52e",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/prepare.loom": "11ffab3cc4a5e18f3b5664f42b6a36583a96e0554072c737b2405f8acffc114d",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/control.loom": "3c498a10f7ae1f2e96ab92df3102b285737518735118a5a71b5af66520d03369",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/tokenizer.json": "2201313318d0448234bc42c43bf40a237e0edcddb5934240a53bfe83fea5f7c4",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/model.loombc": "408a2f899cd5532ce1dd912c37005da1daade7e28cd364edead8cbe44f08d52e",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/prepare.loom": "11ffab3cc4a5e18f3b5664f42b6a36583a96e0554072c737b2405f8acffc114d",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/control.loom": "3c498a10f7ae1f2e96ab92df3102b285737518735118a5a71b5af66520d03369",
+      "/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/tokenizer.json": "2201313318d0448234bc42c43bf40a237e0edcddb5934240a53bfe83fea5f7c4",
+      "/home/curved/hrx-system/tools/mi100/c1_probe.py": "7935b1890cb3123555d03717840cb9c45f5c52bd97766c80af131ab59fd7d543"
+    },
+    "caps": {
+      "eef6e33e7241b585": 105000000,
+      "e1ec27534a658e94": 105000000,
+      "30116763f82061a9": 105000000,
+      "0c3cb04fa1bc76b0": 105000000
+    }
+  },
+  "launch_mode": "both",
+  "workload": {
+    "models": [
+      "nemochonk-ep4-r0",
+      "nemochonk-ep4-r1",
+      "nemochonk-ep4-r2",
+      "nemochonk-ep4-r3"
+    ],
+    "corpus_sha256": "db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb",
+    "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+    "shared_content_tokens_tokenizer": 17500,
+    "sampling": {
+      "temperature": 0,
+      "top_p": 1,
+      "top_k": 1
+    },
+    "output_budget": 256,
+    "requests": [
+      [
+        "warmup-short-tools",
+        22,
+        8,
+        0,
+        "length",
+        "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149"
+      ],
+      [
+        "w5-cold-0",
+        3240,
+        256,
+        0,
+        "length",
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a"
+      ],
+      [
+        "w5-cold-1",
+        3237,
+        256,
+        0,
+        "length",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1"
+      ],
+      [
+        "w5-cold-2",
+        3241,
+        256,
+        0,
+        "length",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      [
+        "w1-warm-prefix",
+        17524,
+        4,
+        0,
+        "length",
+        "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a"
+      ],
+      [
+        "w1-warmed-0",
+        17530,
+        256,
+        17408,
+        "length",
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88"
+      ],
+      [
+        "w1-warmed-1",
+        17528,
+        256,
+        17408,
+        "length",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8"
+      ],
+      [
+        "w1-warmed-2",
+        17531,
+        256,
+        17408,
+        "length",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    ],
+    "cold_count": 3,
+    "answer_sha256": "d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47"
+  },
+  "min_gain": 0.005,
+  "trials": [
+    {
+      "flags": [
+        "--collective_control_bytes=131072",
+        "--collective_slots=2"
+      ],
+      "score": 1.070291563563876,
+      "eligible": false,
+      "blocks": [
+        {
+          "directory": "/tmp/mh.iURQXq/bench-2026-12-30-placement",
+          "block": 0,
+          "control": {
+            "w5_decode_tok_s": 65.60974786641097,
+            "w5_prefill_tok_s": 1401.4507724088244,
+            "w1_warmed_decode_tok_s": 62.748322771667006,
+            "shared_prefix_prefill_tok_s": 1287.856284299819,
+            "shared_prefix_decode_tok_s": 62.523572547777384
+          },
+          "candidate": {
+            "w5_decode_tok_s": 65.86647762127626,
+            "w5_prefill_tok_s": 1623.2101438894306,
+            "w1_warmed_decode_tok_s": 62.69061807169477,
+            "shared_prefix_prefill_tok_s": 1464.2170848516782,
+            "shared_prefix_decode_tok_s": 62.00938789783454
+          },
+          "score": 1.070291563563876,
+          "ratios": {
+            "w5_decode_tok_s": 1.0039129818847654,
+            "w5_prefill_tok_s": 1.1582355769082382,
+            "w1_warmed_decode_tok_s": 0.9990803786073739,
+            "shared_prefix_prefill_tok_s": 1.1369413673729465,
+            "shared_prefix_decode_tok_s": 0.9917761473154797
+          },
+          "failures": [
+            [
+              "w1_warmed_decode_tok_s",
+              62.69061807169477,
+              62.748322771667006,
+              0.9990803786073739
+            ],
+            [
+              "shared_prefix_decode_tok_s",
+              62.00938789783454,
+              62.523572547777384,
+              0.9917761473154797
+            ]
+          ],
+          "passed": false
+        }
+      ]
+    }
+  ],
+  "selected_flags": [],
+  "passed": false
+}

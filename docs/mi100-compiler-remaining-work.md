@@ -2039,14 +2039,21 @@ The [arm B profile on 2026-12-30](../tools/mi100/README.md#arm-b-kernel-profile)
 at `d6f45051e6` (`--launch_fusion=both`, no collective placement) measures
 136.092 ms of large all-reduce in 348.597 ms per 512-token chunk (39.0%),
 55.342 ms of grouped MXFP4 matrix multiply and 35.404 ms of chunked
-recurrence. With `--collective_control_bytes=131072 --collective_slots=2`,
-a companion capture's median large all-reduce call falls from 700.2 to
-164.0 µs and total all-reduce to 50.955 ms; its other leading entries were
-11 to 19% slower, so the total difference is not a clean gain estimate.
-Decode has 1,226 serial dispatches per step with 12.470 ms of dispatch time
-and 13.350 ms span, no entry above 10.6% (all-reduce 1.318 ms); the Q8
-projection, Mistral5 attention/recurrence, and experts/routing/FFN groups
-take 3.59, 3.27 and 3.11 ms.
+recurrence. Paired A-B-B-A profiles reproduce it: with
+`--collective_control_bytes=131072 --collective_slots=2`, large all-reduce
+falls from 130.154 to 52.590 ms (median call 667.0 to 162.3 µs) and chunk
+busy time from 347.423 to 299.106 ms (−13.9%), while non-collective entries
+become 13.5% slower (grouped MXFP4 and `mma.macro64` +16.8%) alongside
+lower sampled core clocks near the 105 W cap. One served A-B-B-A block
+raises cold prefill from 1,401.45 to 1,623.21 tok/s (+15.8%) and
+shared-prefix prefill from 1,287.86 to 1,464.22 (+13.7%), but the strict
+gate fails on warm decode (−0.09%) and shared-prefix decode (−0.82%); the
+placement selector rejects the layout and retains coherent storage, so
+placement is not yet a qualified blanket default. Decode remains 1,226
+serial dispatches per step in 12.603 ms with no entry above 11.7%
+(all-reduce 1.388 ms); the Q8 projection and head, Mistral5
+attention/recurrence, and experts/routing/FFN groups take 3.58, 3.31 and
+3.11 ms.
 
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:
