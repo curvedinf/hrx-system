@@ -53,25 +53,24 @@ command.def public @attention_wave() launch(%source: buffer, %target: buffer) {
 }
 
 // ----
-low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 3}) @attention_wave() asm {
-  %52 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
-  %53 = resource<command_input> {index = 1, source_type = buffer} : reg<cmd.binding>
-  %54 = resource<command_input> {index = 2, source_type = buffer} : reg<cmd.binding>
-  %55 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
-  %56 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
-  %57 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
-  %58 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
-  %59 = cmd.constant.u64 0
-  %60 = cmd.constant.u64 -1
-  %61 = cmd.constant.u64 64
-  %62 = cmd.constant.u64 256
-  %63 = cmd.constant.u32 1
-  cmd.dispatch.direct<%55, %57>[%63, %63, %63](%52, %59, %60, %54, %59, %61)
-  cmd.dispatch.direct<%55, %57>[%63, %63, %63](%52, %59, %60, %54, %62, %61)
-  cmd.dispatch.direct<%55, %57>[%63, %63, %63](%52, %59, %60, %54, %61, %61)
-  cmd.dispatch.direct.barrier<%56, %58>[%63, %63, %63](%54, %59, %61, %54, %62, %61, %54, %61, %61, %53, %59, %60) {source_domain = "dispatch", target_domain = "dispatch"}
-  cmd.dispatch.direct.barrier<%55, %57>[%63, %63, %63](%52, %59, %60, %54, %59, %62) {source_domain = "dispatch", target_domain = "dispatch"}
-  cmd.dispatch.direct.barrier<%55, %57>[%63, %63, %63](%54, %59, %62, %53, %59, %60) {source_domain = "dispatch", target_domain = "dispatch"}
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 3, executable_count = 3, fixed_buffer_count = 0, rebindable_binding_count = 3}) @attention_wave() asm {
+  %61 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %62 = resource<command_input> {index = 1, source_type = buffer} : reg<cmd.binding>
+  %63 = resource<command_input> {index = 2, source_type = buffer} : reg<cmd.binding>
+  %64 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %65 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
+  %66 = resource<command_input> {index = 2, source_type = index} : reg<cmd.executable>
+  %67 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %68 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
+  %69 = resource<command_input> {index = 2, source_type = index} : reg<cmd.entry>
+  %70 = cmd.constant.u64 0
+  %71 = cmd.constant.u64 -1
+  %72 = cmd.constant.u64 64
+  %73 = cmd.constant.u64 256
+  %74 = cmd.constant.u32 1
+  cmd.dispatch.direct<%64, %67>[%74, %74, %74](%61, %70, %71, %63, %70, %72, %63, %73, %72, %63, %72, %72)
+  cmd.dispatch.direct.barrier<%65, %68>[%74, %74, %74](%63, %70, %72, %63, %73, %72, %63, %72, %72, %62, %70, %71) {source_domain = "dispatch", target_domain = "dispatch"}
+  cmd.dispatch.direct.barrier<%66, %69>[%74, %74, %74](%61, %70, %71, %62, %70, %71) {source_domain = "dispatch", target_domain = "dispatch"}
   return
 }
 

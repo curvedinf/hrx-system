@@ -25,7 +25,7 @@ command.def public @second() launch(%output: buffer) {
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=683
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=743
 command_program[0]: @second
   commands: 1
     dispatch_direct: 1
@@ -75,7 +75,7 @@ command.def public @placed() launch(%parameters: buffer, %count_storage: buffer,
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=placed backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=502
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=placed backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=522
 command_program[0]: @placed
   commands: 3
     dispatch_indirect: 2
@@ -113,7 +113,7 @@ command.def public @slab() launch() {
 }
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=slab backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=257
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=slab backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=277
 command_program[0]: @slab
   commands: 2
     dispatch_direct: 2
@@ -187,7 +187,7 @@ command.def public @fresh_observations() launch(%storage: view<1xi32>) {
 
 
 // ----
-COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=1080
+COMPILE-REPORT: summary artifact=target-artifact status=OK function=- backend=cmd bundle=- export=- export_symbol=- config=- lowered=- artifact_bytes=1168
 command_program[0]: @shared_sample
   commands: 5
     dispatch_direct: 1
@@ -215,6 +215,11 @@ command_program[1]: @fresh_observations
   command[2]: dispatch_direct barrier_before(dispatch_and_indirect -> dispatch) @__command_launch_counts_2 arguments=2 workgroups=[1, 1, 1]
   command[3]: dispatch_indirect barrier_before(dispatch -> dispatch_and_indirect) @consume_current arguments=1 counts=rebindable[1]+0:12
   binding[0]: rebindable[0]
+COMPILE-REPORT: fusion sites=6 candidates=3 vertical=0 horizontal=0 rejected=3 launches_saved=0
+COMPILE-REPORT: fusion sources=0 classes=0 products=0 reused=0
+COMPILE-REPORT: fusion_row[0] kind=none reason=geometry-mismatch first_idiom=unknown second_idiom=unknown match=unknown shape_class=unknown provider=- alternative_provider_count=0 alternative_providers= fused=false launches_saved=0 structural_hash=0 exchange=0 expected_savings_ns=0 forward_count=0 forwarded_bytes=0 elided_stores=0 sites=0,1 entries=3,3 scope=0 grids=0x0x0,0x0x0 product_id=0 product_reused=false same_wave=false potential_load_bytes_saved=0 workgroup_storage_bytes=0 storage_known=false shared_projection=false
+COMPILE-REPORT: fusion_row[1] kind=none reason=geometry-mismatch first_idiom=unknown second_idiom=unknown match=unknown shape_class=unknown provider=- alternative_provider_count=0 alternative_providers= fused=false launches_saved=0 structural_hash=0 exchange=0 expected_savings_ns=0 forward_count=0 forwarded_bytes=0 elided_stores=0 sites=1,2 entries=3,3 scope=0 grids=0x0x0,0x0x0 product_id=0 product_reused=false same_wave=false potential_load_bytes_saved=0 workgroup_storage_bytes=0 storage_known=false shared_projection=false
+COMPILE-REPORT: fusion_row[2] kind=none reason=geometry-mismatch first_idiom=unknown second_idiom=unknown match=unknown shape_class=unknown provider=- alternative_provider_count=0 alternative_providers= fused=false launches_saved=0 structural_hash=0 exchange=0 expected_savings_ns=0 forward_count=0 forwarded_bytes=0 elided_stores=0 sites=2,3 entries=3,3 scope=0 grids=0x0x0,0x0x0 product_id=0 product_reused=false same_wave=false potential_load_bytes_saved=0 workgroup_storage_bytes=0 storage_known=false shared_projection=false
 
 // ====
 
@@ -227,4 +232,4 @@ command.def public @empty() launch() {
 }
 
 // ----
-{"kind":"loom.compile_report","schema_version":0,"mode":"details","artifact_kind":"target-artifact","status":{"code":0,"name":"OK"},"detail_flags":1,"command_programs":[{"root":"empty","command_count":0,"command_counts":{"fill":0,"copy":0,"dispatch_direct":0,"dispatch_indirect":0,"barrier":0,"timestamp":0},"barrier_before_count":0,"fixed_buffer_count":0,"rebindable_binding_count":0,"executable_count":0,"entry_count":0,"binding_count":0,"parameter_root_count":0,"parameter_count":0,"transient":null,"commands":[],"bindings":[],"parameter_roots":[],"parameters":[]}],"function":"empty","backend":"cmd","target_family":"cmd","target_key":null,"target_bundle":null,"target_snapshot":null,"target_export":null,"target_export_symbol":null,"target_config":null,"lowered":null,"artifact_format":"loom-command","artifact_size":128,"entries":{"count":0,"rows":[]}}
+{"kind":"loom.compile_report","schema_version":0,"mode":"details","artifact_kind":"target-artifact","status":{"code":0,"name":"OK"},"detail_flags":1,"command_programs":[{"root":"empty","command_count":0,"command_counts":{"fill":0,"copy":0,"dispatch_direct":0,"dispatch_indirect":0,"barrier":0,"timestamp":0},"barrier_before_count":0,"fixed_buffer_count":0,"rebindable_binding_count":0,"executable_count":0,"entry_count":0,"binding_count":0,"parameter_root_count":0,"parameter_count":0,"transient":null,"commands":[],"bindings":[],"parameter_roots":[],"parameters":[]}],"function":"empty","backend":"cmd","target_family":"cmd","target_key":null,"target_bundle":null,"target_snapshot":null,"target_export":null,"target_export_symbol":null,"target_config":null,"lowered":null,"artifact_format":"loom-command","artifact_size":132,"entries":{"count":0,"rows":[]}}
