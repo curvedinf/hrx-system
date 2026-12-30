@@ -1221,6 +1221,95 @@ The [run table](results/2026-12-30-checkpoint-d6f45051e6.csv) and the
 [gate report](results/2026-12-30-checkpoint-d6f45051e6.json) carry the
 per-run rates and digests.
 
+### Arm B kernel profile
+
+A gfx908 dispatch profile of the `ep4r46` arm B server
+(`--launch_fusion=both`, no collective placement) was captured on the
+compiler at `d6f45051e6`. The profiling build added only
+`-DIREE_HAL_AMD_GPU_PROFILE_CAPACITY=65536` to `profile.c`; the server ran
+with `--device_profiling_mode=queue-events,dispatch-events,executable-metadata`.
+One four-rank request stream sent a warm-up prompt, a 512-token prompt, a
+3,207-token prompt and a 512-token prompt with 16 decode tokens. The first
+request is excluded: its prefill waited 6.2 s on average in
+`allreduce_large` while ranks finished lazy loading (61 ms to 9.7 s across
+ranks). The steady part has eight 512-token prefill chunks and 18 decode
+steps per rank; all four ranks returned identical answers. The
+[geometry table](results/2026-12-30-arm-b-profile.csv) has all 412
+entry/geometry rows over decode, the 512-token chunk and the 135-token tail.
+Entries below sum all geometries and average over rank submissions.
+
+| Decode entry | Calls | Mean total | Share |
+|---|---:|---:|---:|
+| `llm.collective.allreduce` | 68 | 1.318 ms | 10.6% |
+| `llm.portable.gemv_q8_0_staged` | 76 | 1.208 ms | 9.7% |
+| `llm.portable.gemv_q8_0_tiled` | 64 | 0.908 ms | 7.3% |
+| `llm.portable.experts.grouped_mxfp4_gemv_wave64` | 56 | 0.805 ms | 6.5% |
+| `llm.mistral5.gdp.convolution_tiled` | 96 | 0.582 ms | 4.7% |
+| `__launch_fusion_kernel_0` | 32 | 0.570 ms | 4.6% |
+| `llm.experts.prepare_relu2_half_large` | 28 | 0.530 ms | 4.3% |
+| `llm.mistral5.wide_row` | 85 | 0.479 ms | 3.8% |
+
+Decode has no dominant entry. Its 1,226 dispatches per step (103 entries)
+are strictly serial: 12.470 ms busy in a 13.350 ms span, 0.882 ms idle and
+zero overlap. The mean call takes 10.17 µs, the median 6.56 µs; 70.0% of
+dispatches finish within 10 µs (41.1% of the time) and 90.9% within 20 µs
+(70.9% of the time). By group, Q8 projections and the head take 3.59 ms
+(28.8%, 273 calls), Mistral5 attention and recurrence 3.27 ms (26.3%, 445),
+experts, routing and FFN 3.11 ms (24.9%, 312), collectives 1.34 ms (10.7%,
+70), the fused kernels 0.87 ms (7.0%, 64) and launch-count setup 0.28 ms
+(2.3%, 60). The checkpoint's 66.01 tok/s is 15.1 ms per token against this
+profile's 13.35 ms device span; the profile cannot attribute the remaining
+1.8 ms. Decode is limited by many small serial dispatches, not by one
+kernel: no entry reaches 11% and any one of the three large groups exceeds
+the 2.5 ms budget.
+
+| Prefill entry | Calls | Mean total | Share |
+|---|---:|---:|---:|
+| `llm.collective.allreduce_large` | 188 | 136.092 ms | 39.0% |
+| `llm.portable.experts.grouped_mxfp4_mma_wave64_rows16` | 56 | 55.342 ms | 15.9% |
+| `llm.mistral5.gdp.recurrent_chunk` | 32 | 35.404 ms | 10.2% |
+| `llm.portable.mma.macro64` | 136 | 24.776 ms | 7.1% |
+| `llm.routing.probability_topk_wide_batch6` | 28 | 15.218 ms | 4.4% |
+| `mistral5.sparse_qk4` | 128 | 13.088 ms | 3.8% |
+| `llm.portable.mma.macro64_split` | 164 | 10.833 ms | 3.1% |
+| `llm.portable.mma.macro64_q8s` | 28 | 9.743 ms | 2.8% |
+
+Prefill has a dominant entry. `allreduce_large` takes 136.092 ms of
+348.597 ms of dispatch time (39.0%) over 188 calls at 724 µs mean, 700 µs
+median and 972 µs p95. The four rank totals are 132.1 to 139.3 ms while
+non-collective work is 209.7 to 216.1 ms, so its duration is a symmetric
+lockstep cost rather than one slow rank. The 512-token chunk spans
+350.03 ms with 1.43 ms idle and no overlap. Grouped MXFP4 expert matrix
+multiply takes 55.342 ms (15.9%) and chunked recurrence 35.404 ms (10.2%);
+the dense `mma.macro*` family sums to 46.136 ms (13.2%). Across the six
+512-token chunks of the 3,207-token prompt, large all-reduce stays at 136.9
+to 140.7 ms, grouped MXFP4 plus `mma.macro64*` at 99.0 to 101.5 ms, and
+sparse attention grows from 13.8 to 54.6 ms as context grows. The 135-token
+tail chunk (2,062 dispatches, 169.68 ms) has 66.42 ms (39.1%) in large
+all-reduce and 26.42 ms (15.6%) in grouped MXFP4. The collective is the
+largest entry at every chunk length; the later chunks of the long prompt
+grow almost entirely through sparse attention (+40.8 ms).
+
+A companion capture of the same server with
+`--collective_control_bytes=131072 --collective_slots=2`
+([geometry table](results/2026-12-30-arm-b-placement-profile.csv)) lowers
+the median `allreduce_large` call from 700.2 µs to 164.0 µs. Every rank's
+median is 161.8 to 165.0 µs, against 694.1 to 705.3 µs without placement,
+and mean total all-reduce is 50.955 ms (292.145 ms chunk busy). That
+capture's other leading entries were 11 to 19% slower, however, for example
+grouped MXFP4 64.734 against 55.342 ms and recurrence 39.461 against
+35.404 ms. One rank also did 261.0 ms of non-collective work against 232.1
+to 236.0 ms on the others; the other three then wait in the collective,
+which is why their mean exceeds the slow rank's 31.4 ms. With one
+un-interleaved capture per configuration, clock or thermal drift cannot be
+separated from the total delta; the per-call collective median falling on
+every rank, while decode's small-message path stays at 12.553 ms busy
+(all-reduce median 15.8 µs in both captures), indicates that placement
+removes the large-all-reduce bottleneck. The total difference is not a clean
+gain estimate because the other entries moved. Removing the collective
+bottleneck exposes rank imbalance in compute; measuring a repeatable gain
+needs interleaved captures.
+
 ## External kernels on the device
 
 A kernel of a code object compiled outside Loom can be declared, planned and

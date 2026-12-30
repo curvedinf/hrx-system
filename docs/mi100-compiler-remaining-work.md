@@ -2035,6 +2035,19 @@ Collective durations include rank waiting. The measured submissions showed
 no overlap. The three largest operations in each graph already exceed
 the entire latency budget for that graph.
 
+The [arm B profile on 2026-12-30](../tools/mi100/README.md#arm-b-kernel-profile)
+at `d6f45051e6` (`--launch_fusion=both`, no collective placement) measures
+136.092 ms of large all-reduce in 348.597 ms per 512-token chunk (39.0%),
+55.342 ms of grouped MXFP4 matrix multiply and 35.404 ms of chunked
+recurrence. With `--collective_control_bytes=131072 --collective_slots=2`,
+a companion capture's median large all-reduce call falls from 700.2 to
+164.0 µs and total all-reduce to 50.955 ms; its other leading entries were
+11 to 19% slower, so the total difference is not a clean gain estimate.
+Decode has 1,226 serial dispatches per step with 12.470 ms of dispatch time
+and 13.350 ms span, no entry above 10.6% (all-reduce 1.318 ms); the Q8
+projection, Mistral5 attention/recurrence, and experts/routing/FFN groups
+take 3.59, 3.27 and 3.11 ms.
+
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:
 
