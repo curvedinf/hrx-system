@@ -1,0 +1,375 @@
+{
+  "label": "owner-rotation-ab-13820e71fd0b",
+  "order": "AB",
+  "A": {
+    "metrics": {
+      "w5_decode_tok_s": 65.84570559401732,
+      "w5_prefill_tok_s": 1616.9704995196519,
+      "w1_warmed_decode_tok_s": 62.772385535498074,
+      "shared_prefix_prefill_tok_s": 1454.0756762500507,
+      "shared_prefix_decode_tok_s": 61.60894759165316
+    },
+    "run": {
+      "mode": "both",
+      "server_sha256": "13820e71fd0bdc1797075667070ea035f0b4f8759eb94a65b05228a729b963bf",
+      "command": [
+        "/tmp/mh.iURQXq/loom-serve-oldlayout",
+        "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+        "--listen=127.0.0.1:43575",
+        "--launch_fusion=both",
+        "--collective_control_bytes=131072",
+        "--collective_slots=2",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/model.json"
+      ],
+      "boot_s": 39.6398874479346,
+      "compilation": [
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 1881,
+          "reused_kernels": 53,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 389937508300,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 73,
+          "reused_kernels": 1861,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 390265649478,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 105,
+          "reused_kernels": 1829,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 389657879158,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 73,
+          "reused_kernels": 1861,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 389787389464,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        }
+      ],
+      "boot_peak_host_kib": 1199848,
+      "gpu_start": {
+        "eef6e33e7241b585": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 53000
+        },
+        "e1ec27534a658e94": {
+          "power_uw": 36000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 49000
+        },
+        "30116763f82061a9": {
+          "power_uw": 33000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 50000
+        },
+        "0c3cb04fa1bc76b0": {
+          "power_uw": 34000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 50000
+        }
+      },
+      "answer_sha256": "d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47",
+      "first_request_s": 63.311530034057796,
+      "gpu_end": {
+        "eef6e33e7241b585": {
+          "power_uw": 42000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 62000
+        },
+        "e1ec27534a658e94": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 57000
+        },
+        "30116763f82061a9": {
+          "power_uw": 33000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 59000
+        },
+        "0c3cb04fa1bc76b0": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 59000
+        }
+      },
+      "peak_host_kib": 1249496
+    },
+    "clocks": {
+      "cold": {
+        "samples": 71,
+        "mean_core_hz": 969563380.2816901,
+        "mean_power_uw": 99669014.08450705,
+        "mean_temp_mc": 54147.887323943665
+      },
+      "prefix": {
+        "samples": 48,
+        "mean_core_hz": 874005208.3333334,
+        "mean_power_uw": 107541666.66666667,
+        "mean_temp_mc": 57156.25
+      },
+      "warmed": {
+        "samples": 52,
+        "mean_core_hz": 1068937500,
+        "mean_power_uw": 103192307.6923077,
+        "mean_temp_mc": 58769.230769230766
+      }
+    }
+  },
+  "B": {
+    "metrics": {
+      "w5_decode_tok_s": 65.66197620210463,
+      "w5_prefill_tok_s": 1551.211084692761,
+      "w1_warmed_decode_tok_s": 62.40188450780026,
+      "shared_prefix_prefill_tok_s": 1389.1052705098612,
+      "shared_prefix_decode_tok_s": 60.544233096196145
+    },
+    "run": {
+      "mode": "both",
+      "server_sha256": "8b66c092ad5e780a4141973593b57e8d672d134862d163714b2b6ff910b86eb2",
+      "command": [
+        "/home/curved/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve",
+        "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+        "--listen=127.0.0.1:51131",
+        "--launch_fusion=both",
+        "--collective_control_bytes=131072",
+        "--collective_slots=2",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank0/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank1/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank2/model.json",
+        "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4r46-rank3/model.json"
+      ],
+      "boot_s": 39.68208310613409,
+      "compilation": [
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 105,
+          "reused_kernels": 1829,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 390792744420,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 73,
+          "reused_kernels": 1861,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 390027573815,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 1881,
+          "reused_kernels": 53,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 393461455029,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        },
+        {
+          "event": "compilation",
+          "commands": 11,
+          "kernels": 73,
+          "reused_kernels": 1861,
+          "entries": 1934,
+          "workers": 8,
+          "stage_duration_sum_ns": 390332141773,
+          "notes": 0,
+          "warnings": 0,
+          "errors": 0,
+          "omitted_diagnostics": 0,
+          "diagnostics": []
+        }
+      ],
+      "boot_peak_host_kib": 1197952,
+      "gpu_start": {
+        "eef6e33e7241b585": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 57000
+        },
+        "e1ec27534a658e94": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 53000
+        },
+        "30116763f82061a9": {
+          "power_uw": 33000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 54000
+        },
+        "0c3cb04fa1bc76b0": {
+          "power_uw": 37000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 54000
+        }
+      },
+      "answer_sha256": "d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47",
+      "first_request_s": 64.45449220808223,
+      "gpu_end": {
+        "eef6e33e7241b585": {
+          "power_uw": 43000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 63000
+        },
+        "e1ec27534a658e94": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 59000
+        },
+        "30116763f82061a9": {
+          "power_uw": 34000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 61000
+        },
+        "0c3cb04fa1bc76b0": {
+          "power_uw": 38000000,
+          "cap_uw": 105000000,
+          "core_hz": 300000000,
+          "temperature_mc": 61000
+        }
+      },
+      "peak_host_kib": 1251824
+    },
+    "clocks": {
+      "cold": {
+        "samples": 72,
+        "mean_core_hz": 966381944.4444444,
+        "mean_power_uw": 97201388.8888889,
+        "mean_temp_mc": 56170.13888888889
+      },
+      "prefix": {
+        "samples": 51,
+        "mean_core_hz": 893848039.2156863,
+        "mean_power_uw": 101901960.78431372,
+        "mean_temp_mc": 59098.03921568627
+      },
+      "warmed": {
+        "samples": 52,
+        "mean_core_hz": 1079509615.3846154,
+        "mean_power_uw": 103307692.3076923,
+        "mean_temp_mc": 60620.192307692305
+      }
+    }
+  },
+  "A_server_sha256": "13820e71fd0bdc1797075667070ea035f0b4f8759eb94a65b05228a729b963bf",
+  "B_server_sha256": "8b66c092ad5e780a4141973593b57e8d672d134862d163714b2b6ff910b86eb2",
+  "A_answer_sha256": "d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47",
+  "B_answer_sha256": "d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47",
+  "strict_gate": {
+    "ratios": {
+      "w5_decode_tok_s": 0.9972096981837281,
+      "w5_prefill_tok_s": 0.9593317164126212,
+      "w1_warmed_decode_tok_s": 0.9940977067457745,
+      "shared_prefix_prefill_tok_s": 0.95531841512696,
+      "shared_prefix_decode_tok_s": 0.9827181840125887
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        65.66197620210463,
+        65.84570559401732,
+        0.9972096981837281
+      ],
+      [
+        "w5_prefill_tok_s",
+        1551.211084692761,
+        1616.9704995196519,
+        0.9593317164126212
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        62.40188450780026,
+        62.772385535498074,
+        0.9940977067457745
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1389.1052705098612,
+        1454.0756762500507,
+        0.95531841512696
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        60.544233096196145,
+        61.60894759165316,
+        0.9827181840125887
+      ]
+    ],
+    "passed": false
+  },
+  "bitwise": {
+    "mismatches": [],
+    "passed": true
+  },
+  "passed": false
+}

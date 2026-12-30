@@ -1639,8 +1639,11 @@ rose from 52 to 130 ms. Two payload striping widths were tested on the
 64 MiB package: 1 MiB and 8 MiB both failed the strict gate, regressing cold
 prefill from 1,584 to 1,478 and 1,571 to 1,506 tok/s respectively
 ([1 MiB](results/2026-12-30-aiter64-stripe1m-d6f45051e6.json),
-[8 MiB](results/2026-12-30-aiter64-stripe8m-d6f45051e6.json)). The
-owner-device memory/power contention is measured, not yet removed.
+[8 MiB](results/2026-12-30-aiter64-stripe8m-d6f45051e6.json)). A third
+layout that alternated the payload owner between devices on the two ring
+slots also regressed all metrics (ratios 0.9972, 0.9593, 0.9941, 0.9553,
+0.9827; [report](results/2026-12-30-owner-rotation-ab.json)) and was reverted.
+The owner-device memory/power contention is measured, not yet removed.
 
 ### Fused all-reduce, residual, RMSNorm and INT8 g128 quantization
 

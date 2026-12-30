@@ -1477,7 +1477,9 @@ so the unified attention's adoption includes quantizing the cache.
   reduces the compute spread to 4 ms but raises collective time from 52 to
   130 ms. Two payload striping widths (1 MiB and 8 MiB) were rejected by the
   strict gate; both regressed prefill (`aiter64-stripe1m/8m` gate reports).
-  Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
+  Alternating payload ownership across the two ring slots also failed the
+  strict gate (ratios 0.9972, 0.9593, 0.9941, 0.9553, 0.9827) and was
+  reverted. Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
   regressed all five metrics with ratios 0.9918, 0.9958, 0.9911, 0.9929 and
   0.9958, so overlap remains opt-in and no qualified decode dispatch
   reduction was obtained in this pass.
