@@ -1082,6 +1082,23 @@ class ModuleVerifier:
         path: str,
         parent_stack: tuple[Operation, ...],
     ) -> None:
+        # Several HasParent traits name alternative parents, as the generated
+        # C metadata's required_parents lists them; checked once for the op.
+        required_parents = [
+            trait.args[0]
+            for trait in op_decl.traits
+            if trait.name == "HasParent" and trait.args
+        ]
+        parent_name = parent_stack[-1].name if parent_stack else None
+        if required_parents and parent_name not in required_parents:
+            self.diagnostics.error(
+                "op has wrong parent",
+                source=path,
+                details=(
+                    "expected parent op "
+                    + " or ".join(f"'{name}'" for name in required_parents),
+                ),
+            )
         for trait in op_decl.traits:
             match trait.name:
                 case "ModuleScope":
@@ -1094,14 +1111,7 @@ class ModuleVerifier:
                             ),
                         )
                 case "HasParent":
-                    parent_name = parent_stack[-1].name if parent_stack else None
-                    if not trait.args or parent_name == trait.args[0]:
-                        continue
-                    self.diagnostics.error(
-                        "op has wrong parent",
-                        source=path,
-                        details=(f"expected parent op '{trait.args[0]}'",),
-                    )
+                    continue
                 case "HasAncestor":
                     if trait.args and any(
                         operation.name == trait.args[0] for operation in parent_stack

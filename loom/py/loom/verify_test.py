@@ -19,6 +19,7 @@ from loom.dsl import (
     ISOLATED_FROM_ABOVE,
     HasAncestor,
     HasAnyAncestor,
+    HasParent,
     InlinePolicy,
     Op,
     Operand,
@@ -1408,3 +1409,59 @@ def _diagnostic_text_contains(diagnostics: DiagnosticEngine, needle: str) -> boo
         str(diagnostic) for diagnostic in diagnostics.diagnostics
     )
     return needle in diagnostic_text
+
+
+def _verify_config_in(holder: str) -> DiagnosticEngine:
+    # An operation that either of two definitions may hold directly, as a
+    # launch configuration is held by a generated or by an external kernel.
+    config = Op(
+        "test.config",
+        traits=[HasParent("test.func"), HasParent("template.def")],
+    )
+    config_op = Operation(name="test.config")
+    if holder == "test.func":
+        holder_op = _func(
+            Region(blocks=[Block(ops=[config_op, Operation(name="test.yield")])])
+        )
+    elif holder == "func.def":
+        holder_op = _func_def_with_ops("holder", InlinePolicy.INLINE, config_op)
+    else:
+        holder_op = Operation(
+            name="template.def",
+            attributes={"family": "family", "implementation": "provider"},
+            regions=[
+                Region(
+                    blocks=[Block(ops=[config_op, Operation(name="template.return")])]
+                )
+            ],
+        )
+    module = Module()
+    module.add_symbol(_symbol("holder", holder_op))
+    module.add_symbol(
+        _symbol(
+            "family", Operation(name="template.decl", attributes={"family": "family"})
+        )
+    )
+    return verify_module(
+        module, ops=(*ALL_TEST_OPS, *ALL_FUNC_OPS, *ALL_TEMPLATE_OPS, config)
+    )
+
+
+@pytest.mark.parametrize("holder", ["test.func", "template.def"])
+def test_verifier_accepts_either_of_several_parents(holder: str) -> None:
+    # Several HasParent traits name alternative parents, as the generated C
+    # metadata's required_parents lists them.
+    diagnostics = _verify_config_in(holder)
+    assert not diagnostics.has_errors, "\n".join(
+        str(diagnostic) for diagnostic in diagnostics.diagnostics
+    )
+
+
+def test_verifier_rejects_a_parent_outside_several() -> None:
+    diagnostics = _verify_config_in("func.def")
+
+    assert _diagnostic_text_contains(diagnostics, "op has wrong parent")
+    assert _diagnostic_text_contains(
+        diagnostics,
+        "expected parent op 'test.func' or 'template.def'",
+    )
