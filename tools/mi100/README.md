@@ -1192,6 +1192,35 @@ The [run table](results/2026-12-30-checkpoint-a707ce3e71.csv) and the
 [gate report](results/2026-12-30-checkpoint-a707ce3e71.json) carry the
 per-run rates and digests.
 
+### Checkpoint `d6f45051e6`
+
+Four commits later — the Python verifier's parent rule, the command-program
+goldens, the fork's first registered provider and the reference-launch
+mechanism — the served package still declares no template family, so no
+served dispatch was expected to change, and none did beyond noise: both
+arms compiled their usual kernels (2,153 and 2,132) and every output digest
+matched. The one-block medians are the best of the four checkpoints so far.
+
+| Arm | Mode | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode |
+|---|---|---:|---:|---:|---:|---:|
+| A | off | 64.82 | 1431.1 | 62.00 | 1313.5 | 61.68 |
+| B | both | 66.01 | 1436.9 | 63.11 | 1317.6 | 62.52 |
+
+Arm medians, tok/s over a request. Every rate is above the previous
+checkpoint, and every rate of the `both` arm exceeds the `off` arm
+(ratios 1.0031 to 1.0184), so the strict
+five-rate comparison passes; one block cannot say the gap is real. The
+`both` arm booted in 39.6 s and compiled its
+first request in 97 s, where the `off`
+arm took 24 s and 104 s.
+No run reached the targets (17% of the decode and
+36% of the prefill target at the best arm
+medians).
+
+The [run table](results/2026-12-30-checkpoint-d6f45051e6.csv) and the
+[gate report](results/2026-12-30-checkpoint-d6f45051e6.json) carry the
+per-run rates and digests.
+
 ## External kernels on the device
 
 A kernel of a code object compiled outside Loom can be declared, planned and

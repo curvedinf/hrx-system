@@ -1,0 +1,164 @@
+{
+  "package": "ep4r46",
+  "order": "ABBA",
+  "arms": {
+    "A": {
+      "server": "/home/curved/.cache/bazel/_bazel_curved/ea8aec21d66d052e17341ead90878a50/execroot/_main/bazel-out/k8-fastbuild/bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "mode": "off",
+      "control_bytes": 0,
+      "stripe_bytes": 0,
+      "slots": 0
+    },
+    "B": {
+      "server": "/home/curved/.cache/bazel/_bazel_curved/ea8aec21d66d052e17341ead90878a50/execroot/_main/bazel-out/k8-fastbuild/bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "mode": "both",
+      "control_bytes": 0,
+      "stripe_bytes": 0,
+      "slots": 0
+    }
+  },
+  "server_sha256": {
+    "A": "e50177b3cefeb8953aa7865ed52cf07525d38bfb4f0d853c982a8a9f5cfc40e9",
+    "B": "e50177b3cefeb8953aa7865ed52cf07525d38bfb4f0d853c982a8a9f5cfc40e9"
+  },
+  "caps_w": [
+    105.0,
+    105.0,
+    105.0,
+    105.0
+  ],
+  "corpus_sha256": "db5bdf64bd99f1a7f9ad190f5555f4a9b3fe4693df2c64460d4d38ab4e012ebb",
+  "matched_requests": 8,
+  "control": {
+    "runs": 2,
+    "metrics": {
+      "w5_decode_tok_s": 64.81867814103785,
+      "w5_prefill_tok_s": 1431.1228752611842,
+      "w1_warmed_decode_tok_s": 61.99514672190497,
+      "shared_prefix_prefill_tok_s": 1313.5264161891796,
+      "shared_prefix_decode_tok_s": 61.677151988288095
+    },
+    "ranges": {
+      "w5_decode_tok_s": [
+        64.40027973158074,
+        65.23707655049498
+      ],
+      "w5_prefill_tok_s": [
+        1415.6897377341068,
+        1446.5560127882613
+      ],
+      "w1_warmed_decode_tok_s": [
+        61.525990415092444,
+        62.464303028717495
+      ],
+      "shared_prefix_prefill_tok_s": [
+        1301.010783073446,
+        1326.042049304913
+      ],
+      "shared_prefix_decode_tok_s": [
+        61.0448859771719,
+        62.30941799940429
+      ]
+    },
+    "boot_s": 24.004084017127752,
+    "first_request_s": 103.895280451281,
+    "kernels": 2153.0,
+    "boot_peak_host_kib": 714522.0,
+    "peak_host_kib": 766530.0,
+    "gpu_samples": 1528,
+    "peak_celsius": 63.0
+  },
+  "candidate": {
+    "runs": 2,
+    "metrics": {
+      "w5_decode_tok_s": 66.01234902798048,
+      "w5_prefill_tok_s": 1436.8568515392558,
+      "w1_warmed_decode_tok_s": 63.109951029559916,
+      "shared_prefix_prefill_tok_s": 1317.6288450690736,
+      "shared_prefix_decode_tok_s": 62.52303352492153
+    },
+    "ranges": {
+      "w5_decode_tok_s": [
+        65.98340702071694,
+        66.04129103524402
+      ],
+      "w5_prefill_tok_s": [
+        1433.7211506968888,
+        1439.992552381623
+      ],
+      "w1_warmed_decode_tok_s": [
+        62.9786013272017,
+        63.24130073191813
+      ],
+      "shared_prefix_prefill_tok_s": [
+        1314.3771358651895,
+        1320.8805542729574
+      ],
+      "shared_prefix_decode_tok_s": [
+        62.5146132100035,
+        62.53145383983955
+      ]
+    },
+    "boot_s": 39.58617126336321,
+    "first_request_s": 96.88183404272422,
+    "kernels": 2132.0,
+    "boot_peak_host_kib": 1192114.0,
+    "peak_host_kib": 1241670.0,
+    "gpu_samples": 1480,
+    "peak_celsius": 61.0
+  },
+  "regression": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0184155388720724,
+      "w5_prefill_tok_s": 1.0040066275071071,
+      "w1_warmed_decode_tok_s": 1.0179821222563707,
+      "shared_prefix_prefill_tok_s": 1.003123217644755,
+      "shared_prefix_decode_tok_s": 1.0137146659559453
+    },
+    "failures": [],
+    "passed": true
+  },
+  "goal_progress": {
+    "ratios": {
+      "w5_decode_tok_s": 0.1650308725699512,
+      "w5_prefill_tok_s": 0.3592142128848139,
+      "w1_warmed_decode_tok_s": 0.1577748775738998,
+      "shared_prefix_prefill_tok_s": 0.3294072112672684,
+      "shared_prefix_decode_tok_s": 0.15630758381230384
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        66.01234902798048,
+        400,
+        0.1650308725699512
+      ],
+      [
+        "w5_prefill_tok_s",
+        1436.8568515392558,
+        4000,
+        0.3592142128848139
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        63.109951029559916,
+        400,
+        0.1577748775738998
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1317.6288450690736,
+        4000,
+        0.3294072112672684
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        62.52303352492153,
+        400,
+        0.15630758381230384
+      ]
+    ],
+    "passed": false
+  },
+  "passed": false
+}
