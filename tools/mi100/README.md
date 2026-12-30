@@ -1123,6 +1123,31 @@ The [run table](results/2026-12-30-checkpoint-cce848a26b.csv) and the
 [gate report](results/2026-12-30-checkpoint-cce848a26b.json) carry the
 per-run rates, kernel counts, boot and first-request times and digests.
 
+### Checkpoint `3b007ee925`
+
+Five commits after the first checkpoint, which declare an external kernel
+(`kernel.extern`, a definition whose body is a code object's kernel), project
+it at its launch site, give it one class and its definition as its product,
+and bind its request to the code object in the runtime. None of the
+production kernels is an external kernel, so the served rates were not
+expected to move, and did not: every arm median is within 0.1 tok/s of the
+first checkpoint on all five rates.
+
+| Arm | Mode | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode |
+|---|---|---:|---:|---:|---:|---:|
+| A | off | 63.25 | 1409.2 | 60.68 | 1290.4 | 60.29 |
+| B | both | 63.85 | 1403.6 | 60.95 | 1283.3 | 60.45 |
+
+Arm medians, tok/s over a request. The boot and first-request times of the
+`both` runs in this block (39.6 s and 80–126 s against 23.9 s and 60–111 s
+with fusion off) are not comparable with the first checkpoint: compiler
+builds ran on the host during the block. The rates were measured after each
+server had finished compiling. No run reached the targets.
+
+The [run table](results/2026-12-30-checkpoint-3b007ee925.csv) and the
+[gate report](results/2026-12-30-checkpoint-3b007ee925.json) carry the
+per-run rates and digests.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)
