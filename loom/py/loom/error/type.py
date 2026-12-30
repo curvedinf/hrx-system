@@ -371,6 +371,28 @@ ERR_TYPE_023 = ErrorDef(
     params=(ErrorParam("symbol_name", ParamKind.STRING),),
 )
 
+# ERR_TYPE_024: A reference provider's kernel launches with its family's
+# signature.
+ERR_TYPE_024 = ErrorDef(
+    domain=ErrorDomain.TYPE,
+    code=24,
+    severity=Severity.ERROR,
+    summary="A reference provider's kernel launches with its family's signature.",
+    message=(
+        "kernel '{kernel}', launched by reference provider '{provider}', takes "
+        "{kernel_type} at argument {argument_index} where family '{family}' "
+        "takes {family_type}"
+    ),
+    params=(
+        ErrorParam("kernel", ParamKind.STRING),
+        ErrorParam("provider", ParamKind.STRING),
+        ErrorParam("kernel_type", ParamKind.TYPE),
+        ErrorParam("argument_index", ParamKind.U32),
+        ErrorParam("family", ParamKind.STRING),
+        ErrorParam("family_type", ParamKind.TYPE),
+    ),
+)
+
 ALL_TYPE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_TYPE_001,
     ERR_TYPE_002,
@@ -395,4 +417,5 @@ ALL_TYPE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_TYPE_021,
     ERR_TYPE_022,
     ERR_TYPE_023,
+    ERR_TYPE_024,
 )

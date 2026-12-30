@@ -1244,6 +1244,50 @@ static iree_status_t loom_link_plan_record_template_family_demand(
   return iree_ok_status();
 }
 
+// A family's reference kernel names its region: a reachable symbol of that
+// name demands the family, as an application of it would, so that each
+// provider of the family is linked for the site.
+static iree_status_t loom_link_plan_record_reference_demands(
+    loom_link_plan_t* plan, const loom_link_plan_options_t* options,
+    const loom_link_module_index_symbol_t* symbol,
+    loom_link_plan_live_cause_t cause) {
+  const iree_host_size_t family_count =
+      loom_link_module_index_template_family_count(plan->index);
+  for (iree_host_size_t i = 0; i < family_count; ++i) {
+    const loom_link_module_index_template_family_t* family =
+        loom_link_module_index_template_family_at(plan->index, i);
+    if (iree_string_view_is_empty(family->reference_kernel_name) ||
+        !iree_string_view_equal(family->reference_kernel_name, symbol->name)) {
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_link_plan_record_template_family_demand(
+        plan, options, family->ordinal, cause));
+    // The family declaration is a dependency of an application, and of a
+    // launch of the reference kernel as well. Its materialized symbol names
+    // the family at the site.
+    const loom_link_module_index_symbol_t* declaration =
+        loom_link_module_index_symbol_at(plan->index,
+                                         family->identity_symbol_ordinal);
+    if (declaration != NULL) {
+      IREE_RETURN_IF_ERROR(loom_link_plan_select_required_symbol(
+          plan, options, declaration, cause,
+          /*out_new_symbol_plan_ordinal=*/NULL));
+    }
+    if (family->reference_provider_symbol_ordinal !=
+        LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+      const loom_link_module_index_symbol_t* reference_provider =
+          loom_link_module_index_symbol_at(
+              plan->index, family->reference_provider_symbol_ordinal);
+      if (reference_provider != NULL) {
+        IREE_RETURN_IF_ERROR(loom_link_plan_select_required_symbol(
+            plan, options, reference_provider, cause,
+            /*out_new_symbol_plan_ordinal=*/NULL));
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_link_plan_record_symbol_facet_template_demands(
     loom_link_plan_t* plan, const loom_link_plan_options_t* options,
     const loom_link_module_index_symbol_t* symbol,
@@ -1308,6 +1352,11 @@ static loom_link_plan_live_cause_t loom_link_plan_facet_dependency_cause(
   };
 }
 
+static iree_status_t loom_link_plan_record_reference_demands(
+    loom_link_plan_t* plan, const loom_link_plan_options_t* options,
+    const loom_link_module_index_symbol_t* symbol,
+    loom_link_plan_live_cause_t cause);
+
 static iree_status_t loom_link_plan_expand_complete_symbol(
     loom_link_plan_t* plan, const loom_link_plan_options_t* options,
     const loom_link_module_index_symbol_t* symbol,
@@ -1352,6 +1401,18 @@ static iree_status_t loom_link_plan_expand_complete_symbol(
       IREE_RETURN_IF_ERROR(loom_link_plan_record_template_family_demand(
           plan, options, template_families[i], cause));
     }
+  }
+  if (plan->symbols.values[symbol_plan_ordinal]
+          .selection.primary_facet_ordinal !=
+      LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+    const loom_link_plan_facet_work_item_t* primary_facet =
+        &plan->facets.values[plan->symbols.values[symbol_plan_ordinal]
+                                 .selection.primary_facet_ordinal];
+    const loom_link_plan_live_cause_t cause =
+        loom_link_plan_facet_dependency_cause(
+            plan, symbol_plan_ordinal, primary_facet->selection.kind);
+    IREE_RETURN_IF_ERROR(
+        loom_link_plan_record_reference_demands(plan, options, symbol, cause));
   }
 
   return iree_ok_status();
@@ -1430,8 +1491,9 @@ static iree_status_t loom_link_plan_expand_facet(
   }
   IREE_RETURN_IF_ERROR(loom_link_plan_expand_symbol_facet_dependencies(
       plan, options, symbol, module, facet.kind, cause));
-  return loom_link_plan_record_symbol_facet_template_demands(
-      plan, options, symbol, module, facet.kind, cause);
+  IREE_RETURN_IF_ERROR(loom_link_plan_record_symbol_facet_template_demands(
+      plan, options, symbol, module, facet.kind, cause));
+  return loom_link_plan_record_reference_demands(plan, options, symbol, cause);
 }
 
 //===----------------------------------------------------------------------===//

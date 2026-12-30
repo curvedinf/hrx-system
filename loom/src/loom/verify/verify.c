@@ -11,7 +11,9 @@
 #include "loom/ir/module_record.h"
 #include "loom/ops/callable_effects.h"
 #include "loom/ops/error/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/template/ops.h"
 #include "loom/util/cfg_dominance.h"
 #include "loom/util/cfg_graph.h"
 #include "loom/verify/verify_argument_access.h"
@@ -926,6 +928,123 @@ static iree_status_t loom_verify_callable_contracts(
   return loom_verify_pending_diagnostic_status(state);
 }
 
+// A family's reference provider launches exactly one kernel, and that kernel
+// takes the family's arguments: a command program's launch of it is then an
+// application of the family with the launch's own arguments. A family has at
+// most one reference. Selection reads these facts as trusted.
+static iree_status_t loom_verify_template_references(
+    loom_verify_state_t* state) {
+  const loom_module_t* module = state->module;
+  for (iree_host_size_t i = 0;
+       i < module->symbols.count && !loom_verify_at_error_limit(state); ++i) {
+    const loom_op_t* op = module->symbols.entries[i].defining_op;
+    if (op == NULL || !loom_template_def_isa(op) ||
+        loom_template_def_reference(op) != LOOM_TEMPLATE_REFERENCE_REFERENCE) {
+      continue;
+    }
+    const loom_symbol_ref_t family = loom_template_def_family(op);
+    if (!loom_symbol_ref_is_valid(family) ||
+        module->symbols.entries[family.symbol_id].defining_op == NULL) {
+      continue;
+    }
+    const loom_symbol_ref_t self = {
+        .module_id = 0, .symbol_id = (loom_symbol_id_t)i};
+    for (iree_host_size_t j = i + 1; j < module->symbols.count; ++j) {
+      const loom_op_t* other = module->symbols.entries[j].defining_op;
+      if (other == NULL || !loom_template_def_isa(other) ||
+          loom_template_def_reference(other) !=
+              LOOM_TEMPLATE_REFERENCE_REFERENCE ||
+          loom_template_def_family(other).symbol_id != family.symbol_id) {
+        continue;
+      }
+      const loom_symbol_ref_t second = {
+          .module_id = 0, .symbol_id = (loom_symbol_id_t)j};
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_verify_symbol_name(state, family)),
+          loom_param_string(loom_verify_symbol_name(state, self)),
+          loom_param_string(loom_verify_symbol_name(state, second)),
+      };
+      loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_076, params,
+                                  IREE_ARRAYSIZE(params));
+    }
+
+    // The launches held directly in the provider's body.
+    const loom_op_t* launch = NULL;
+    uint32_t launch_count = 0;
+    const loom_region_t* body =
+        loom_func_like_body(loom_func_like_const_cast(module, op));
+    if (body != NULL && body->block_count == 1) {
+      const loom_block_t* block = loom_region_const_block(body, 0);
+      for (const loom_op_t* cursor = block->first_op; cursor != NULL;
+           cursor = cursor->next_op) {
+        if (loom_kernel_launch_isa(cursor)) {
+          ++launch_count;
+          launch = cursor;
+        }
+      }
+    }
+    if (launch_count != 1) {
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_verify_symbol_name(state, self)),
+          loom_param_string(loom_verify_symbol_name(state, family)),
+          loom_param_u32(launch_count),
+      };
+      loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_075, params,
+                                  IREE_ARRAYSIZE(params));
+      continue;
+    }
+    const loom_symbol_ref_t kernel = loom_kernel_launch_callee(launch);
+    const loom_func_like_t family_function = loom_func_like_const_cast(
+        module, module->symbols.entries[family.symbol_id].defining_op);
+    const loom_func_like_t kernel_function = loom_func_like_const_cast(
+        module, module->symbols.entries[kernel.symbol_id].defining_op);
+    if (!loom_func_like_isa(family_function) ||
+        !loom_func_like_isa(kernel_function)) {
+      continue;
+    }
+    uint16_t family_count = 0;
+    const loom_value_id_t* family_args =
+        loom_func_like_arg_ids(family_function, &family_count);
+    uint16_t kernel_count = 0;
+    const loom_value_id_t* kernel_args =
+        loom_func_like_arg_ids(kernel_function, &kernel_count);
+    const uint16_t common =
+        family_count < kernel_count ? family_count : kernel_count;
+    for (uint16_t a = 0; a < common; ++a) {
+      const loom_type_t family_type =
+          loom_module_value_type(module, family_args[a]);
+      const loom_type_t kernel_type =
+          loom_module_value_type(module, kernel_args[a]);
+      if (loom_type_equal(family_type, kernel_type)) {
+        continue;
+      }
+      const loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_verify_symbol_name(state, kernel)),
+          loom_param_string(loom_verify_symbol_name(state, self)),
+          loom_param_type(kernel_type),
+          loom_param_u32(a),
+          loom_param_string(loom_verify_symbol_name(state, family)),
+          loom_param_type(family_type),
+      };
+      loom_verify_emit_structured(state, op, LOOM_ERR_TYPE_024, params,
+                                  IREE_ARRAYSIZE(params));
+    }
+    if (family_count == kernel_count) {
+      continue;
+    }
+    const loom_diagnostic_param_t params[] = {
+        loom_param_string(loom_verify_symbol_name(state, kernel)),
+        loom_param_string(loom_verify_symbol_name(state, self)),
+        loom_param_u32(kernel_count),
+        loom_param_string(loom_verify_symbol_name(state, family)),
+        loom_param_u32(family_count),
+    };
+    loom_verify_emit_structured(state, op, LOOM_ERR_STRUCTURE_077, params,
+                                IREE_ARRAYSIZE(params));
+  }
+  return loom_verify_pending_diagnostic_status(state);
+}
+
 //===----------------------------------------------------------------------===//
 // Module and function verification entry points
 //===----------------------------------------------------------------------===//
@@ -1128,6 +1247,14 @@ iree_status_t loom_verify_module(const loom_module_t* module,
     }
   }
 
+  if (out_result->error_count == 0) {
+    diagnostic_status = loom_verify_template_references(&state);
+    if (!iree_status_is_ok(diagnostic_status)) {
+      loom_verify_state_deinitialize(&state);
+      return diagnostic_status;
+    }
+  }
+
   // Static encoding aliases may be authored without an operation or type use.
   // Diagnose only those malformed records not already attributed during the
   // operation walk.
@@ -1207,6 +1334,9 @@ iree_status_t loom_verify_functions(const loom_module_t* module,
   }
   if (iree_status_is_ok(verify_status) && out_result->error_count == 0) {
     verify_status = loom_verify_consumption_check(&state);
+  }
+  if (iree_status_is_ok(verify_status) && out_result->error_count == 0) {
+    verify_status = loom_verify_template_references(&state);
   }
   loom_verify_state_deinitialize(&state);
   return verify_status;

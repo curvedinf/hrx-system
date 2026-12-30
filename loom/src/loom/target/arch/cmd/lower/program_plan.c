@@ -30,6 +30,7 @@
 #include "loom/transforms/cleanup/pass_environment.h"
 #include "loom/transforms/kernel/resolve_launches.h"
 #include "loom/transforms/symbol/template_expansion_pipeline.h"
+#include "loom/transforms/symbol/template_selection.h"
 #include "loom/util/fact_table.h"
 
 static iree_string_view_t loom_cmd_program_plan_symbol_name(
@@ -836,6 +837,13 @@ iree_status_t loom_cmd_program_plan_build_from_materialization(
   loom_kernel_launch_resolution_t launch_resolution = {0};
   bool has_templates = false;
   bool valid = false;
+  if (iree_status_is_ok(status)) {
+    // A command program's launch of a family's reference kernel is an
+    // application of the family before launch resolution rewrites it.
+    bool lifted = false;
+    status = loom_template_lift_reference_launches(
+        plan_module, &plan_module->arena, &lifted);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_symbol_reference_table_build(plan_module, &scratch_arena,
                                                &references);

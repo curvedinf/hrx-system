@@ -1474,14 +1474,29 @@ so the unified attention's adoption includes quantizing the cache.
   program is planned. The kernel has now run through both paths, the test
   harness's and the serving JIT's, where selection happens as the command
   program is compiled. Mutations confirm the fixture: widening the `where`,
-  swapping the priorities and changing the target facts each fail it. What
-  remains: the served programs launch `@llm.mistral5.rms_rows` directly, and
-  that region consumes no int8 quantization, so the library must express the
-  region as a family and the fork must provide a kernel that fits it before
-  any is adopted; the selection's per-provider evidence is a pass report,
+  swapping the priorities and changing the target facts each fail it.
+
+  **The model's direct launches meet the same selection.** One provider of a
+  family is marked `reference` and launches the region's reference kernel,
+  the model's implementation. A command program's launch of that kernel is an
+  application of the family with the launch's arguments: the planner records
+  the demand when a reachable symbol names a family's reference kernel and
+  keeps the family declaration and providers linked, the index materializer
+  lifts the launch in its analysis module, and the command plan lifts it
+  before kernel resolution rewrites it. The link path and the materializer
+  each use it; the module verifier holds a reference to exactly one launch of
+  one kernel whose argument types and count are the family's, and a family to
+  at most one reference (`STRUCTURE/075`–`077`, `TYPE/024`).
+  `reference_launch.loom-test` covers selection by shape, the reference
+  fallback, a launch in a loop body, and the diagnostics. What remains: the
+  served programs launch `@llm.mistral5.rms_rows` directly, and that region
+  consumes no int8 quantization, so the library must express the region as a
+  family with a reference provider and the fork must provide kernels that fit
+  the regions it has; the selection's per-provider evidence is a pass report,
   which the served compile report does not yet carry, and the guardrail below
   needs it. Tests:
   `//loom/src/loom/transforms/kernel/test:extern_fit`,
+  `//loom/src/loom/target/arch/cmd/test:reference_launch`,
   `//loom/src/loom/transforms/kernel/test:extern_aiter_norm_test` (device),
   `//loom/src/loom/tooling/target/amdgpu/serve:jit_test` (`JitExternTest`;
   device).

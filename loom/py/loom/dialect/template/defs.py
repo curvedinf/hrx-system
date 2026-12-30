@@ -50,6 +50,8 @@ from loom.dsl import (
     CallLikeInterface,
     CallLikeKind,
     Dialect,
+    EnumCase,
+    EnumDef,
     FuncLikeInterface,
     Op,
     Operand,
@@ -71,6 +73,18 @@ template_ops = Dialect(
 )
 
 _RETAIN_ATTR = AttrDef("retain", "enum", enum_def=Retain, optional=True)
+
+Reference = EnumDef(
+    "Reference",
+    [
+        EnumCase(
+            "reference",
+            1,
+            doc=("The family's reference implementation: the one a command program's launch of its kernel is an application of the family."),
+        ),
+    ],
+    doc=("Marks the provider whose launched kernel names the family's region. At most one provider of a family is the reference."),
+)
 
 _MODIFIER_ATTRS = [
     AttrDef("visibility", "enum", enum_def=Visibility, optional=True),
@@ -205,12 +219,14 @@ _PROVIDER_ATTRS = [
     *_MODIFIER_ATTRS,
     *_APPLICABILITY_ATTRS,
     AttrDef("priority", "i64", optional=True),
+    AttrDef("reference", "enum", enum_def=Reference, optional=True),
     _RETAIN_ATTR,
 ]
 
 _PROVIDER_FORMAT = [
     TemplateParam("family"),
     *_MODIFIER_FORMAT,
+    OptionalGroup([Attr("reference")], anchor="reference"),
     _TEMPERATURE,
     *_TARGET_FORMAT,
     *TARGET_REQUIREMENTS_FORMAT,
@@ -227,7 +243,8 @@ template_def = Op(
         "Constraint-matched bodyful implementation of a template family. "
         "Declared input dimensions and complete encodings are applicability "
         "requirements. Other input structure and the family result contract "
-        "remain exact."
+        "remain exact. The reference provider launches the one kernel whose "
+        "launches in command programs are applications of the family."
     ),
     traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
     attrs=list(_PROVIDER_ATTRS),

@@ -10,6 +10,8 @@
 
 #include "loom/ir/module.h"
 #include "loom/ops/func_symbol_facts.h"
+#include "loom/ops/kernel/ops.h"
+#include "loom/ops/template/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 
@@ -164,6 +166,13 @@ static iree_status_t loom_template_provider_catalog_populate_local(
         .target_conditions = facts->target_conditions,
         .target_condition_count = facts->target_condition_count,
     };
+    if (kind == LOOM_TEMPLATE_PROVIDER_KIND_DEF &&
+        loom_template_def_reference(symbol->defining_op) ==
+            LOOM_TEMPLATE_REFERENCE_REFERENCE) {
+      // Module verification holds the provider's body to one launch of one
+      // kernel that takes the family's arguments; selection reads the launch.
+      provider->reference = true;
+    }
     IREE_RETURN_IF_ERROR(loom_template_provider_catalog_target_facts(
         module, fact_table, facts->target_symbol, &provider->target_facts));
   }
@@ -389,4 +398,32 @@ loom_template_provider_slice_t loom_template_provider_catalog_lookup(
       .providers = catalog->providers + bucket->first_provider_index,
       .count = bucket->provider_count,
   };
+}
+
+bool loom_template_reference_launch(const loom_module_t* module,
+                                    const loom_op_t* reference_provider,
+                                    loom_symbol_ref_t* out_family,
+                                    loom_symbol_ref_t* out_kernel) {
+  *out_family = loom_symbol_ref_null();
+  *out_kernel = loom_symbol_ref_null();
+  if (reference_provider == NULL ||
+      !loom_template_def_isa(reference_provider) ||
+      loom_template_def_reference(reference_provider) !=
+          LOOM_TEMPLATE_REFERENCE_REFERENCE) {
+    return false;
+  }
+  const loom_region_t* body =
+      loom_func_like_body(loom_func_like_const_cast(module, reference_provider));
+  if (body == NULL || body->block_count != 1) {
+    return false;
+  }
+  for (const loom_op_t* cursor = loom_region_const_block(body, 0)->first_op;
+       cursor != NULL; cursor = cursor->next_op) {
+    if (loom_kernel_launch_isa(cursor)) {
+      *out_family = loom_template_def_family(reference_provider);
+      *out_kernel = loom_kernel_launch_callee(cursor);
+      return true;
+    }
+  }
+  return false;
 }

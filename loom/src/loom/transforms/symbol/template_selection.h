@@ -88,6 +88,21 @@ iree_status_t loom_template_selection_create(loom_pass_t* pass,
 // intact in early mode and diagnose alongside unresolved applies in final mode.
 iree_status_t loom_template_selection_run(loom_pass_t* pass,
                                           loom_module_t* module);
+// True when any template.def of |module| is a family's reference provider.
+bool loom_template_module_has_reference(loom_module_t* module);
+
+// Replaces every command program's launch of a family's reference kernel with
+// an application of the family carrying the launch's own arguments, so that
+// selection considers each provider of the family at the site. Reports whether
+// anything changed.
+iree_status_t loom_template_lift_reference_launches(
+    loom_module_t* module, iree_arena_allocator_t* arena, bool* out_changed);
+
+// The same as a pass: lift-reference-launches.
+iree_status_t loom_template_lift_reference_launches_run(loom_pass_t* pass,
+                                                        loom_module_t* module);
+const loom_pass_info_t* loom_template_lift_pass_info(void);
+
 
 #ifdef __cplusplus
 }

@@ -162,6 +162,7 @@ loom_cc_library(
     deps = [
         ":func_contract",
         ":symbol_policy",
+        "//loom/src/loom/analysis:template_provider_catalog",
         "//loom/src/loom/analysis:symbol_references",
         "//loom/src/loom/analysis:symbol_value_constraints",
         "//loom/src/loom/error:emitter",
@@ -172,6 +173,7 @@ loom_cc_library(
         "//loom/src/loom/ops:callable_effects",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/template",
         "//loom/src/loom/rewrite:materialize",
         "//loom/src/loom/rewrite:remap",
@@ -221,6 +223,7 @@ loom_cc_library(
     ],
     deps = [
         ":symbol_policy",
+        "//loom/src/loom/analysis:template_provider_catalog",
         "//loom/src/loom/analysis:symbol_references",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/error:error_defs",

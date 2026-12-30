@@ -246,6 +246,13 @@ typedef struct loom_link_module_index_template_family_t {
   iree_host_size_t identity_symbol_ordinal;
   // Borrowed family symbol name for diagnostics.
   iree_string_view_t name;
+  // Name of the kernel the family's reference provider launches, or empty
+  // when no provider of the family is its reference. Recorded for providers
+  // indexed from a materialized module.
+  iree_string_view_t reference_kernel_name;
+  // Index-wide symbol ordinal of the family's reference provider, or
+  // INVALID_ORDINAL when none is recorded.
+  iree_host_size_t reference_provider_symbol_ordinal;
   // Provider-symbol chain in stable index order.
   struct {
     // First symbol ordinal, or INVALID_ORDINAL.

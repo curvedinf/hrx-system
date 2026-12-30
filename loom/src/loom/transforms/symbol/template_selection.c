@@ -23,7 +23,9 @@
 #include "loom/ir/facts.h"
 #include "loom/ir/local_value_domain.h"
 #include "loom/ir/module.h"
+#include "loom/ops/command/ops.h"
 #include "loom/ops/func/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/target/facts.h"
@@ -129,6 +131,18 @@ static const loom_pass_info_t loom_template_selection_pass_info_storage = {
 
 const loom_pass_info_t* loom_template_selection_pass_info(void) {
   return &loom_template_selection_pass_info_storage;
+}
+
+static const loom_pass_info_t loom_template_lift_pass_info_storage = {
+    .name = IREE_SVL("lift-reference-launches"),
+    .description = IREE_SVL(
+        "Replace each command program's launch of a family's reference kernel "
+        "with an application of the family."),
+    .kind = LOOM_PASS_MODULE,
+};
+
+const loom_pass_info_t* loom_template_lift_pass_info(void) {
+  return &loom_template_lift_pass_info_storage;
 }
 
 static iree_status_t loom_template_selection_parse_mode(
@@ -1193,6 +1207,159 @@ static iree_status_t loom_template_selection_visit_reachable_demand(
     const loom_template_demand_t* demand) {
   return loom_template_selection_analyze_apply(
       (loom_template_selection_state_t*)user_data, context, demand);
+}
+
+//===----------------------------------------------------------------------===//
+// Reference launches
+//===----------------------------------------------------------------------===//
+
+// One launch of a family's reference kernel, to become an application.
+typedef struct loom_template_lift_t {
+  // The launch to replace.
+  loom_op_t* launch;
+  // The family whose reference provider launches it.
+  loom_symbol_ref_t family;
+} loom_template_lift_t;
+
+typedef struct loom_template_lifts_t {
+  // Owned by the caller; growth comes from here.
+  iree_arena_allocator_t* arena;
+  loom_template_lift_t* values;
+  iree_host_size_t count;
+  iree_host_size_t capacity;
+} loom_template_lifts_t;
+
+bool loom_template_module_has_reference(loom_module_t* module) {
+  for (iree_host_size_t i = 0; i < module->symbols.count; ++i) {
+    const loom_op_t* op = module->symbols.entries[i].defining_op;
+    if (op != NULL && loom_template_def_isa(op) &&
+        loom_template_def_reference(op) == LOOM_TEMPLATE_REFERENCE_REFERENCE) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The reference family of a kernel launched by a reference provider of this
+// module, or null when none is.
+static loom_symbol_ref_t loom_template_reference_family_of_kernel(
+    const loom_module_t* module, loom_symbol_id_t kernel) {
+  for (iree_host_size_t i = 0; i < module->symbols.count; ++i) {
+    const loom_op_t* op = module->symbols.entries[i].defining_op;
+    loom_symbol_ref_t family = loom_symbol_ref_null();
+    loom_symbol_ref_t launched = loom_symbol_ref_null();
+    if (loom_template_reference_launch(module, op, &family, &launched) &&
+        launched.symbol_id == kernel) {
+      return family;
+    }
+  }
+  return loom_symbol_ref_null();
+}
+
+static iree_status_t loom_template_collect_lifts_block(
+    const loom_module_t* module, const loom_block_t* block,
+    loom_template_lifts_t* lifts) {
+  for (const loom_op_t* op = block->first_op; op != NULL; op = op->next_op) {
+    if (loom_kernel_launch_isa(op)) {
+      const loom_symbol_ref_t callee = loom_kernel_launch_callee(op);
+      const loom_symbol_ref_t family =
+          callee.module_id == 0
+              ? loom_template_reference_family_of_kernel(module,
+                                                         callee.symbol_id)
+              : loom_symbol_ref_null();
+      if (!loom_symbol_ref_is_valid(family)) {
+        continue;
+      }
+      if (lifts->count == lifts->capacity) {
+        const iree_host_size_t capacity =
+            lifts->capacity ? lifts->capacity * 2 : 8;
+        loom_template_lift_t* grown = NULL;
+        IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+            lifts->arena, capacity, sizeof(*grown), (void**)&grown));
+        if (lifts->count) {
+          memcpy(grown, lifts->values, lifts->count * sizeof(*grown));
+        }
+        lifts->values = grown;
+        lifts->capacity = capacity;
+      }
+      lifts->values[lifts->count++] =
+          (loom_template_lift_t){(loom_op_t*)op, family};
+    }
+    // A loop body holds launches too.
+    loom_region_t** regions = loom_op_regions(op);
+    for (uint8_t r = 0; r < op->region_count; ++r) {
+      for (uint16_t b = 0; b < regions[r]->block_count; ++b) {
+        IREE_RETURN_IF_ERROR(loom_template_collect_lifts_block(
+            module, loom_region_const_block(regions[r], b), lifts));
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+// A command program's launch of a family's reference kernel is an application
+// of the family with the launch's own arguments. Lifted before selection, the
+// launch takes any provider that fits the site and the reference elsewhere.
+iree_status_t loom_template_lift_reference_launches(
+    loom_module_t* module, iree_arena_allocator_t* arena, bool* out_changed) {
+  *out_changed = false;
+  loom_template_lifts_t lifts = {.arena = arena};
+  for (iree_host_size_t i = 0; i < module->symbols.count; ++i) {
+    const loom_op_t* op = module->symbols.entries[i].defining_op;
+    if (op == NULL || !loom_command_def_isa(op)) {
+      continue;
+    }
+    loom_region_t** regions = loom_op_regions(op);
+    for (uint8_t r = 0; r < op->region_count; ++r) {
+      for (uint16_t b = 0; b < regions[r]->block_count; ++b) {
+        IREE_RETURN_IF_ERROR(loom_template_collect_lifts_block(
+            module, loom_region_const_block(regions[r], b), &lifts));
+      }
+    }
+  }
+  if (lifts.count == 0) {
+    return iree_ok_status();
+  }
+
+  loom_rewriter_t rewriter = {0};
+  loom_rewriter_initialize(&rewriter, module, arena);
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < lifts.count && iree_status_is_ok(status);
+       ++i) {
+    loom_op_t* launch = lifts.values[i].launch;
+    // The launch grid is not a kernel argument: the family takes the launch's
+    // arguments.
+    const loom_value_slice_t arguments = loom_kernel_launch_arguments(launch);
+    loom_builder_set_before(&rewriter.builder, launch);
+    loom_op_t* application = NULL;
+    status = loom_template_apply_build(
+        &rewriter.builder, /*build_flags=*/0, lifts.values[i].family,
+        arguments.values, arguments.count, /*effect_contract=*/0,
+        /*temperature=*/0, /*result_types=*/NULL, /*result_count=*/0,
+        /*tied_results=*/NULL, /*tied_result_count=*/0, launch->location,
+        &application);
+    if (iree_status_is_ok(status)) {
+      status = loom_rewriter_replace_all_uses_and_erase(
+          &rewriter, launch, /*replacements=*/NULL, /*count=*/0);
+    }
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  *out_changed = iree_status_is_ok(status);
+  return status;
+}
+
+iree_status_t loom_template_lift_reference_launches_run(loom_pass_t* pass,
+                                                        loom_module_t* module) {
+  if (!loom_template_module_has_reference(module)) {
+    return iree_ok_status();
+  }
+  bool changed = false;
+  IREE_RETURN_IF_ERROR(loom_template_lift_reference_launches(
+      module, pass->arena, &changed));
+  if (changed) {
+    loom_pass_mark_changed(pass);
+  }
+  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//

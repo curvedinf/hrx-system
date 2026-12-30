@@ -117,6 +117,12 @@ static iree_status_t loom_link_index_query_candidates(
   if (!*out_accepted) {
     return iree_ok_status();
   }
+  // A launch of a family's reference kernel is an application of the family
+  // at the site. Lifted here, its provider origins are required as any
+  // application's are, so the plan materializes them.
+  bool lifted = false;
+  IREE_RETURN_IF_ERROR(loom_template_lift_reference_launches(
+      materialization->module, &materialization->module->arena, &lifted));
 
   loom_symbol_fact_table_t fact_table;
   loom_symbol_fact_table_initialize(&fact_table, arena);

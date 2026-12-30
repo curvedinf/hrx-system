@@ -249,6 +249,7 @@ loom_cc_library(
         "//loom/src/loom/transforms/cleanup:pass_environment",
         "//loom/src/loom/transforms/kernel:kernel_request_producer",
         "//loom/src/loom/transforms/kernel:resolve_launches",
+        "//loom/src/loom/transforms/symbol:template_selection",
         "//loom/src/loom/transforms/symbol:template_expansion_pipeline",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",

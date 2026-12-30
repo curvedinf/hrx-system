@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/analysis/symbol_references.h"
+#include "loom/analysis/template_provider_catalog.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
 #include "loom/error/source.h"
@@ -631,6 +632,8 @@ static iree_status_t loom_link_index_resolve_template_family(
           .ordinal = ordinal,
           .identity_symbol_ordinal = identity_symbol_ordinal,
           .name = family_symbol->name,
+          .reference_provider_symbol_ordinal =
+              LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL,
           .providers =
               {
                   .first_symbol_ordinal =
@@ -1132,6 +1135,24 @@ static iree_status_t loom_link_index_project_materialized_template_families(
     IREE_RETURN_IF_ERROR(loom_link_index_append_template_provider(
         index, symbol->template_family_ordinal, symbol->ordinal,
         /*requires_bytecode_projection=*/false));
+    loom_symbol_ref_t reference_family = {0};
+    loom_symbol_ref_t reference_kernel = {0};
+    if (loom_template_reference_launch(
+            source_module, source_symbol->defining_op, &reference_family,
+            &reference_kernel) &&
+        reference_kernel.module_id == 0 &&
+        reference_kernel.symbol_id < source_module->symbols.count) {
+      // The family's reference kernel names its region. Borrowed from the
+      // materialized module, which the index keeps alive.
+      loom_link_module_index_template_family_t* family =
+          (loom_link_module_index_template_family_t*)
+              loom_link_module_index_template_family_at(
+                  index, symbol->template_family_ordinal);
+      family->reference_kernel_name = loom_string_table_get(
+          &source_module->strings,
+          source_module->symbols.entries[reference_kernel.symbol_id].name_id);
+      family->reference_provider_symbol_ordinal = symbol->ordinal;
+    }
   }
   return iree_ok_status();
 }

@@ -1329,6 +1329,31 @@ quantization: the library must express the region as a family, and the fork
 must provide a kernel that fits it. The selection's per-provider evidence is a
 pass report, which the served compile report does not yet carry.
 
+**A region's reference kernel.** A model's own program launches its region
+kernel directly, as the served programs launch `@llm.mistral5.rms_rows`, so
+the provider has to meet it there. One provider of a family is marked
+`reference`: it launches the family's reference kernel, the model's
+implementation. A launch of that kernel in a command program is an application
+of the family with the launch's arguments. Such a launch is lifted to an
+application before target selection:
+
+- the planner keeps a family's providers linked when a reachable symbol names
+  its reference kernel, and the family declaration and reference provider with
+  it;
+- the index materializer lifts the launch in its analysis module, so the
+  query requires the origins of every provider it selects;
+- the command plan lifts the launch before kernel resolution rewrites it, so
+  the existing expansion pipeline chooses a fitting provider and inlines its
+  body, or inlines the reference.
+
+The reference provider is checked at module verification. A reference launches
+exactly one kernel, its kernel takes the family's argument types and count, and
+a family has at most one reference (`STRUCTURE/075–077`, `TYPE/024`).
+`reference_launch.loom-test` covers the selection, the fallback and the
+diagnostics: a site 256 wide dispatches the fork provider, a site 128 wide
+dispatches the reference, a loop body lifts too, and five verify cases hold
+the registration.
+
 ### The served package declares its code objects
 
 The serving JIT binds an external kernel through the package it is given. A

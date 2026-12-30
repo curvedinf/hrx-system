@@ -1,0 +1,154 @@
+// A command program may launch the kernel a family's reference provider
+// launches. Each such launch is an application of the family with the launch's
+// own arguments, so every provider of the family is considered at the site:
+// the one that fits the site is used, and the reference elsewhere.
+// RUN: with-checks emit command-program @wide,@narrow report
+
+template.decl @test.scale_rows(%rows: index, %width: index, %input: buffer, %output: buffer)
+
+kernel.def @scale_rows(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.return
+}
+
+kernel.def @scale_rows_fast(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 128 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.return
+}
+
+// The reference: the program launches its kernel directly.
+template.def<@test.scale_rows> reference priority(0) @scale_rows_reference(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  template.return
+}
+
+// An alternative for the widths it was made for.
+template.def<@test.scale_rows> priority(20) @scale_rows_fast_provider(%rows: index, %width: index, %input: buffer, %output: buffer) where [eq(%width, 256)] {
+  kernel.launch @scale_rows_fast[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  template.return
+}
+
+command.def public @wide() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %width = index.constant 256 : index
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  command.return
+}
+
+// A loop body holds launches too.
+command.def public @narrow() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 8 : index
+  %width = index.constant 128 : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  scf.for %i = [%c0 to %c2 step %c1] unroll {
+    kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  }
+  command.return
+}
+
+// ----
+// The wide site takes the alternative; the narrow one, in its loop, keeps the
+// reference. The checks run in order across the two programs.
+// CHECK: command_program[0]: @wide
+// CHECK: command[0]: dispatch_direct @scale_rows_fast arguments=4 workgroups=[64, 1, 1]
+// CHECK: command_program[1]: @narrow
+// CHECK: command[0]: dispatch_direct @scale_rows arguments=4 workgroups=[8, 1, 1]
+
+// ====
+
+// A reference provider launches exactly one kernel.
+// RUN: verify
+
+template.decl @test.scale_rows(%rows: index, %width: index, %input: buffer, %output: buffer)
+
+kernel.def @scale_rows(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.return
+}
+
+// ERROR@+1: STRUCTURE/075 {provider="test.two_launches", family="test.scale_rows", launch_count="2"}
+template.def<@test.scale_rows> reference priority(0) @test.two_launches(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  template.return
+}
+
+// ====
+
+// A family has at most one reference.
+// RUN: verify
+
+template.decl @test.scale_rows(%rows: index, %width: index, %input: buffer, %output: buffer)
+
+kernel.def @scale_rows(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.return
+}
+
+// ERROR@+1: STRUCTURE/076 {family="test.scale_rows", first="test.first_reference", second="test.second_reference"}
+template.def<@test.scale_rows> reference priority(0) @test.first_reference(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  template.return
+}
+
+template.def<@test.scale_rows> reference priority(0) @test.second_reference(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.launch @scale_rows[%rows](%rows, %width, %input, %output) : [index](index, index, buffer, buffer)
+  template.return
+}
+
+// ====
+
+// The reference kernel takes the family's arguments: here one more.
+// RUN: verify
+
+template.decl @test.scale_rows(%rows: index, %width: index, %input: buffer, %output: buffer)
+
+kernel.def @test.scale_rows_extra(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %width: index, %input: buffer, %output: buffer, %spare: buffer) {
+  kernel.return
+}
+
+// ERROR@+1: STRUCTURE/077 {kernel="test.scale_rows_extra", provider="test.extra", kernel_count="5", family="test.scale_rows", family_count="4"}
+template.def<@test.scale_rows> reference priority(0) @test.extra(%rows: index, %width: index, %input: buffer, %output: buffer) {
+  kernel.launch @test.scale_rows_extra[%rows](%rows, %width, %input, %output, %output) : [index](index, index, buffer, buffer, buffer)
+  template.return
+}
+
+// ====
+
+// The reference kernel takes the family's argument types: a buffer at an
+// index argument's place does not fit.
+// RUN: verify
+
+template.decl @test.scale_rows(%rows: index, %width: index, %output: buffer)
+
+kernel.def @test.scale_rows_typed(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%rows_arg: index, %something: buffer, %output: buffer) {
+  kernel.return
+}
+
+// ERROR@+1: TYPE/024 {kernel="test.scale_rows_typed", provider="test.typed", kernel_type="buffer", argument_index="1", family="test.scale_rows", family_type="index"}
+template.def<@test.scale_rows> reference priority(0) @test.typed(%rows: index, %width: index, %output: buffer) {
+  kernel.launch @test.scale_rows_typed[%rows](%rows, %output, %output) : [index](index, buffer, buffer)
+  template.return
+}

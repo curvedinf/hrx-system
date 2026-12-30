@@ -1213,6 +1213,60 @@ ERR_STRUCTURE_074 = ErrorDef(
     ),
 )
 
+# ERR_STRUCTURE_075: A family's reference provider launches exactly one kernel.
+ERR_STRUCTURE_075 = ErrorDef(
+    domain=ErrorDomain.STRUCTURE,
+    code=75,
+    severity=Severity.ERROR,
+    summary="A family's reference provider launches exactly one kernel.",
+    message=(
+        "reference provider '{provider}' of family '{family}' launches "
+        "{launch_count} kernels"
+    ),
+    fix_hint=(
+        "A command program's launch of the one kernel the reference provider "
+        "launches is an application of the family"
+    ),
+    params=(
+        ErrorParam("provider", ParamKind.STRING),
+        ErrorParam("family", ParamKind.STRING),
+        ErrorParam("launch_count", ParamKind.U32),
+    ),
+)
+
+# ERR_STRUCTURE_076: A family has at most one reference provider.
+ERR_STRUCTURE_076 = ErrorDef(
+    domain=ErrorDomain.STRUCTURE,
+    code=76,
+    severity=Severity.ERROR,
+    summary="A template family has at most one reference provider.",
+    message=("family '{family}' names reference providers '{first}' and '{second}'"),
+    params=(
+        ErrorParam("family", ParamKind.STRING),
+        ErrorParam("first", ParamKind.STRING),
+        ErrorParam("second", ParamKind.STRING),
+    ),
+)
+
+# ERR_STRUCTURE_077: A reference provider's kernel takes its family's arguments.
+ERR_STRUCTURE_077 = ErrorDef(
+    domain=ErrorDomain.STRUCTURE,
+    code=77,
+    severity=Severity.ERROR,
+    summary="A reference provider's kernel takes its family's arguments.",
+    message=(
+        "kernel '{kernel}', launched by reference provider '{provider}', takes "
+        "{kernel_count} arguments where family '{family}' takes {family_count}"
+    ),
+    params=(
+        ErrorParam("kernel", ParamKind.STRING),
+        ErrorParam("provider", ParamKind.STRING),
+        ErrorParam("kernel_count", ParamKind.U32),
+        ErrorParam("family", ParamKind.STRING),
+        ErrorParam("family_count", ParamKind.U32),
+    ),
+)
+
 ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_001,
     ERR_STRUCTURE_002,
@@ -1286,4 +1340,7 @@ ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_072,
     ERR_STRUCTURE_073,
     ERR_STRUCTURE_074,
+    ERR_STRUCTURE_075,
+    ERR_STRUCTURE_076,
+    ERR_STRUCTURE_077,
 )

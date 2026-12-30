@@ -96,6 +96,14 @@ typedef struct loom_template_provider_summary_t {
   // Provider priority used to rank applicable implementations.
   int64_t priority;
 
+  // True when the provider is its family's reference: the one whose launched
+  // kernel a command program's launch of that kernel is an application of.
+  bool reference;
+
+  // The kernel the reference provider launches. Valid only when reference;
+  // verification holds the body to exactly one.
+  loom_symbol_ref_t launched_kernel;
+
   // Borrowed native signature identities; NULL for ordinal-based predicates.
   const loom_func_symbol_facts_t* source_function;
 
@@ -217,6 +225,15 @@ void loom_template_provider_catalog_reset(
 iree_status_t loom_template_provider_catalog_build_local(
     loom_template_provider_catalog_t* catalog, const loom_module_t* module,
     loom_symbol_fact_table_t* fact_table);
+
+// Reports the one kernel a reference provider launches and the family it
+// provides, for a template.def that is a family's reference. Module
+// verification holds its body to exactly one launch. Returns false for any
+// other operation.
+bool loom_template_reference_launch(const loom_module_t* module,
+                                    const loom_op_t* reference_provider,
+                                    loom_symbol_ref_t* out_family,
+                                    loom_symbol_ref_t* out_kernel);
 
 // Rebuilds |catalog| from local providers plus external summaries.
 //

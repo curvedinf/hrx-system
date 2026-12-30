@@ -584,6 +584,11 @@ static const loom_pass_descriptor_t kBuiltinPassDescriptors[] = {
         .function_run = loom_licm_run,
     },
     {
+        .key = IREE_SVL("lift-reference-launches"),
+        .info = loom_template_lift_pass_info,
+        .module_run = loom_template_lift_reference_launches_run,
+    },
+    {
         .key = IREE_SVL("linearize-view-accesses"),
         .info = loom_linearize_view_accesses_pass_info,
         .function_run = loom_linearize_view_accesses_run,

@@ -60,6 +60,12 @@ iree_status_t loom_template_expansion_pipeline_build(
       .cleanup_body = cleanup_body,
       .cleanup_user_data = cleanup_user_data,
   };
+  // A launch of a family's reference kernel is an application of the family
+  // before any provider is selected.
+  loom_op_t* lift_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_run(
+      builder, 0, IREE_SV("lift-reference-launches"),
+      loom_named_attr_slice_empty(), &lift_op));
   loom_op_t* repeat_op = NULL;
   IREE_RETURN_IF_ERROR(loom_pass_ir_build_repeat(
       builder, LOOM_PASS_REPEAT_BUILD_FLAG_HAS_MAX_ITERATIONS,

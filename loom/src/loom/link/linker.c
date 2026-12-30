@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "loom/analysis/symbol_references.h"
+#include "loom/analysis/template_provider_catalog.h"
 #include "loom/analysis/symbol_value_constraints.h"
 #include "loom/error/error_catalog.h"
 #include "loom/error/parameter.h"
@@ -21,6 +22,7 @@
 #include "loom/link/symbol_policy.h"
 #include "loom/ops/callable_effects.h"
 #include "loom/ops/func/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/template/ops.h"
 #include "loom/rewrite/materialize.h"
@@ -146,6 +148,8 @@ LOOM_DEFINE_ADAPTIVE_SORT(loom_linker_sort_exact_symbol_ops,
                           loom_linker_exact_symbol_op_t,
                           loom_linker_exact_symbol_op_less)
 
+typedef struct loom_linker_reference_t loom_linker_reference_t;
+
 typedef struct loom_linker_source_t {
   // Owning linker.
   loom_linker_t* linker;
@@ -171,6 +175,9 @@ typedef struct loom_linker_source_t {
   loom_linker_exact_selection_t exact;
   // True when root filtering is active for this add operation.
   bool root_filtered;
+  // This source's reference providers, each with the kernel it launches.
+  loom_linker_reference_t* references;
+  iree_host_size_t reference_count;
 } loom_linker_source_t;
 
 static iree_string_view_t loom_link_target_symbol_name(
@@ -1445,6 +1452,68 @@ static iree_status_t loom_linker_mark_template_providers_live(
   return iree_ok_status();
 }
 
+
+// The reference providers of a source: for each, the kernel it launches and
+// the name of the family it provides. A live function's launch of the kernel
+// keeps the family's providers, as an application of the family would.
+typedef struct loom_linker_reference_t {
+  // The kernel the reference provider launches.
+  loom_symbol_ref_t kernel;
+  // The name of the reference provider's family.
+  iree_string_view_t family;
+} loom_linker_reference_t;
+
+static iree_status_t loom_linker_index_references(loom_linker_source_t* source) {
+  source->reference_count = 0;
+  source->references = NULL;
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < source->module->symbols.count; ++i) {
+    const loom_op_t* op = source->module->symbols.entries[i].defining_op;
+    loom_symbol_ref_t family = {0};
+    loom_symbol_ref_t kernel = {0};
+    if (loom_template_reference_launch(source->module, op, &family, &kernel) &&
+        kernel.module_id == 0) {
+      ++count;
+    }
+  }
+  if (count == 0) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      source->arena, count, sizeof(*source->references),
+      (void**)&source->references));
+  for (iree_host_size_t i = 0; i < source->module->symbols.count; ++i) {
+    const loom_op_t* op = source->module->symbols.entries[i].defining_op;
+    loom_symbol_ref_t family = {0};
+    loom_symbol_ref_t kernel = {0};
+    if (!loom_template_reference_launch(source->module, op, &family, &kernel) ||
+        kernel.module_id != 0) {
+      continue;
+    }
+    const loom_symbol_t* family_symbol =
+        &source->module->symbols.entries[family.symbol_id];
+    source->references[source->reference_count++] = (loom_linker_reference_t){
+        .kernel = kernel,
+        .family = loom_string_table_get(&source->module->strings,
+                                        family_symbol->name_id),
+    };
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_linker_mark_reference_providers_live(
+    loom_linker_source_t* source, loom_symbol_ref_t kernel) {
+  if (kernel.module_id != 0) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t i = 0; i < source->reference_count; ++i) {
+    if (source->references[i].kernel.symbol_id == kernel.symbol_id) {
+      IREE_RETURN_IF_ERROR(loom_linker_mark_template_providers_live(
+          source, source->references[i].family));
+    }
+  }
+  return iree_ok_status();
+}
 typedef struct loom_linker_apply_dependency_walk_t {
   // Source module currently being linked through a root filter.
   loom_linker_source_t* source;
@@ -1453,18 +1522,29 @@ typedef struct loom_linker_apply_dependency_walk_t {
   const loom_module_t* apply_module;
 } loom_linker_apply_dependency_walk_t;
 
+struct loom_linker_reference_t {
+  // The kernel the reference provider launches.
+  loom_symbol_ref_t kernel;
+  // The name of the reference provider's family.
+  iree_string_view_t family;
+};
+
 static iree_status_t loom_linker_visit_apply_dependency(
     void* user_data, loom_op_t* op, const loom_walk_context_t* context,
     loom_walk_result_t* out_result) {
   (void)context;
   *out_result = LOOM_WALK_CONTINUE;
-  if (!loom_template_apply_isa(op)) {
-    return iree_ok_status();
-  }
-
   loom_linker_apply_dependency_walk_t* walk =
       (loom_linker_apply_dependency_walk_t*)user_data;
   loom_linker_source_t* source = walk->source;
+  if (loom_kernel_launch_isa(op)) {
+    // A launch of a reference kernel demands that family's providers.
+    return loom_linker_mark_reference_providers_live(
+        source, loom_kernel_launch_callee(op));
+  }
+  if (!loom_template_apply_isa(op)) {
+    return iree_ok_status();
+  }
   const loom_symbol_ref_t family = loom_template_apply_family(op);
   const loom_symbol_t* family_symbol =
       &walk->apply_module->symbols.entries[family.symbol_id];
@@ -1599,6 +1679,7 @@ static iree_status_t loom_linker_resolve_live_symbols(
     loom_linker_source_t* source) {
   IREE_RETURN_IF_ERROR(loom_symbol_reference_table_build(
       source->module, source->arena, &source->reference_table));
+  IREE_RETURN_IF_ERROR(loom_linker_index_references(source));
 
   bool changed = true;
   while (changed) {

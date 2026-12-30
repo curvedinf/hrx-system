@@ -58,6 +58,12 @@ typedef enum loom_template_retain_e {
   LOOM_TEMPLATE_RETAIN_COUNT_ = 2,
 } loom_template_retain_t;
 
+// Marks the provider whose launched kernel names the family's region. At most one provider of a family is the reference.
+typedef enum loom_template_reference_e {
+  LOOM_TEMPLATE_REFERENCE_REFERENCE = 1,
+  LOOM_TEMPLATE_REFERENCE_COUNT_ = 2,
+} loom_template_reference_t;
+
 // Omission forbids escaping raises. Local handling, ordinary error values, suspension, and terminal failures are independent.
 typedef enum loom_template_decl_raise_contract_e {
   LOOM_TEMPLATE_DECL_RAISE_CONTRACT_THROWS = 1,
@@ -119,7 +125,7 @@ iree_status_t loom_template_decl_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 
-// LOOM_OP_TEMPLATE_DEF: Constraint-matched bodyful implementation of a template family. Declared input dimensions and complete encodings are applicability requirements. Other input structure and the family result contract remain exact.
+// LOOM_OP_TEMPLATE_DEF: Constraint-matched bodyful implementation of a template family. Declared input dimensions and complete encodings are applicability requirements. Other input structure and the family result contract remain exact. The reference provider launches the one kernel whose launches in command programs are applications of the family.
 // template.def<@vector_transform> device priority(20) @vector_transform_fast(%value: vector<32xf32>) -> (vector<32xf32>) {
 //   template.return %value : vector<32xf32>
 // }
@@ -136,19 +142,21 @@ LOOM_DEFINE_ATTR_BYTES(loom_template_def_signature_flags, 7)
 LOOM_DEFINE_ATTR_SYMBOL(loom_template_def_target, 8)
 LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_template_def_requires, 9)
 LOOM_DEFINE_ATTR_I64(loom_template_def_priority, 10)
-LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_def_retain, 11, loom_template_retain_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_def_reference, 11, loom_template_reference_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_def_retain, 12, loom_template_retain_t)
 LOOM_DEFINE_REGION(loom_template_def_body, 0)
 enum loom_template_def_build_flag_bits_e {
   LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_RETAIN = 1u << 1,
   LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_CC = 1u << 2,
   LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_EFFECT_CONTRACT = 1u << 3,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_TEMPERATURE = 1u << 4,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_TARGET = 1u << 5,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_PRIORITY = 1u << 6,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 7,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 8,
-  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 9,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_REFERENCE = 1u << 4,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_TEMPERATURE = 1u << 5,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_TARGET = 1u << 6,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_PRIORITY = 1u << 7,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 8,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 9,
+  LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 10,
 };
 typedef uint32_t loom_template_def_build_flags_t;
 iree_status_t loom_template_def_build(
@@ -159,6 +167,7 @@ iree_status_t loom_template_def_build(
     loom_optional uint8_t retain,
     loom_optional uint8_t cc,
     loom_optional uint8_t effect_contract,
+    loom_optional uint8_t reference,
     loom_optional uint8_t temperature,
     loom_optional loom_symbol_ref_t target,
     loom_optional loom_parameterized_attr_array_t requires_,
@@ -195,18 +204,20 @@ LOOM_DEFINE_ATTR_BYTES(loom_template_ukernel_signature_flags, 7)
 LOOM_DEFINE_ATTR_SYMBOL(loom_template_ukernel_target, 8)
 LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_template_ukernel_requires, 9)
 LOOM_DEFINE_ATTR_I64(loom_template_ukernel_priority, 10)
-LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_ukernel_retain, 11, loom_template_retain_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_ukernel_reference, 11, loom_template_reference_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_template_ukernel_retain, 12, loom_template_retain_t)
 enum loom_template_ukernel_build_flag_bits_e {
   LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_RETAIN = 1u << 1,
   LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_CC = 1u << 2,
   LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_EFFECT_CONTRACT = 1u << 3,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_TEMPERATURE = 1u << 4,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_TARGET = 1u << 5,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_PRIORITY = 1u << 6,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_REQUIRES = 1u << 7,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 8,
-  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_PREDICATES = 1u << 9,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_REFERENCE = 1u << 4,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_TEMPERATURE = 1u << 5,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_TARGET = 1u << 6,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_PRIORITY = 1u << 7,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_REQUIRES = 1u << 8,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 9,
+  LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_PREDICATES = 1u << 10,
 };
 typedef uint32_t loom_template_ukernel_build_flags_t;
 iree_status_t loom_template_ukernel_build(
@@ -217,6 +228,7 @@ iree_status_t loom_template_ukernel_build(
     loom_optional uint8_t retain,
     loom_optional uint8_t cc,
     loom_optional uint8_t effect_contract,
+    loom_optional uint8_t reference,
     loom_optional uint8_t temperature,
     loom_optional loom_symbol_ref_t target,
     loom_optional loom_parameterized_attr_array_t requires_,
