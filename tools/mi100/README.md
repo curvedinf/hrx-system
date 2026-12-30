@@ -1167,6 +1167,31 @@ The [run table](results/2026-12-30-checkpoint-7ad1cc03c5.csv) and the
 [gate report](results/2026-12-30-checkpoint-7ad1cc03c5.json) carry the
 per-run rates and digests.
 
+### Checkpoint `a707ce3e71`
+
+One commit later a served package declares its code objects and the serving
+catalog opens them as it is built. The package `ep4r46` declares none, so
+no served dispatch was expected to change, and none did beyond noise: both
+arms compiled their usual kernels and every output digest matched.
+
+| Arm | Mode | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode |
+|---|---|---:|---:|---:|---:|---:|
+| A | off | 63.57 | 1420.5 | 60.52 | 1300.9 | 59.96 |
+| B | both | 65.05 | 1420.6 | 62.21 | 1300.3 | 61.56 |
+
+Arm medians, tok/s over a request. Every rate is at or above the previous
+checkpoint within noise. The strict five-rate comparison fails on one:
+shared-prefix prefill of the `both` arm is 1300.3 against 1300.9, a deficit
+of 0.05%, where the previous block's runs of that rate spread over 2.6%
+(1264 to 1297 tok/s); one block cannot resolve it. The `both` arm booted in
+40.0 s and compiled its first request in 55 s, where the `off` arm took 24 s
+and 84 s. No run reached the targets (16% of the decode and 36% of the
+prefill target at the best arm medians).
+
+The [run table](results/2026-12-30-checkpoint-a707ce3e71.csv) and the
+[gate report](results/2026-12-30-checkpoint-a707ce3e71.json) carry the
+per-run rates and digests.
+
 ## External kernels on the device
 
 A kernel of a code object compiled outside Loom can be declared, planned and
