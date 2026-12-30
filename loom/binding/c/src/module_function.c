@@ -111,7 +111,8 @@ static bool loomc_module_function_symbol_kind(
     const loom_symbol_t* symbol, loomc_module_function_kind_t* out_kind) {
   *out_kind = LOOMC_MODULE_FUNCTION_KIND_UNKNOWN;
   const loom_op_t* op = symbol ? symbol->defining_op : NULL;
-  if (loom_kernel_def_isa(op)) {
+  // An external kernel is a kernel definition whose body is a code object's.
+  if (loom_kernel_def_isa(op) || loom_kernel_extern_isa(op)) {
     *out_kind = LOOMC_MODULE_FUNCTION_KIND_KERNEL;
     return true;
   }
@@ -428,6 +429,39 @@ static bool loomc_module_function_populate_export_info(
     out_info->flags |= LOOMC_MODULE_FUNCTION_EXPORT_FLAG_HAS_SYMBOL;
   }
   return out_info->flags != 0;
+}
+
+bool loomc_module_function_try_get_code_object(
+    const loomc_module_t* module, loomc_host_size_t function_ordinal,
+    loomc_string_view_t* out_code_object,
+    loomc_string_view_t* out_code_symbol) {
+  if (module == NULL || out_code_object == NULL || out_code_symbol == NULL) {
+    return false;
+  }
+  *out_code_object = (loomc_string_view_t){0};
+  *out_code_symbol = (loomc_string_view_t){0};
+  const loom_module_t* internal_module = loomc_module_const_loom_module(module);
+  const loom_symbol_t* symbol = NULL;
+  loomc_module_function_kind_t kind = LOOMC_MODULE_FUNCTION_KIND_UNKNOWN;
+  if (internal_module == NULL ||
+      !loomc_module_function_try_resolve_at(internal_module, function_ordinal,
+                                            &symbol, &kind) ||
+      !loom_kernel_extern_isa(symbol->defining_op)) {
+    return false;
+  }
+  const loom_string_id_t names[2] = {
+      loom_kernel_extern_code_object(symbol->defining_op),
+      loom_kernel_extern_code_symbol(symbol->defining_op)};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(names); ++i) {
+    if (names[i] >= internal_module->strings.count) {
+      return false;
+    }
+  }
+  *out_code_object = loomc_string_view_from_iree(
+      loom_string_table_get(&internal_module->strings, names[0]));
+  *out_code_symbol = loomc_string_view_from_iree(
+      loom_string_table_get(&internal_module->strings, names[1]));
+  return true;
 }
 
 loomc_status_t loomc_module_query_functions(

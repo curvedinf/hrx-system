@@ -764,6 +764,22 @@ LOOMC_API_EXPORT loomc_status_t loomc_module_lookup_global(
 /// @param function_ordinal Ordinal in the module's unfiltered function metadata
 /// sequence.
 /// @param out_info Receives export metadata when available.
+/// Reports whether the function at `function_ordinal` is an external kernel:
+/// a kernel whose body is a kernel of a code object compiled outside Loom.
+///
+/// Returns true only for such a kernel and then writes the package-relative
+/// locator of its code object and the entry symbol within it. Both views
+/// borrow the module's strings and stay valid until the module is released.
+///
+/// @param module Module holding the function.
+/// @param function_ordinal Function ordinal in the module's function sequence.
+/// @param[out] out_code_object Package-relative code object locator.
+/// @param[out] out_code_symbol Entry symbol within the code object.
+/// @return True for an external kernel, false for any other function.
+LOOMC_API_EXPORT bool loomc_module_function_try_get_code_object(
+    const loomc_module_t* module, loomc_host_size_t function_ordinal,
+    loomc_string_view_t* out_code_object, loomc_string_view_t* out_code_symbol);
+
 /// @return True when `function_ordinal` names a function with export metadata.
 LOOMC_API_EXPORT bool loomc_module_function_try_get_export_info_at(
     const loomc_module_t* module, loomc_host_size_t function_ordinal,

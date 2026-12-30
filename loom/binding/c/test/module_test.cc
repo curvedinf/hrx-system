@@ -1223,6 +1223,104 @@ TEST(ModuleTest, LooksUpFunctionNamesWithOrWithoutSigil) {
   EXPECT_EQ(by_symbol_name.kind, LOOMC_MODULE_FUNCTION_KIND_KERNEL);
 }
 
+// An external kernel names its code object and its entry through the module's
+// function metadata, and keeps them through the serialized request a compiler
+// consumer deserializes. An ordinary kernel names none.
+TEST(ModuleTest, ExternalKernelNamesItsCodeObjectThroughARequest) {
+  ContextPtr context = CreateContext();
+  WorkspacePtr workspace = CreateWorkspace();
+  SourcePtr authored_source = CreateTextSource("extern.loom", R"(
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+kernel.def @entry() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+)");
+  ModulePtr authored = DeserializeTextModule(context.get(), workspace.get(),
+                                                 authored_source.get());
+  loomc_source_t* source = nullptr;
+  LOOMC_ASSERT_OK(loomc_module_serialize_bytecode_to_source(
+      authored.get(), nullptr, loomc_allocator_system(), &source));
+  SourcePtr source_owner(source);
+  authored.reset();
+
+  loomc_link_index_builder_t* builder = nullptr;
+  LOOMC_ASSERT_OK(loomc_link_index_builder_allocate(
+      context.get(), nullptr, loomc_allocator_system(), &builder));
+  HandlePtr<loomc_link_index_builder_t, loomc_link_index_builder_free>
+      builder_owner(builder);
+  LOOMC_ASSERT_OK(
+      loomc_link_index_builder_add_source(builder, source, nullptr, nullptr));
+  loomc_link_index_t* index = nullptr;
+  loomc_result_t* result = nullptr;
+  LOOMC_ASSERT_OK(loomc_link_index_builder_finish(builder, &index, &result));
+  HandlePtr<loomc_link_index_t, loomc_link_index_release> index_owner(index);
+  ResultPtr result_owner(result);
+  ExpectSucceededResult(result);
+
+  // One root per kind: the external kernel and the ordinary one.
+  const char* names[] = {"scale", "entry"};
+  loomc_request_root_t roots[2] = {};
+  for (size_t i = 0; i < 2; ++i) {
+    bool found = false;
+    for (loomc_host_size_t j = 0; j < loomc_link_index_symbol_count(index);
+         ++j) {
+      loomc_link_index_symbol_t symbol;
+      ASSERT_TRUE(loomc_link_index_symbol_at(index, j, &symbol));
+      if (ToString(symbol.name) == names[i]) {
+        roots[i] = {static_cast<uint32_t>(symbol.provider_module_ordinal),
+                    static_cast<uint32_t>(symbol.module_symbol_ordinal)};
+        found = true;
+        break;
+      }
+    }
+    ASSERT_TRUE(found) << names[i];
+  }
+  loomc_request_t* request = nullptr;
+  LOOMC_ASSERT_OK(loomc_request_create(
+      loomc_compiled_module_product_descriptor(), source, roots, 2, nullptr, 0,
+      loomc_allocator_system(), &request));
+  HandlePtr<loomc_request_t, loomc_request_release> request_owner(request);
+  index_owner.reset();
+  builder_owner.reset();
+  source_owner.reset();
+
+  loomc_module_t* module = nullptr;
+  loomc_string_view_t symbols[2] = {};
+  result = nullptr;
+  LOOMC_ASSERT_OK(loomc_module_deserialize_request(
+      context.get(), workspace.get(), request, loomc_allocator_system(),
+      &module, symbols, &result));
+  ModulePtr module_owner(module);
+  result_owner.reset(result);
+  ExpectSucceededResult(result);
+
+  loomc_module_function_t external = {};
+  ASSERT_TRUE(loomc_module_try_lookup_function(
+      module, loomc_make_cstring_view("@scale"), &external));
+  loomc_string_view_t code_object = {};
+  loomc_string_view_t code_symbol = {};
+  EXPECT_TRUE(loomc_module_function_try_get_code_object(
+      module, external.function_ordinal, &code_object, &code_symbol));
+  EXPECT_EQ(ToString(code_object), "native/scale.co");
+  EXPECT_EQ(ToString(code_symbol), "scale_rows");
+
+  loomc_module_function_t ordinary = {};
+  ASSERT_TRUE(loomc_module_try_lookup_function(
+      module, loomc_make_cstring_view("@entry"), &ordinary));
+  EXPECT_FALSE(loomc_module_function_try_get_code_object(
+      module, ordinary.function_ordinal, &code_object, &code_symbol));
+  EXPECT_EQ(ToString(code_object), "");
+  EXPECT_EQ(ToString(code_symbol), "");
+}
+
 TEST(ModuleTest, ClonePreservesForwardCallEffectsInCommandPreparation) {
   auto context = CreateContext();
   auto workspace = CreateWorkspace();

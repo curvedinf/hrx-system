@@ -113,6 +113,9 @@ struct loom_runtime_jit_t {
   loom_runtime_native_domain_t* native_domain;
   // Frozen source providers, shared across all shape specializations.
   loomc_link_index_t* index;
+  // Retained copy of the sources, kept so an external kernel's code object
+  // can be opened on a compiler worker when its request is bound.
+  loom_runtime_sources_t* sources;
   // Concurrent command compiler retaining native source preparations.
   loomc_cmd_compiler_t* command_compiler;
   // Immutable linker for direct kernel roots in the shared source catalog.
@@ -395,6 +398,7 @@ static void loom_runtime_jit_destroy(loom_runtime_jit_t* jit) {
   loomc_cmd_compiler_release(jit->command_compiler);
   loomc_link_index_release(jit->index);
   loomc_linker_release(jit->linker);
+  loom_runtime_sources_free(jit->sources, jit->host_allocator);
   loom_runtime_jit_compiler_deinitialize(&jit->kernel);
   iree_hal_queue_release(jit->dispatch);
   iree_hal_device_release(jit->device);
@@ -567,6 +571,10 @@ static iree_status_t loom_runtime_jit_create_impl(
     status = loom_runtime_executable_cache_allocate(
         iree_hal_queue_family(dispatch), jit->target, host_allocator,
         &jit->executables);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_sources_clone(sources, host_allocator,
+                                        &jit->sources);
   }
   if (iree_status_is_ok(status)) {
     jit->compilation.host = host;
@@ -1317,6 +1325,50 @@ static void loom_runtime_jit_artifact_ready(
   }
 }
 
+// Binds the product of an external kernel: the image is the bytes of the code
+// object its definition names, and the root is the entry symbol within it.
+// Nothing is compiled. The bytes are copied into the artifact's storage, since
+// the opened source is released here.
+static iree_status_t loom_runtime_jit_bind_code_object(
+    loom_runtime_jit_t* jit, loomc_string_view_t locator,
+    loomc_string_view_t symbol, loom_runtime_native_result_t* output) {
+  IREE_ASSERT_EQ(output->root_count, 1u);
+  const iree_allocator_t artifact_allocator =
+      loom_runtime_native_domain_allocator(jit->native_domain);
+  loomc_source_t* source = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_sources_open(
+      jit->sources, iree_string_view_from_loomc(locator), jit->host_allocator,
+      &source));
+  const loomc_byte_span_t contents = loomc_source_contents(source);
+  iree_byte_span_t copy = {NULL, 0};
+  iree_status_t status =
+      contents.data_length == 0
+          ? iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                             "code object '%.*s' is empty",
+                             (int)locator.size, locator.data)
+          : iree_allocator_malloc(artifact_allocator, contents.data_length,
+                                  (void**)&copy.data);
+  if (iree_status_is_ok(status)) {
+    copy.data_length = contents.data_length;
+    memcpy((void*)copy.data, contents.data, contents.data_length);
+    iree_byte_sequence_t* sequence = NULL;
+    status = iree_byte_sequence_create_from_span_move(
+        &copy, artifact_allocator, &sequence);
+    output->image = sequence;
+  }
+  if (iree_status_is_ok(status)) {
+    loomc_string_view_t cloned = {0};
+    status = iree_status_from_loomc(loomc_string_view_clone(
+        symbol, loomc_allocator_from_iree(artifact_allocator), &cloned));
+    output->roots[0] = iree_string_view_from_loomc(cloned);
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(artifact_allocator, (void*)copy.data);
+  }
+  loomc_source_release(source);
+  return status;
+}
+
 static iree_status_t loom_runtime_jit_compile_request(
     loom_runtime_jit_t* jit, loomc_workspace_t* workspace,
     loomc_request_t* request, loom_runtime_jit_native_t* native,
@@ -1343,6 +1395,23 @@ static iree_status_t loom_runtime_jit_compile_request(
         jit->kernel.context, workspace, request, host_allocator, &module, roots,
         &result);
     status = loom_runtime_compilation_result(operation, result, report);
+  }
+  // A product whose one root is an external kernel binds to its code object
+  // instead of compiling.
+  if (iree_status_is_ok(status) && output->root_count == 1) {
+    loomc_module_function_t function = {0};
+    loomc_string_view_t code_object = {0};
+    loomc_string_view_t code_symbol = {0};
+    if (loomc_module_try_lookup_function(module, roots[0], &function) &&
+        loomc_module_function_try_get_code_object(
+            module, function.function_ordinal, &code_object, &code_symbol)) {
+      status = loom_runtime_jit_bind_code_object(jit, code_object,
+                                                 code_symbol, output);
+      loomc_module_release(module);
+      iree_allocator_free(jit->host_allocator, roots);
+      IREE_TRACE_ZONE_END(z0);
+      return status;
+    }
   }
   for (iree_host_size_t i = 0;
        i < output->root_count && iree_status_is_ok(status); ++i) {
