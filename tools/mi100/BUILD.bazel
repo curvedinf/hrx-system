@@ -8,6 +8,8 @@ load("//build_tools/bazel:python.bzl", "iree_py_binary", "iree_py_library", "ire
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["aiter_allreduce_gfx908.hip"])
+
 iree_py_library(
     name = "acceptance",
     srcs = ["acceptance.py"],
@@ -631,6 +633,26 @@ iree_py_library(
     name = "aiter_code_object",
     srcs = ["aiter_code_object.py"],
     deps = [":stamp_code_object"],
+)
+
+iree_py_library(
+    name = "aiter_allreduce_code_object",
+    srcs = ["aiter_allreduce_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_allreduce_code_object_test",
+    srcs = ["aiter_allreduce_code_object_test.py"],
+    data = [
+        "aiter_allreduce_gfx908.hip",
+        "aiter_collective.loom",
+        "//tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co",
+        "//tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co",
+        "//tools/mi100/testdata/aiter:aiter_allreduce_f32_w4.json",
+        "//tools/mi100/testdata/aiter:aiter_stage_f32_w4.co",
+    ],
+    main = "aiter_allreduce_code_object_test.py",
 )
 
 iree_py_test(

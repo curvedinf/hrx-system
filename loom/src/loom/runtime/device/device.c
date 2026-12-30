@@ -17,6 +17,12 @@
 #include "loomc/iree.h"
 #include "loomc/target/iree_hal.h"
 
+// Coherent signal tail reserved after every shared collective arena. External
+// collective kernels place persistent peer-visible signals here, at the
+// requested extent rounded up to a 4 KiB page.
+#define LOOM_RUNTIME_COLLECTIVE_SIGNAL_ALIGNMENT 4096u
+#define LOOM_RUNTIME_COLLECTIVE_SIGNAL_BYTES 65536u
+
 struct loom_runtime_device_t {
   // Borrowed enclosing application group, owning this record's storage.
   loom_runtime_device_group_t* owner;
@@ -55,6 +61,8 @@ struct loom_runtime_shared_arena_t {
   uint64_t device_address;
   // Requested logical byte extent.
   iree_device_size_t byte_length;
+  // Total allocated extent, including the coherent signal tail.
+  iree_device_size_t allocation_bytes;
   // Group device membership bits served by this arena.
   uint64_t device_mask;
 };
@@ -593,6 +601,27 @@ static iree_status_t loom_runtime_shared_arena_map(
       arena->byte_length, group->collective_control_bytes, unit,
       arena->pool_count - 1, group->collective_stripe_bytes,
       group->collective_slots, &layout));
+  // Append a coherent signal tail after the requested extent. External
+  // collective kernels locate it at align_up(arena_bytes, 4096); keep the
+  // tail at that exact offset and fail if the platform granularity makes it
+  // unreachable.
+  const iree_device_size_t signal_offset = layout.extent;
+  const iree_device_size_t signal_bytes = iree_device_align(
+      (iree_device_size_t)LOOM_RUNTIME_COLLECTIVE_SIGNAL_BYTES, unit);
+  const iree_device_size_t aligned_length = iree_device_align(
+      arena->byte_length,
+      (iree_device_size_t)LOOM_RUNTIME_COLLECTIVE_SIGNAL_ALIGNMENT);
+  if (signal_offset != aligned_length ||
+      layout.count == LOOM_RUNTIME_COLLECTIVE_MAX_MAPPINGS ||
+      layout.extent > IREE_DEVICE_SIZE_MAX - signal_bytes) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unsupported collective signal tail geometry");
+  }
+  layout.ranges[layout.count++] = (loom_runtime_collective_range_t){
+      0, signal_offset, signal_bytes, layout.sizes[0]};
+  layout.sizes[0] += signal_bytes;
+  layout.extent += signal_bytes;
+  arena->allocation_bytes = layout.extent;
   if (layout.extent > caps.max_byte_length) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
@@ -704,10 +733,19 @@ iree_status_t loom_runtime_device_group_ensure_shared_arena(
                                         &arena->pools[0]);
     if (iree_status_is_ok(status)) {
       arena->pool_count = 1;
+      const iree_device_size_t signal_offset = iree_device_align(
+          byte_length,
+          (iree_device_size_t)LOOM_RUNTIME_COLLECTIVE_SIGNAL_ALIGNMENT);
+      const iree_device_size_t signal_bytes =
+          (iree_device_size_t)LOOM_RUNTIME_COLLECTIVE_SIGNAL_BYTES;
       status = iree_hal_pool_allocate_buffer(
           loom_runtime_pool_storage(arena->pools[0]),
-          iree_hal_make_pool_reservation_request(byte_length, 256),
+          iree_hal_make_pool_reservation_request(signal_offset + signal_bytes,
+                                                 256),
           iree_infinite_timeout(), &arena->buffer);
+      if (iree_status_is_ok(status)) {
+        arena->allocation_bytes = signal_offset + signal_bytes;
+      }
     }
   }
   iree_hal_buffer_t* buffer = arena->buffer;
@@ -759,7 +797,8 @@ iree_status_t loom_runtime_device_group_ensure_shared_arena(
       status = iree_hal_queue_fill_linear(
           owner->transfer, iree_hal_semaphore_list_empty(),
           (iree_hal_semaphore_list_t){1, &ready, &signal_value}, buffer, 0,
-          byte_length, &zero, sizeof(zero), NULL, IREE_HAL_FILL_FLAG_NONE);
+          arena->allocation_bytes, &zero, sizeof(zero), NULL,
+          IREE_HAL_FILL_FLAG_NONE);
     }
     if (iree_status_is_ok(status)) {
       status = iree_hal_semaphore_wait(ready, 1, iree_infinite_timeout(),

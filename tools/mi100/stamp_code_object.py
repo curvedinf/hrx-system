@@ -117,7 +117,8 @@ def msgpack_decode(data, offset=0):
         text, offset = _read(data, offset, length)
         return text.decode("utf-8"), offset
     if tag == 0xDC:
-        return _decode_array(data, offset, _read_uint(data, offset, 2)[0])
+        count, offset = _read_uint(data, offset, 2)
+        return _decode_array(data, offset, count)
     if tag == 0xDD:
         count, offset = _read_uint(data, offset, 4)
         return _decode_array(data, offset, count)

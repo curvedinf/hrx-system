@@ -12,4 +12,8 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "rms_norm_g128_fp32.hsaco",
     "rms_norm_g128_fp32.json",
+    "aiter_allreduce_1stage_f32_w4.co",
+    "aiter_stage_f32_w4.co",
+    "aiter_allreduce_2stage_f32_w4.co",
+    "aiter_allreduce_f32_w4.json",
 ])

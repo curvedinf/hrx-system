@@ -41,6 +41,7 @@ loom_check_test_suite(
         "launch_fusion_callees.loom-test",
         "launch_fusion_disjoint.loom-test",
         "launch_fusion_two_carries.loom-test",
+        "aiter_collective.loom-test",
         "extern_entry.loom-test",
         "extern_fit.loom-test",
         "launch_fusion_cache.loom-test",
@@ -203,6 +204,32 @@ loom_test(
     benchmark_smoke = False,
     data = [":rms_norm_g128_fp32_co"],
     execution_profiles = GPU_HARDWARE_PROFILES,
+)
+
+# The int8-aiter gfx908 custom all-reduce adapters, extracted from the fork's
+# Signal and barrier protocol by tools/mi100/aiter_allreduce_code_object.py.
+genrule(
+    name = "aiter_allreduce_1stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co"],
+    outs = ["aiter_allreduce_1stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co) $@",
+    testonly = True,
+)
+
+genrule(
+    name = "aiter_stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_stage_f32_w4.co"],
+    outs = ["aiter_stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_stage_f32_w4.co) $@",
+    testonly = True,
+)
+
+genrule(
+    name = "aiter_allreduce_2stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co"],
+    outs = ["aiter_allreduce_2stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co) $@",
+    testonly = True,
 )
 
 # The dynamic-storage variant: a HIP kernel, compiled without a required

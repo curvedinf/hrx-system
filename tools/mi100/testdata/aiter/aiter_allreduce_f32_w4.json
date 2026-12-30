@@ -1,0 +1,168 @@
+{
+  "recipe": "aiter_allreduce_f32_w4",
+  "fork_revision": "c196c597f7",
+  "source": "aiter_allreduce_gfx908.hip",
+  "source_sha256": "83976dee6f1b3b334cc38b324440ff477637d6ae3551390ab765702747b1d349",
+  "compiler": "/opt/rocm/llvm/bin/clang",
+  "kernels": [
+    {
+      "kernel": "aiter_allreduce_1stage_f32_w4",
+      "code_object": "aiter_allreduce_1stage_f32_w4.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 32
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 40
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 48
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 56
+        }
+      ],
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "sha256": "1491865ea55f95bb98869f3ff1315a2a1d63914f13a60198745c6657e8da3722"
+    },
+    {
+      "kernel": "aiter_stage_f32_w4",
+      "code_object": "aiter_stage_f32_w4.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 32
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 40
+        }
+      ],
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "sha256": "bf27c9be777f31506c3c4feeede7caa2778cbb406bf8f68450b4b38d20246dc0"
+    },
+    {
+      "kernel": "aiter_allreduce_2stage_f32_w4",
+      "code_object": "aiter_allreduce_2stage_f32_w4.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 32
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 40
+        }
+      ],
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "sha256": "b727ceb7ac563bf92da9212719adab690a2a7d362fc648a3d03bd4dfefde62ac"
+    }
+  ]
+}

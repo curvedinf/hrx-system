@@ -86,6 +86,16 @@ def metadata_of(image):
 
 
 class StampCodeObjectTest(unittest.TestCase):
+    def test_msgpack_round_trips_sixteen_bit_containers(self):
+        array = [kernel(f"kernel_{i}") for i in range(20)]
+        mapping = {f"k{i}": i for i in range(20)}
+        for value, tag in ((array, 0xDC), (mapping, 0xDE)):
+            encoded = stamp.msgpack_encode(value)
+            self.assertEqual(encoded[0], tag)
+            decoded, end = stamp.msgpack_decode(encoded)
+            self.assertEqual(end, len(encoded))
+            self.assertEqual(decoded, value)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
