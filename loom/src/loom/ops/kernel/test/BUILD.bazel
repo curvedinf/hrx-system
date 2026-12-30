@@ -20,6 +20,7 @@ loom_check_test_suite(
         "collective_facts.loom-test",
         "collective_float_facts.loom-test",
         "dce.loom-test",
+        "extern.loom-test",
         "facts.loom-test",
         "launch_dependent_types.loom-test",
         "roundtrip.loom-test",

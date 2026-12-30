@@ -1200,6 +1200,19 @@ ERR_STRUCTURE_073 = ErrorDef(
     ),
 )
 
+# ERR_STRUCTURE_074: An external kernel's code object or entry is unnamed.
+ERR_STRUCTURE_074 = ErrorDef(
+    domain=ErrorDomain.STRUCTURE,
+    code=74,
+    severity=Severity.ERROR,
+    summary="An external kernel names no code object or entry symbol.",
+    message="'{op_name}' {attribute} must name a non-empty value",
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("attribute", ParamKind.STRING),
+    ),
+)
+
 ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_001,
     ERR_STRUCTURE_002,
@@ -1272,4 +1285,5 @@ ALL_STRUCTURE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_STRUCTURE_071,
     ERR_STRUCTURE_072,
     ERR_STRUCTURE_073,
+    ERR_STRUCTURE_074,
 )

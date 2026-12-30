@@ -1,0 +1,72 @@
+// RUN: roundtrip
+
+// A kernel whose body is a kernel of a code object compiled outside Loom. The
+// configuration region computes the launch as kernel.def's; the code object
+// names a package member and the code symbol the kernel's entry within it.
+// There is no body region.
+
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+command.def public @scale_command() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %count = scalar.constant 64 : i32
+  kernel.launch @scale[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+
+// ====
+// RUN: verify
+
+// The target and requirement clauses of a definition apply, and a launch
+// names the definition as it would any other.
+
+kernel.extern target(@gfx908_test) code_object("native/scale.co") code_symbol("scale_rows") @scaled(%rows: index) requires [#target.subgroup.size<64>] {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32) where [range(%rows, 1, 65536)]
+
+target.decl @gfx908_test
+
+command.def public @scaled_command() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %count = scalar.constant 64 : i32
+  kernel.launch @scaled[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+
+// ====
+// RUN: verify
+
+// Both names are required: the product cannot be bound to a code object or
+// to an entry in it without them.
+
+// ERROR@+1: STRUCTURE/074 "kernel.extern" "code_object"
+kernel.extern code_object("") code_symbol("scale_rows") @unnamed_object(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+// ERROR@+1: STRUCTURE/074 "kernel.extern" "code_symbol"
+kernel.extern code_object("native/scale.co") code_symbol("") @unnamed_symbol(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+// ====
+// RUN: format bytecode
+
+// The definition keeps its code object, entry symbol and configuration
+// through the bytecode form.
+
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @encoded(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)

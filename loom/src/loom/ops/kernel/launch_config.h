@@ -38,6 +38,22 @@ loom_value_id_t loom_kernel_launch_config_workgroup_size_operand(
 bool loom_kernel_launch_config_has_workgroup_cluster_size(
     const loom_op_t* launch_config);
 
+// True for a kernel definition that owns a launch configuration region: a
+// kernel.def, or a kernel.extern whose body is a kernel of a code object.
+static inline bool loom_kernel_definition_has_launch_config(
+    const loom_op_t* kernel_op) {
+  return loom_kernel_def_isa(kernel_op) || loom_kernel_extern_isa(kernel_op);
+}
+
+// The launch configuration region of such a definition, or NULL.
+static inline const loom_region_t* loom_kernel_definition_config(
+    const loom_op_t* kernel_op) {
+  return loom_kernel_def_isa(kernel_op)    ? loom_kernel_def_config(kernel_op)
+         : loom_kernel_extern_isa(kernel_op)
+             ? loom_kernel_extern_config(kernel_op)
+             : NULL;
+}
+
 // Returns the workgroup-cluster size operand for |dimension| from a launch
 // config terminator, or LOOM_VALUE_ID_INVALID when the cluster size is absent,
 // |launch_config| is not a launch config terminator, or |dimension| is invalid.

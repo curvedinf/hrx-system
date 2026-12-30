@@ -255,7 +255,7 @@ iree_status_t loom_kernel_launch_config_contract_analyze(
   IREE_ASSERT_ARGUMENT(kernel_op);
   IREE_ASSERT_ARGUMENT(scratch_arena);
   IREE_ASSERT_ARGUMENT(out_contract);
-  IREE_ASSERT(loom_kernel_def_isa(kernel_op));
+  IREE_ASSERT(loom_kernel_definition_has_launch_config(kernel_op));
   *out_contract = (loom_kernel_launch_config_contract_t){
       .effect_contract = LOOM_CALLABLE_EFFECT_CONTRACT_PURE,
   };

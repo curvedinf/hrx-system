@@ -1278,6 +1278,13 @@ def generate_tables_c(
             lines.append(f"static const loom_op_placement_descriptor_t {prefix}_placement = {{")
             if required_parent_ptr != "NULL":
                 lines.append(f"    .required_parents = {required_parent_ptr},")
+                if len(required_parent_kinds) > 1:
+                    parent_names = " or ".join(
+                        trait.args[0]
+                        for trait in op.traits
+                        if trait.name == "HasParent"
+                    )
+                    lines.append(f'    .required_parent_names = "{parent_names}",')
                 lines.append(f"    .required_parent_count = IREE_ARRAYSIZE({required_parent_ptr}),")
             if required_ptr != "NULL":
                 lines.append(f"    .required_ancestors = {required_ptr},")

@@ -81,7 +81,8 @@ enum {
   LOOM_OP_KERNEL_LAUNCH_CONCURRENT = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 53),
   LOOM_OP_KERNEL_BARRIER_ARRIVE = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 54),
   LOOM_OP_KERNEL_BARRIER_WAIT = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 55),
-  LOOM_OP_KERNEL_COUNT_ = 56,
+  LOOM_OP_KERNEL_EXTERN = LOOM_OP_KIND(LOOM_DIALECT_KERNEL, 56),
+  LOOM_OP_KERNEL_COUNT_ = 57,
 };
 
 // Floating-point collective requirements. Without preserve, sums and products use the target's native collective arithmetic, including its intermediate precision and exceptional-value behavior. Extrema always retain the selected combining kind's NaN and signed-zero semantics. Unsupported requirements fail compilation rather than weakening semantics.
@@ -1293,6 +1294,56 @@ iree_status_t loom_kernel_barrier_wait_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_kernel_barrier_wait_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_KERNEL_EXTERN: Definition of a dispatchable kernel whose body is a kernel of a code object compiled outside Loom. The configuration region computes the launch as kernel.def does; the code object names a package member and the code symbol names the kernel's entry within it.
+// kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+//   %one = index.constant 1 : index
+//   %size = index.constant 256 : index
+//   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+// } launch(%input: buffer, %output: buffer, %rows: i32)
+LOOM_DEFINE_ISA(loom_kernel_extern_isa, LOOM_OP_KERNEL_EXTERN)
+LOOM_DEFINE_VARIADIC_OPERANDS(loom_kernel_extern_args, 0)
+LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_extern_callee, 0)
+LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_code_object, 1)
+LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_code_symbol, 2)
+LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_extern_target, 3)
+LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_export_symbol, 4)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_export_linkage, 5, loom_target_linkage_t)
+LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_kernel_extern_predicates, 6)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_retain, 7, loom_kernel_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_extern_requires, 8)
+LOOM_DEFINE_REGION(loom_kernel_extern_config, 0)
+enum loom_kernel_extern_build_flag_bits_e {
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_RETAIN = 1u << 0,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_TARGET = 1u << 1,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_EXPORT_SYMBOL = 1u << 2,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_EXPORT_LINKAGE = 1u << 3,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_REQUIRES = 1u << 4,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
+};
+typedef uint32_t loom_kernel_extern_build_flags_t;
+iree_status_t loom_kernel_extern_build(
+    loom_builder_t* builder,
+    loom_kernel_extern_build_flags_t build_flags,
+    loom_optional uint8_t retain,
+    loom_optional loom_symbol_ref_t target,
+    loom_optional loom_string_id_t export_symbol,
+    loom_optional uint8_t export_linkage,
+    loom_string_id_t code_object,
+    loom_string_id_t code_symbol,
+    loom_symbol_ref_t callee,
+    const loom_type_t* config_arg_types,
+    iree_host_size_t config_arg_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
+    const loom_type_t* arg_types,
+    iree_host_size_t arg_types_count,
+    loom_optional const loom_predicate_t* predicates,
+    iree_host_size_t predicates_count,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_kernel_extern_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 

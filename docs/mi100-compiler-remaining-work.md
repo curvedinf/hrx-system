@@ -1285,6 +1285,22 @@ so the unified attention's adoption includes quantizing the cache.
 #### Build and packaging
 - [ ] A gfx908-only build profile of int8-aiter with a pinned, recorded artifact set; the fork's full build takes about six hours and its pruning plan is unimplemented.
 - [ ] Native-source packaging of int8-aiter code objects with their launch contracts in the kernel library.
+  **The declaration form** is in place; the packaging is not. A kernel whose
+  body is a kernel of a code object compiled outside Loom is declared as
+  `kernel.extern code_object("…") code_symbol("…") @name(…) { … } launch(…)`:
+  the launch configuration region of a `kernel.def`, a launch signature, no
+  body, the code object as a package-relative path and the entry's symbol in
+  it. The op is a symbol definition of the definition kind, so a declaration
+  or launch resolves to it as to any kernel, and the launch configuration
+  machinery accepts it as a parent. Both names must be non-empty. It parses,
+  prints and survives the bytecode form; the fork's HIP, FlyDSL and Triton
+  kernels all yield gfx908 code objects with the AMDGPU metadata the HAL
+  driver already admits. What remains is everything past the declaration:
+  a launch of an external kernel must bind to a product that carries the
+  code object's image instead of compiling a body, the package must embed
+  and load the image, the command layer must check the declared signature
+  against the image's arguments, and a device test must dispatch one. Test:
+  `//loom/src/loom/ops/kernel/test:extern`.
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

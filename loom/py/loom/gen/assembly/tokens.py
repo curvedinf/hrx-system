@@ -48,6 +48,8 @@ KEYWORD_MAP: dict[str, str] = {
     "source": "LOOM_KW_SOURCE",
     "abi": "LOOM_KW_ABI",
     "export": "LOOM_KW_EXPORT",
+    "code_object": "LOOM_KW_CODE_OBJECT",
+    "code_symbol": "LOOM_KW_CODE_SYMBOL",
     "for": "LOOM_KW_FOR",
     "value": "LOOM_KW_VALUE",
     "seed": "LOOM_KW_SEED",

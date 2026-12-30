@@ -409,14 +409,30 @@ void loom_verify_op_placement(loom_verify_state_t* state, const loom_op_t* op,
     return;
   }
 
-  for (uint8_t i = 0; i < placement->required_parent_count; ++i) {
-    loom_op_kind_t parent_kind = placement->required_parents[i];
-    if (op->parent_op && op->parent_op->kind == parent_kind) {
-      continue;
+  // Several required parents are alternatives: one of them must be the
+  // direct parent.
+  if (placement->required_parent_count == 1) {
+    const loom_op_kind_t parent_kind = placement->required_parents[0];
+    if (!op->parent_op || op->parent_op->kind != parent_kind) {
+      loom_verify_emit_placement_diagnostic(
+          state, op, vtable, IREE_SV("parent"), parent_kind,
+          loom_verify_parent_context_name(state, op));
     }
-    loom_verify_emit_placement_diagnostic(
-        state, op, vtable, IREE_SV("parent"), parent_kind,
-        loom_verify_parent_context_name(state, op));
+  } else if (placement->required_parent_count > 1) {
+    bool found_required_parent = false;
+    for (uint8_t i = 0; i < placement->required_parent_count; ++i) {
+      if (op->parent_op &&
+          op->parent_op->kind == placement->required_parents[i]) {
+        found_required_parent = true;
+        break;
+      }
+    }
+    if (!found_required_parent) {
+      loom_verify_emit_named_placement_diagnostic(
+          state, op, vtable, IREE_SV("one-of-parents"),
+          iree_make_cstring_view(placement->required_parent_names),
+          loom_verify_parent_context_name(state, op));
+    }
   }
   for (uint8_t i = 0; i < placement->required_ancestor_count; ++i) {
     loom_op_kind_t ancestor_kind = placement->required_ancestors[i];

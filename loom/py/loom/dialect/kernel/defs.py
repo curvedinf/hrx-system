@@ -390,6 +390,92 @@ kernel_def = Op(
 )
 
 
+_ENTRY_CODE_OBJECT_FORMAT: list[FormatElement] = [
+    OptionalGroup(
+        [kw("code_object"), GLUE, LPAREN, Attr("code_object"), GLUE, RPAREN],
+        anchor="code_object",
+    ),
+    OptionalGroup(
+        [kw("code_symbol"), GLUE, LPAREN, Attr("code_symbol"), GLUE, RPAREN],
+        anchor="code_symbol",
+    ),
+]
+
+kernel_extern = Op(
+    "kernel.extern",
+    group=kernel_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Definition of a dispatchable kernel whose body is a kernel of a code "
+        "object compiled outside Loom. The configuration region computes the "
+        "launch as kernel.def does; the code object names a package member "
+        "and the code symbol names the kernel's entry within it."
+    ),
+    traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
+    operands=[Operand("args", ANY, variadic=True)],
+    attrs=[
+        _ENTRY_ATTRS[0],
+        AttrDef(
+            "code_object",
+            "string",
+            doc="Package-relative path of the code object holding the kernel.",
+        ),
+        AttrDef(
+            "code_symbol",
+            "string",
+            doc="Entry symbol of the kernel inside the code object.",
+        ),
+        *_ENTRY_ATTRS[1:],
+    ],
+    symbol_def=SymbolDefinition(
+        field="callee",
+        name="kernel",
+        interfaces=["func_like", "kernel", "kernel_entry"],
+        bytecode_kind="LOOM_SYMBOL_FUNC_DEF",
+        fact_domain="loom_func_symbol_fact_domain",
+        retain="retain",
+        kernel_contract=SymbolKernelContract(workload_region="config"),
+    ),
+    regions=[
+        RegionDef(
+            "config",
+            doc=(
+                "Deterministic launch configuration region, as kernel.def's: "
+                "it computes launch parameters from its workload arguments "
+                "and immutable compilation inputs and terminates with "
+                "kernel.launch.config."
+            ),
+            single_block=True,
+            terminator="kernel.launch.config",
+            buffer_arg_memory_space="global",
+        ),
+    ],
+    interfaces=[
+        FuncLikeInterface(
+            callee="callee",
+            target="target",
+            requires="requires",
+            export_symbol="export_symbol",
+            export_linkage="export_linkage",
+            predicates="predicates",
+            args="args",
+        )
+    ],
+    verify="loom_kernel_extern_verify",
+    format=[
+        *_ENTRY_RETAIN_FORMAT,
+        *_ENTRY_TARGET_FORMAT,
+        *_ENTRY_EXPORT_FORMAT,
+        *_ENTRY_CODE_OBJECT_FORMAT,
+        *_ENTRY_CONFIG_FORMAT,
+        Region("config"),
+        *_ENTRY_LAUNCH_FORMAT,
+    ],
+    examples=[
+        "kernel.extern code_object(\"native/scale.co\") code_symbol(\"scale_rows\") @scale(%rows: index) {\n  %one = index.constant 1 : index\n  %size = index.constant 256 : index\n  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index\n} launch(%input: buffer, %output: buffer, %rows: i32)",
+    ],
+)
+
 kernel_launch_config = Op(
     "kernel.launch.config",
     group=kernel_ops,
@@ -445,7 +531,7 @@ kernel_launch_config = Op(
             doc="Static workgroup-cluster size in the z dimension.",
         ),
     ],
-    traits=[TERMINATOR, HasParent("kernel.def")],
+    traits=[TERMINATOR, HasParent("kernel.def"), HasParent("kernel.extern")],
     verify="loom_kernel_launch_config_verify",
     format=[
         kw("workgroups"),
@@ -2385,4 +2471,5 @@ ALL_KERNEL_OPS: tuple[Op, ...] = (
     kernel_launch_concurrent,
     kernel_barrier_arrive,
     kernel_barrier_wait,
+    kernel_extern,
 )

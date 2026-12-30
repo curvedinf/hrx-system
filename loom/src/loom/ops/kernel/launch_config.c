@@ -57,10 +57,10 @@ static bool loom_kernel_launch_config_static_u32_from_facts(
 }
 
 const loom_op_t* loom_kernel_def_launch_config_op(const loom_op_t* kernel_op) {
-  if (!kernel_op || !loom_kernel_def_isa(kernel_op)) {
+  if (!kernel_op || !loom_kernel_definition_has_launch_config(kernel_op)) {
     return NULL;
   }
-  const loom_region_t* config = loom_kernel_def_config(kernel_op);
+  const loom_region_t* config = loom_kernel_definition_config(kernel_op);
   if (!config || config->block_count == 0) {
     return NULL;
   }

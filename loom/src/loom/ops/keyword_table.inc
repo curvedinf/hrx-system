@@ -41,6 +41,8 @@
     [LOOM_KW_SOURCE] = (const uint8_t*)"\x06" "source",
     [LOOM_KW_ABI] = (const uint8_t*)"\x03" "abi",
     [LOOM_KW_EXPORT] = (const uint8_t*)"\x06" "export",
+    [LOOM_KW_CODE_OBJECT] = (const uint8_t*)"\x0b" "code_object",
+    [LOOM_KW_CODE_SYMBOL] = (const uint8_t*)"\x0b" "code_symbol",
     [LOOM_KW_FOR] = (const uint8_t*)"\x03" "for",
     [LOOM_KW_VALUE] = (const uint8_t*)"\x05" "value",
     [LOOM_KW_SEED] = (const uint8_t*)"\x04" "seed",

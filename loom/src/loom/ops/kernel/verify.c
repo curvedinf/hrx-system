@@ -993,6 +993,36 @@ iree_status_t loom_kernel_decl_verify(const loom_module_t* module,
   return loom_function_contract_verify(module, op, emitter);
 }
 
+iree_status_t loom_kernel_extern_verify(const loom_module_t* module,
+                                        const loom_op_t* op,
+                                        iree_diagnostic_emitter_t emitter) {
+  IREE_RETURN_IF_ERROR(loom_function_contract_verify(module, op, emitter));
+  IREE_RETURN_IF_ERROR(
+      loom_kernel_verify_launch_config_contract(module, op, emitter));
+  // The launch contract is the definition's; the body is the code object's
+  // kernel, so both must be named for the product to be bound.
+  const loom_string_id_t names[] = {loom_kernel_extern_code_object(op),
+                                    loom_kernel_extern_code_symbol(op)};
+  const iree_string_view_t attributes[] = {IREE_SV("code_object"),
+                                           IREE_SV("code_symbol")};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(names); ++i) {
+    const iree_string_view_t value =
+        names[i] < module->strings.count
+            ? loom_string_table_get(&module->strings, names[i])
+            : iree_string_view_empty();
+    if (iree_string_view_is_empty(value)) {
+      loom_diagnostic_param_t params[] = {
+          loom_param_string(loom_op_name(module, op)),
+          loom_param_string(attributes[i]),
+      };
+      IREE_RETURN_IF_ERROR(loom_kernel_emit(
+          emitter, op, LOOM_ERR_STRUCTURE_074, params,
+          IREE_ARRAYSIZE(params)));
+    }
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_kernel_entry_decl_verify(const loom_module_t* module,
                                             const loom_op_t* op,
                                             iree_diagnostic_emitter_t emitter) {

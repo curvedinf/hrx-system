@@ -596,3 +596,20 @@ class KernelBuilder(DialectBuilder):
         phase: ValueRef,
         location_id: int | None = ...,
     ) -> None: ...
+    def extern(
+        self,
+        *,
+        retain: str | None = ...,
+        target: str | None = ...,
+        export_symbol: str | None = ...,
+        export_linkage: str | None = ...,
+        code_object: str,
+        code_symbol: str,
+        callee: str,
+        config_args: Sequence[tuple[str, Type]] = ...,
+        requires: Any | None = ...,
+        config: Region | None = ...,
+        args: list[ValueRef] = ...,
+        predicates: list[Predicate] = ...,
+        location_id: int | None = ...,
+    ) -> None: ...
