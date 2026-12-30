@@ -5,9 +5,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 """Build the gfx908 code objects for the int8-aiter all-reduce adapters.
 
-The three kernels in aiter_allreduce_gfx908.hip are compiled separately so
-each code object holds one entry, then stamped with the 512-lane workgroup
-the kernel.extern declarations provide. The record names the fork revision,
+The one-stage and two-stage kernels in aiter_allreduce_gfx908.hip are
+compiled separately so each code object holds one entry, then stamped with the
+512-lane workgroup the kernel.extern declarations provide. The record names the fork revision,
 compiler and explicit ABI; run on the host, no GPU is needed.
 """
 
@@ -26,7 +26,6 @@ from tools.mi100 import stamp_code_object
 FORK_REVISION = "c196c597f7"
 KERNELS = (
     ("1stage", "aiter_allreduce_1stage_f32_w4", 1),
-    ("stage", "aiter_stage_f32_w4", 2),
     ("2stage", "aiter_allreduce_2stage_f32_w4", 3),
 )
 

@@ -42,6 +42,7 @@ loom_check_test_suite(
         "launch_fusion_disjoint.loom-test",
         "launch_fusion_two_carries.loom-test",
         "aiter_collective.loom-test",
+        "aiter_fused.loom-test",
         "extern_entry.loom-test",
         "extern_fit.loom-test",
         "launch_fusion_cache.loom-test",

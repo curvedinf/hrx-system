@@ -1,0 +1,95 @@
+{
+  "recipe": "aiter_fused_ar_norm_int8_g128_f32_w4",
+  "fork_revision": "c196c597f7",
+  "source": "aiter_fused_ar_norm_quant_gfx908.hip",
+  "source_sha256": "1b2290503e4057b8d4990980fe1a077ba599e3950814df6c57010548cf454afd",
+  "compiler": "/opt/rocm/llvm/bin/clang",
+  "kernels": [
+    {
+      "kernel": "aiter_fused_ar_norm_int8_g128_f32_w4",
+      "code_object": "aiter_fused_ar_norm_int8_g128_f32_w4.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 48
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 56
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 64
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 72
+        },
+        {
+          "index": 10,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 80
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 88
+        }
+      ],
+      "workgroup_size": [
+        768,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 128,
+      "sha256": "418242c8c08d9035bcd94f8a570c5a737c273f2679bd17b4b69946baedb36200"
+    }
+  ]
+}

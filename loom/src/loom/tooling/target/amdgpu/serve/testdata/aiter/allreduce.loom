@@ -31,6 +31,14 @@ kernel.def @llm.collective.allreduce_large() {
   kernel.return
 }
 
+kernel.def @mixed_marker() {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
 command.def public target(@collective_target) @small() launch(%input: buffer, %output: buffer) {
   %elements = index.constant 3072 : index
   %rank = config.get @aiter.rank : index
@@ -61,5 +69,17 @@ command.def public target(@collective_target) @full() launch(%input: buffer, %ou
   %bytes = config.get @aiter.arena_bytes : offset
   %zero = index.constant 0 : offset
   kernel.launch @llm.collective.allreduce_large(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  command.return
+}
+
+command.def public @mixed() launch(%input: buffer, %output: buffer) {
+  %elements = index.constant 3072 : index
+  %rank = config.get @aiter.rank : index
+  %world = index.constant 4 : index
+  %base = config.get @aiter.arena_base : i64
+  %bytes = config.get @aiter.arena_bytes : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @llm.collective.allreduce(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  kernel.launch @mixed_marker() : ()
   command.return
 }

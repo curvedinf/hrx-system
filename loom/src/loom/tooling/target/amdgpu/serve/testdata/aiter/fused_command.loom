@@ -1,0 +1,32 @@
+
+config.def @fused.rows = 1 : index
+
+config.def @fused.hidden = 3072 : index
+
+config.def @fused.group = 128 : index
+
+config.def @fused.rank = 0 : index
+
+config.def @fused.world = 4 : index
+
+config.def @fused.epsilon = 9.9999997473787516e-06 : f32
+
+config.def @fused.arena_base = 0 : i64
+
+config.def @fused.arena_bytes = 67108864 : offset
+
+config.def @fused.input_offset = 0 : offset
+
+command.def public @fused() launch(%input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer) {
+  %rows = config.get @fused.rows : index
+  %hidden = config.get @fused.hidden : index
+  %group = config.get @fused.group : index
+  %rank = config.get @fused.rank : index
+  %world = config.get @fused.world : index
+  %epsilon = config.get @fused.epsilon : f32
+  %base = config.get @fused.arena_base : i64
+  %bytes = config.get @fused.arena_bytes : offset
+  %input_offset = config.get @fused.input_offset : offset
+  template.apply<@collective.allreduce_residual_rms_int8_g128>(%rows, %hidden, %group, %rank, %world, %epsilon, %input, %residual_in, %residual_out, %gamma, %quantized, %scales, %base, %bytes, %input_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, buffer, buffer, i64, offset, offset)
+  command.return
+}

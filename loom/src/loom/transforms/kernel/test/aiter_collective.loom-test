@@ -2,24 +2,19 @@
 // at direct launch sites when the world is four and elements are 16-byte packs.
 // RUN: with-checks emit command-program @small,@large report
 
+// The int8-aiter gfx908 TP4 custom all-reduce providers for Loom models.
+// A model's direct launches of @llm.collective.allreduce and
+// @llm.collective.allreduce_large are lifted to these families; the reference
+// providers call the model's own kernels, and the AITER providers replace
+// them when the world is four and elements are 16-byte packs. The AITER
+// kernels stage one-stage inputs in the coherent prefix at 4 KiB and
+// two-stage inputs at 2 MiB with partials after the staging or at 10 MiB,
+// whichever is later. They use the coherent signal tail after the requested
+// arena extent and require an arena of at least 16 MiB.
+
 template.decl @collective.allreduce_small(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
 template.decl @collective.allreduce_large(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
 
-kernel.def @llm.collective.allreduce() {
-  %one = index.constant 1 : index
-  %threads = index.constant 1024 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
-  kernel.return
-}
-
-kernel.def @llm.collective.allreduce_large() {
-  %one = index.constant 1 : index
-  %threads = index.constant 512 : index
-  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
-  kernel.return
-}
 
 kernel.extern code_object("aiter_allreduce_1stage_f32_w4.co") code_symbol("aiter_allreduce_1stage_f32_w4") @aiter_allreduce_1stage_f32_w4(%programs: index) {
   %one = index.constant 1 : index
@@ -27,24 +22,18 @@ kernel.extern code_object("aiter_allreduce_1stage_f32_w4.co") code_symbol("aiter
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %output_offset: i64, %elements: i64, %rank: i64)
 
-kernel.extern code_object("aiter_stage_f32_w4.co") code_symbol("aiter_stage_f32_w4") @aiter_stage_f32_w4(%programs: index) {
-  %one = index.constant 1 : index
-  %threads = index.constant 512 : index
-  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%input: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %elements: i64, %rank: i64)
-
 kernel.extern code_object("aiter_allreduce_2stage_f32_w4.co") code_symbol("aiter_allreduce_2stage_f32_w4") @aiter_allreduce_2stage_f32_w4(%programs: index) {
   %one = index.constant 1 : index
   %threads = index.constant 512 : index
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
-} launch(%output: buffer, %arena_base: i64, %arena_bytes: i64, %output_offset: i64, %elements: i64, %rank: i64)
+} launch(%input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %output_offset: i64, %elements: i64, %rank: i64)
 
 template.def<@collective.allreduce_small> reference priority(0) @collective.allreduce_small_reference(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
   kernel.launch @llm.collective.allreduce(%elements, %rank, %world, %input, %output, %arena_base, %arena_bytes, %input_offset, %output_offset) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
   template.return
 }
 
-template.def<@collective.allreduce_small> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
+template.def<@collective.allreduce_small> priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index
@@ -69,7 +58,7 @@ template.def<@collective.allreduce_large> reference priority(0) @collective.allr
   template.return
 }
 
-template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
+template.def<@collective.allreduce_large> priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index
@@ -85,14 +74,29 @@ template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] p
   %output_offset_i64 = index.cast %output_offset : offset to i64
   %elements_i64 = index.cast %elements : index to i64
   %rank_i64 = index.cast %rank : index to i64
-  kernel.launch @aiter_stage_f32_w4[%programs](%input, %arena_base, %arena_bytes_i64, %input_offset_i64, %elements_i64, %rank_i64) : [index](buffer, i64, i64, i64, i64, i64)
-  kernel.launch @aiter_allreduce_2stage_f32_w4[%programs](%output, %arena_base, %arena_bytes_i64, %output_offset_i64, %elements_i64, %rank_i64) : [index](buffer, i64, i64, i64, i64, i64)
+  kernel.launch @aiter_allreduce_2stage_f32_w4[%programs](%input, %output, %arena_base, %arena_bytes_i64, %input_offset_i64, %output_offset_i64, %elements_i64, %rank_i64) : [index](buffer, buffer, i64, i64, i64, i64, i64, i64)
   template.return
 }
 
 amdgpu.target<gfx908> @collective_target {subgroup_size = 64}
 
-command.def public target(@collective_target) @small() launch(%input: buffer, %output: buffer) {
+kernel.def @llm.collective.allreduce() {
+  %one = index.constant 1 : index
+  %threads = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
+  kernel.return
+}
+
+kernel.def @llm.collective.allreduce_large() {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
+  kernel.return
+}
+
+command.def public @small() launch(%input: buffer, %output: buffer) {
   %elements = index.constant 3072 : index
   %rank = index.constant 0 : index
   %world = index.constant 4 : index
@@ -103,7 +107,7 @@ command.def public target(@collective_target) @small() launch(%input: buffer, %o
   command.return
 }
 
-command.def public target(@collective_target) @large() launch(%input: buffer, %output: buffer) {
+command.def public @large() launch(%input: buffer, %output: buffer) {
   %elements = index.constant 393216 : index
   %rank = index.constant 0 : index
   %world = index.constant 4 : index
@@ -118,5 +122,4 @@ command.def public target(@collective_target) @large() launch(%input: buffer, %o
 // CHECK: command_program[0]: @small
 // CHECK: command[0]: dispatch_direct @aiter_allreduce_1stage_f32_w4 arguments=8 workgroups=[2, 1, 1]
 // CHECK: command_program[1]: @large
-// CHECK: command[0]: dispatch_direct @aiter_stage_f32_w4 arguments=6 workgroups=[16, 1, 1]
-// CHECK: command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_allreduce_2stage_f32_w4 arguments=6 workgroups=[16, 1, 1]
+// CHECK: command[0]: dispatch_direct @aiter_allreduce_2stage_f32_w4 arguments=8 workgroups=[16, 1, 1]

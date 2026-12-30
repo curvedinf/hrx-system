@@ -253,6 +253,8 @@ class AiterAllReduceTest : public ::testing::Test {
     std::vector<std::array<iree_hal_buffer_t*, kWorld>> outputs(shape_count);
     std::vector<std::array<iree_hal_command_buffer_t*, kWorld>> commands(
         shape_count);
+    std::array<iree_hal_command_buffer_t*, kWorld> mixed_commands = {};
+    const bool test_mixed = mix_replays && shapes[0].elements == 3072;
     for (iree_host_size_t s = 0; s < shape_count; ++s) {
       const iree_device_size_t bytes = shapes[s].elements * sizeof(float);
       for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
@@ -275,7 +277,6 @@ class AiterAllReduceTest : public ::testing::Test {
     };
     const iree_string_view_t code_objects[] = {
         IREE_SV("aiter_allreduce_1stage_f32_w4.co"),
-        IREE_SV("aiter_stage_f32_w4.co"),
         IREE_SV("aiter_allreduce_2stage_f32_w4.co"),
     };
     const loom_runtime_sources_t sources = {
@@ -296,6 +297,11 @@ class AiterAllReduceTest : public ::testing::Test {
       for (iree_host_size_t s = 0; s < shape_count; ++s) {
         IREE_ASSERT_OK(Compile(jit, shapes[s], rank, arena_base, arena_bytes,
                                &commands[s][rank]));
+      }
+      if (test_mixed) {
+        const Shape mixed = {"mixed", 3072, "mixed"};
+        IREE_ASSERT_OK(Compile(jit, mixed, rank, arena_base, arena_bytes,
+                               &mixed_commands[rank]));
       }
       EXPECT_EQ(report.severities[LOOMC_DIAGNOSTIC_SEVERITY_ERROR], 0u);
     }
@@ -375,6 +381,26 @@ class AiterAllReduceTest : public ::testing::Test {
         IREE_ASSERT_OK(Download(rank, outputs[s][rank], &actual));
         DrainAll();
         CheckOutput(rank, actual, replay_expected[s]);
+      }
+    }
+
+    if (test_mixed) {
+      for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
+        const iree_hal_buffer_binding_t bindings[] = {
+            {inputs[0][rank], 0, 3072 * sizeof(float)},
+            {outputs[0][rank], 0, 3072 * sizeof(float)},
+        };
+        uint64_t value = 0;
+        IREE_ASSERT_OK(loom_runtime_execution_execute(
+            executions_[rank], mixed_commands[rank],
+            {IREE_ARRAYSIZE(bindings), bindings}, &value));
+      }
+      DrainAll();
+      for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
+        std::vector<float> actual(3072, -1.0f);
+        IREE_ASSERT_OK(Download(rank, outputs[0][rank], &actual));
+        DrainAll();
+        CheckOutput(rank, actual, replay_expected[0]);
       }
     }
 

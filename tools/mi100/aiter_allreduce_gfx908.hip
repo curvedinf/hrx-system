@@ -6,8 +6,7 @@
 // packed reduction order are copied from int8-aiter at c196c597f7,
 // csrc/include/custom_all_reduce.cuh. One compilation selects one kernel:
 //   AITER_ALLREDUCE_KERNEL=1  one-stage all-reduce with integrated staging
-//   AITER_ALLREDUCE_KERNEL=2  input staging copy
-//   AITER_ALLREDUCE_KERNEL=3  two-stage all-reduce over staged input
+//   AITER_ALLREDUCE_KERNEL=3  two-stage all-reduce with integrated staging
 // The arena's coherent signal tail is beyond its logical byte extent:
 //   signals = arena_base + align_up(arena_bytes, 4096).
 // One-stage input staging stays in the coherent prefix at offset 4 KiB.
@@ -179,30 +178,18 @@ extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_1stage_f32_
   }
   end_sync<kWorld, true>(signals, self, rank);
 }
-#elif AITER_ALLREDUCE_KERNEL == 2
-extern "C" __global__ __launch_bounds__(512, 1) void aiter_stage_f32_w4(
-    const float* __restrict__ input, uint64_t arena_base, uint64_t arena_bytes,
-    uint64_t input_offset, int64_t elements, int64_t rank_arg) {
-  const int64_t packs = elements / 4;
-  Pack4* slices = reinterpret_cast<Pack4*>(arena_base + kInputOffset);
-  const Pack4* source = reinterpret_cast<const Pack4*>(
-      reinterpret_cast<const char*>(input) + input_offset);
-  Pack4* my_slice = slices + static_cast<uint64_t>(rank_arg) * packs;
-  const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-  const int stride = gridDim.x * blockDim.x;
-  for (int64_t i = tid; i < packs; i += stride) {
-    my_slice[i] = source[i];
-  }
-}
 #elif AITER_ALLREDUCE_KERNEL == 3
 extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_2stage_f32_w4(
-    float* __restrict__ output, uint64_t arena_base, uint64_t arena_bytes,
+    const float* __restrict__ input, float* __restrict__ output,
+    uint64_t arena_base, uint64_t arena_bytes, uint64_t input_offset,
     uint64_t output_offset, int64_t elements, int64_t rank_arg) {
   const int64_t packs = elements / 4;
   const int64_t part = packs / kWorld;
   const int64_t largest = part + (packs - part * kWorld);
   const int64_t start = static_cast<int64_t>(rank_arg) * part;
   const int64_t end = rank_arg == kWorld - 1 ? packs : start + part;
+  const Pack4* source = reinterpret_cast<const Pack4*>(
+      reinterpret_cast<const char*>(input) + input_offset);
   Pack4* slices = reinterpret_cast<Pack4*>(arena_base + kInputOffset);
   const uint64_t input_end =
       kInputOffset + static_cast<uint64_t>(kWorld) * packs * sizeof(Pack4);
@@ -210,20 +197,32 @@ extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_2stage_f32_
       (input_end + kSignalAlignment - 1) & ~(kSignalAlignment - 1);
   const uint64_t tmp_offset = aligned_end > kTmpOffset ? aligned_end : kTmpOffset;
   Pack4* tmps = reinterpret_cast<Pack4*>(arena_base + tmp_offset);
+  Pack4* my_slice = slices + static_cast<uint64_t>(rank_arg) * packs;
   Pack4* my_tmp = tmps + static_cast<uint64_t>(rank_arg) * largest;
   Pack4* target = reinterpret_cast<Pack4*>(
       reinterpret_cast<char*>(output) + output_offset);
+  const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const int stride = gridDim.x * blockDim.x;
+#pragma unroll
+  for (int segment = 0; segment < kWorld; ++segment) {
+    const int64_t segment_start = static_cast<int64_t>(segment) * part;
+    const int64_t segment_end =
+        segment == kWorld - 1 ? packs : segment_start + part;
+    for (int64_t pos = segment_start + tid; pos < segment_end; pos += stride) {
+      my_slice[pos] = source[pos];
+    }
+  }
+  __threadfence_system();
+  __syncthreads();
+  Signal* base = signal_base(arena_base, arena_bytes);
+  const int rank = static_cast<int>(rank_arg);
+  const RankSignals signals = make_signals(base);
+  Signal* self = base + rank;
   const Pack4* ptrs[kWorld];
 #pragma unroll
   for (int r = 0; r < kWorld; ++r) {
     ptrs[r] = slices + static_cast<uint64_t>(r) * packs;
   }
-  Signal* base = signal_base(arena_base, arena_bytes);
-  const int rank = static_cast<int>(rank_arg);
-  const RankSignals signals = make_signals(base);
-  Signal* self = base + rank;
-  const int tid = blockIdx.x * blockDim.x + threadIdx.x;
-  const int stride = gridDim.x * blockDim.x;
   start_sync<kWorld>(signals, self, rank);
   for (int64_t i = start + tid; i < end; i += stride) {
     my_tmp[i - start] = packed_reduce(ptrs, static_cast<int>(i));
@@ -246,5 +245,5 @@ extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_2stage_f32_
   }
 }
 #else
-#error "AITER_ALLREDUCE_KERNEL must be 1, 2 or 3"
+#error "AITER_ALLREDUCE_KERNEL must be 1 or 3"
 #endif

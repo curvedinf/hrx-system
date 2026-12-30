@@ -8,7 +8,10 @@ load("//build_tools/bazel:python.bzl", "iree_py_binary", "iree_py_library", "ire
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["aiter_allreduce_gfx908.hip"])
+exports_files([
+    "aiter_allreduce_gfx908.hip",
+    "aiter_fused_ar_norm_quant_gfx908.hip",
+])
 
 iree_py_library(
     name = "acceptance",
@@ -650,9 +653,26 @@ iree_py_test(
         "//tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co",
         "//tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co",
         "//tools/mi100/testdata/aiter:aiter_allreduce_f32_w4.json",
-        "//tools/mi100/testdata/aiter:aiter_stage_f32_w4.co",
     ],
     main = "aiter_allreduce_code_object_test.py",
+)
+
+iree_py_library(
+    name = "aiter_fused_code_object",
+    srcs = ["aiter_fused_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_fused_code_object_test",
+    srcs = ["aiter_fused_code_object_test.py"],
+    data = [
+        "aiter_fused_ar_norm_quant_gfx908.hip",
+        "aiter_fused_collective.loom",
+        "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4.co",
+        "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4.json",
+    ],
+    main = "aiter_fused_code_object_test.py",
 )
 
 iree_py_test(

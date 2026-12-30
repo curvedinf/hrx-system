@@ -918,8 +918,11 @@ iree_status_t loom_cmd_program_plan_serialize_root(
     IREE_ASSERT_GE(plan->entry_requirement_count,
                    build.requirements.entry_count);
     for (uint32_t i = 0; i < build.requirements.entry_count; ++i) {
+      const uint32_t requirement_index =
+          root->entry_requirement_indices[i];
+      IREE_ASSERT_LT(requirement_index, plan->entry_requirement_count);
       const loom_cmd_entry_requirement_t* requirement =
-          &plan->entry_requirements[i];
+          &plan->entry_requirements[requirement_index];
       build.entry_facts[i] = (loom_cmd_program_entry_fact_t){
           .workgroup_size = {requirement->workgroup_size.x,
                              requirement->workgroup_size.y,

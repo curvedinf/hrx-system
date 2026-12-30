@@ -2,7 +2,7 @@
   "recipe": "aiter_allreduce_f32_w4",
   "fork_revision": "c196c597f7",
   "source": "aiter_allreduce_gfx908.hip",
-  "source_sha256": "27e172cbd3cd42be17aed738dd34cefc3d180efe8efbbbe2e3934df30a5e38bb",
+  "source_sha256": "1a7c575b6c508ad96ea6d2bd8918c752d22af01a363b6cb519f6434c385e3c43",
   "compiler": "/opt/rocm/llvm/bin/clang",
   "kernels": [
     {
@@ -64,56 +64,7 @@
         1,
         1
       ],
-      "sha256": "75da184318edf0bb50fee827d04ee74a9f9fdef75a6967343273de0e4ccdeee2"
-    },
-    {
-      "kernel": "aiter_stage_f32_w4",
-      "code_object": "aiter_stage_f32_w4.co",
-      "target": "amdgcn-amd-amdhsa--gfx908",
-      "arguments": [
-        {
-          "index": 0,
-          "kind": "global_buffer",
-          "size": 8,
-          "offset": 0
-        },
-        {
-          "index": 1,
-          "kind": "by_value",
-          "size": 8,
-          "offset": 8
-        },
-        {
-          "index": 2,
-          "kind": "by_value",
-          "size": 8,
-          "offset": 16
-        },
-        {
-          "index": 3,
-          "kind": "by_value",
-          "size": 8,
-          "offset": 24
-        },
-        {
-          "index": 4,
-          "kind": "by_value",
-          "size": 8,
-          "offset": 32
-        },
-        {
-          "index": 5,
-          "kind": "by_value",
-          "size": 8,
-          "offset": 40
-        }
-      ],
-      "workgroup_size": [
-        512,
-        1,
-        1
-      ],
-      "sha256": "fd4719eaea97bba6d3598ed5872cde43db34cf4dc31e8adb2c9ecc139cb17ae2"
+      "sha256": "663b73f2d050b470b0613e75dc8523ff2333d1a1f2b3f8625c2cd00c2ad33f2e"
     },
     {
       "kernel": "aiter_allreduce_2stage_f32_w4",
@@ -128,7 +79,7 @@
         },
         {
           "index": 1,
-          "kind": "by_value",
+          "kind": "global_buffer",
           "size": 8,
           "offset": 8
         },
@@ -155,6 +106,18 @@
           "kind": "by_value",
           "size": 8,
           "offset": 40
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 48
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 56
         }
       ],
       "workgroup_size": [
@@ -162,7 +125,7 @@
         1,
         1
       ],
-      "sha256": "feaecf4c676e2dcdcb84a4fcb6eda45e3d81d49347b87bb76c304f3162a715e8"
+      "sha256": "04de08dcd48e89a3768bed8fe34316769cc35f809c5ea9f3986f262be09db822"
     }
   ]
 }

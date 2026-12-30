@@ -1,0 +1,27 @@
+// The int8-aiter gfx908 TP4 fused all-reduce, residual add, RMSNorm and
+// per-group INT8 quantization provider (group 128). It is body-blind across
+// the native boundary: a site applies the family with FP32 rows of 3,072
+// elements, and the provider supplies the external kernel's operands and grid.
+// The kernel stages its rank slice at 2 MiB and its partials after the staged
+// slices or at 10 MiB, and locates its signals in the coherent tail at
+// align_up(arena_bytes, 4096).
+
+template.decl @collective.allreduce_residual_rms_int8_g128(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset)
+
+kernel.extern code_object("aiter_fused_ar_norm_int8_g128_f32_w4.co") code_symbol("aiter_fused_ar_norm_int8_g128_f32_w4") workgroup_storage_bytes(128) @aiter_fused_ar_norm_int8_g128_f32_w4(%programs: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 768 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %elements: i64, %epsilon: f32, %rank: i64)
+
+template.def<@collective.allreduce_residual_rms_int8_g128> priority(20) @collective_allreduce_residual_rms_int8_g128_aiter(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset) where [eq(%world, 4), eq(%hidden, 3072), eq(%group, 128), ge(%rows, 1), le(%rows, 512), ge(%arena_bytes, 16777216)] {
+  %c80 = index.constant 80 : index
+  %programs = index.min %rows, %c80 : index
+  %elements = index.mul %rows, %hidden : index
+  %elements_i64 = index.cast %elements : index to i64
+  %arena_bytes_i64 = index.cast %arena_bytes : offset to i64
+  %input_offset_i64 = index.cast %input_offset : offset to i64
+  %rank_i64 = index.cast %rank : index to i64
+  kernel.launch @aiter_fused_ar_norm_int8_g128_f32_w4[%programs](%input, %residual_in, %residual_out, %gamma, %quantized, %scales, %arena_base, %arena_bytes_i64, %input_offset_i64, %elements_i64, %epsilon, %rank_i64) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i64, i64, i64, i64, f32, i64)
+  template.return
+}

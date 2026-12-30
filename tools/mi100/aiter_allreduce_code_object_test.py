@@ -32,7 +32,6 @@ class AiterAllReduceCodeObjectTest(unittest.TestCase):
             names,
             {
                 "aiter_allreduce_1stage_f32_w4",
-                "aiter_stage_f32_w4",
                 "aiter_allreduce_2stage_f32_w4",
             },
         )
@@ -44,12 +43,8 @@ class AiterAllReduceCodeObjectTest(unittest.TestCase):
             self.assertIn(item["kernel"], self.provider)
             self.assertIn(item["code_object"], self.provider)
             kinds = [argument["kind"] for argument in item["arguments"]]
-            self.assertEqual(
-                kinds.count("global_buffer"), 2 if "1stage" in item["kernel"] else 1
-            )
-            self.assertEqual(
-                kinds.count("by_value"), 6 if "1stage" in item["kernel"] else 5
-            )
+            self.assertEqual(kinds.count("global_buffer"), 2)
+            self.assertEqual(kinds.count("by_value"), 6)
 
     def test_provider_hosts_only_explicit_arguments(self) -> None:
         # Hidden HIP arguments are not part of the Loom launch declaration.
