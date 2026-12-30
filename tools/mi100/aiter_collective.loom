@@ -3,9 +3,10 @@
 // @llm.collective.allreduce_large are lifted to these families; the reference
 // providers call the model's own kernels, and the AITER providers replace
 // them when the world is four and elements are 16-byte packs. The AITER
-// kernels stage into the shared arena at 2 MiB, place two-stage partials at
-// 10 MiB and use the coherent signal tail after the requested arena extent.
-// They require the 16 MiB arena the ep4r46 package requests.
+// kernels stage one-stage inputs in the coherent prefix at 4 KiB, stage
+// two-stage inputs at 2 MiB and partials after the staging or at 10 MiB,
+// whichever is later. They use the coherent signal tail after the requested
+// arena extent and require an arena of at least 16 MiB.
 
 template.decl @collective.allreduce_small(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
 template.decl @collective.allreduce_large(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
@@ -36,7 +37,7 @@ template.def<@collective.allreduce_small> reference priority(0) @collective.allr
   template.return
 }
 
-template.def<@collective.allreduce_small> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4)] {
+template.def<@collective.allreduce_small> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index
@@ -61,7 +62,7 @@ template.def<@collective.allreduce_large> reference priority(0) @collective.allr
   template.return
 }
 
-template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4)] {
+template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index

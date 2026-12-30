@@ -44,7 +44,7 @@ template.def<@collective.allreduce_small> reference priority(0) @collective.allr
   template.return
 }
 
-template.def<@collective.allreduce_small> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4)] {
+template.def<@collective.allreduce_small> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_small_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index
@@ -69,7 +69,7 @@ template.def<@collective.allreduce_large> reference priority(0) @collective.allr
   template.return
 }
 
-template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4)] {
+template.def<@collective.allreduce_large> requires [#target.subgroup.size<64>] priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index

@@ -2,7 +2,7 @@
   "recipe": "aiter_allreduce_f32_w4",
   "fork_revision": "c196c597f7",
   "source": "aiter_allreduce_gfx908.hip",
-  "source_sha256": "83976dee6f1b3b334cc38b324440ff477637d6ae3551390ab765702747b1d349",
+  "source_sha256": "27e172cbd3cd42be17aed738dd34cefc3d180efe8efbbbe2e3934df30a5e38bb",
   "compiler": "/opt/rocm/llvm/bin/clang",
   "kernels": [
     {
@@ -64,7 +64,7 @@
         1,
         1
       ],
-      "sha256": "1491865ea55f95bb98869f3ff1315a2a1d63914f13a60198745c6657e8da3722"
+      "sha256": "75da184318edf0bb50fee827d04ee74a9f9fdef75a6967343273de0e4ccdeee2"
     },
     {
       "kernel": "aiter_stage_f32_w4",
@@ -113,7 +113,7 @@
         1,
         1
       ],
-      "sha256": "bf27c9be777f31506c3c4feeede7caa2778cbb406bf8f68450b4b38d20246dc0"
+      "sha256": "fd4719eaea97bba6d3598ed5872cde43db34cf4dc31e8adb2c9ecc139cb17ae2"
     },
     {
       "kernel": "aiter_allreduce_2stage_f32_w4",
@@ -162,7 +162,7 @@
         1,
         1
       ],
-      "sha256": "b727ceb7ac563bf92da9212719adab690a2a7d362fc648a3d03bd4dfefde62ac"
+      "sha256": "feaecf4c676e2dcdcb84a4fcb6eda45e3d81d49347b87bb76c304f3162a715e8"
     }
   ]
 }

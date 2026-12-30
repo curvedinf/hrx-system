@@ -265,6 +265,70 @@ loom_cc_test(
     ],
 )
 
+genrule(
+    name = "aiter_collective_source",
+    srcs = ["//tools/mi100:aiter_collective.loom"],
+    outs = ["testdata/aiter/aiter_collective.loom"],
+    cmd = "cp $(location //tools/mi100:aiter_collective.loom) $@",
+    testonly = True,
+)
+
+genrule(
+    name = "aiter_allreduce_1stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co"],
+    outs = ["testdata/aiter/aiter_allreduce_1stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_allreduce_1stage_f32_w4.co) $@",
+    testonly = True,
+)
+
+genrule(
+    name = "aiter_stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_stage_f32_w4.co"],
+    outs = ["testdata/aiter/aiter_stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_stage_f32_w4.co) $@",
+    testonly = True,
+)
+
+genrule(
+    name = "aiter_allreduce_2stage_co",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co"],
+    outs = ["testdata/aiter/aiter_allreduce_2stage_f32_w4.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_allreduce_2stage_f32_w4.co) $@",
+    testonly = True,
+)
+
+loom_cc_test(
+    name = "aiter_allreduce_test",
+    srcs = ["aiter_allreduce_test.cc"],
+    data = [
+        "testdata/aiter/allreduce.loom",
+        ":aiter_allreduce_1stage_co",
+        ":aiter_allreduce_2stage_co",
+        ":aiter_collective_source",
+        ":aiter_stage_co",
+    ],
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _GPU_TEST_TAGS,
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:amdgpu_hal",
+    ] + _GPU_REQUIREMENTS),
+    deps = [
+        ":test_compiler",
+        ":test_device",
+        "//loom/binding/c:loomc",
+        "//loom/src/loom/runtime/device",
+        "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/host",
+        "//loom/src/loom/runtime/program:jit",
+        "//loom/src/loom/runtime/testing:compiler",
+        "//loom/src/loom/runtime/testing:device",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_py_test(
     name = "sanitizer_test",
     size = "small",

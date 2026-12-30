@@ -1,0 +1,65 @@
+// Four-GPU command programs for the int8-aiter all-reduce providers. The
+// small site uses the one-stage family (3,072 f32 elements); the large sites
+// use the two-stage family (393,216 elements in the 16 MiB arena and
+// 1,572,864 elements, one 512-row dense reduce, in the 64 MiB arena). The
+// reference kernel bodies do nothing, so a run that misses the external
+// provider leaves the output sentinel untouched.
+
+amdgpu.target<gfx908> @collective_target {subgroup_size = 64}
+
+config.def @aiter.rank = 0 : index
+
+config.def @aiter.arena_base = 0 : i64
+
+config.def @aiter.arena_bytes = 16777216 : offset
+
+
+
+kernel.def @llm.collective.allreduce() {
+  %one = index.constant 1 : index
+  %threads = index.constant 1024 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
+  kernel.return
+}
+
+kernel.def @llm.collective.allreduce_large() {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%elements_arg: index, %rank_arg: index, %world_arg: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) {
+  kernel.return
+}
+
+command.def public target(@collective_target) @small() launch(%input: buffer, %output: buffer) {
+  %elements = index.constant 3072 : index
+  %rank = config.get @aiter.rank : index
+  %world = index.constant 4 : index
+  %base = config.get @aiter.arena_base : i64
+  %bytes = config.get @aiter.arena_bytes : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @llm.collective.allreduce(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  command.return
+}
+
+command.def public target(@collective_target) @large() launch(%input: buffer, %output: buffer) {
+  %elements = index.constant 393216 : index
+  %rank = config.get @aiter.rank : index
+  %world = index.constant 4 : index
+  %base = config.get @aiter.arena_base : i64
+  %bytes = config.get @aiter.arena_bytes : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @llm.collective.allreduce_large(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  command.return
+}
+
+command.def public target(@collective_target) @full() launch(%input: buffer, %output: buffer) {
+  %elements = index.constant 1572864 : index
+  %rank = config.get @aiter.rank : index
+  %world = index.constant 4 : index
+  %base = config.get @aiter.arena_base : i64
+  %bytes = config.get @aiter.arena_bytes : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @llm.collective.allreduce_large(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  command.return
+}

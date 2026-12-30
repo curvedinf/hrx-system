@@ -10,9 +10,11 @@
 //   AITER_ALLREDUCE_KERNEL=3  two-stage all-reduce over staged input
 // The arena's coherent signal tail is beyond its logical byte extent:
 //   signals = arena_base + align_up(arena_bytes, 4096).
-// One-stage input staging stays in the coherent prefix at offset 4 KiB;
-// two-stage input staging lives at offset 2 MiB and partials at 10 MiB in the
-// 16 MiB production collective arena.
+// One-stage input staging stays in the coherent prefix at offset 4 KiB.
+// Two-stage input staging starts at offset 2 MiB for four rank slices; the
+// partial-reduction temp area starts at max(10 MiB, aligned end of staging),
+// so the 16 MiB arena keeps its fixed 10 MiB temp region and a 64 MiB arena
+// fits a full 512-row dense reduce in one call.
 
 #include <hip/hip_runtime.h>
 
@@ -202,7 +204,12 @@ extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_2stage_f32_
   const int64_t start = static_cast<int64_t>(rank_arg) * part;
   const int64_t end = rank_arg == kWorld - 1 ? packs : start + part;
   Pack4* slices = reinterpret_cast<Pack4*>(arena_base + kInputOffset);
-  Pack4* tmps = reinterpret_cast<Pack4*>(arena_base + kTmpOffset);
+  const uint64_t input_end =
+      kInputOffset + static_cast<uint64_t>(kWorld) * packs * sizeof(Pack4);
+  const uint64_t aligned_end =
+      (input_end + kSignalAlignment - 1) & ~(kSignalAlignment - 1);
+  const uint64_t tmp_offset = aligned_end > kTmpOffset ? aligned_end : kTmpOffset;
+  Pack4* tmps = reinterpret_cast<Pack4*>(arena_base + tmp_offset);
   Pack4* my_tmp = tmps + static_cast<uint64_t>(rank_arg) * largest;
   Pack4* target = reinterpret_cast<Pack4*>(
       reinterpret_cast<char*>(output) + output_offset);
