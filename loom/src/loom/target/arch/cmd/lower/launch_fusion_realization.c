@@ -82,6 +82,9 @@ struct loom_cmd_launch_fusion_product_cache {
   iree_allocator_t allocator;
   loom_cmd_fusion_product_slot_t* slots;
   uint32_t mask;
+  // Occupied slots, and the table's size as a power of two.
+  uint32_t used_count;
+  uint8_t slot_count_log2;
 };
 
 iree_status_t loom_cmd_launch_fusion_product_cache_allocate(
@@ -105,6 +108,7 @@ iree_status_t loom_cmd_launch_fusion_product_cache_allocate(
   memset(cache->slots, 0, slot_count * sizeof(*cache->slots));
   cache->allocator = allocator;
   cache->mask = (uint32_t)(slot_count - 1);
+  cache->slot_count_log2 = slot_count_log2;
   iree_slim_mutex_initialize(&cache->mutex);
   *out_cache = cache;
   return iree_ok_status();
@@ -128,19 +132,48 @@ void loom_cmd_launch_fusion_product_cache_free(
   iree_allocator_free(cache->allocator, cache);
 }
 
-// The slot a |key| occupies or would occupy.
+// The slot a |key| occupies or would occupy, or NULL when every slot is
+// occupied and none holds the key. The scan visits each slot at most once,
+// so a miss in a full table returns instead of searching forever.
 static loom_cmd_fusion_product_slot_t* loom_cmd_fusion_product_probe(
     loom_cmd_launch_fusion_product_cache_t* cache, const uint32_t* key) {
   uint32_t hash = 2166136261u;
   for (iree_host_size_t i = 0; i < LOOM_CMD_FUSION_PRODUCT_KEY_WORDS; ++i) {
     hash = (hash ^ key[i]) * 16777619u;
   }
-  for (iree_host_size_t i = hash;; ++i) {
-    loom_cmd_fusion_product_slot_t* slot = &cache->slots[i & cache->mask];
+  const uint32_t slot_count = cache->mask + 1;
+  for (uint32_t i = 0; i < slot_count; ++i) {
+    loom_cmd_fusion_product_slot_t* slot =
+        &cache->slots[(hash + i) & cache->mask];
     if (!slot->used || !memcmp(key, slot->key, sizeof(slot->key))) {
       return slot;
     }
   }
+  return NULL;
+}
+
+// Doubles the table, reinserting every occupied slot. Called with the mutex
+// held; the new table is at most half full, so each reinsertion terminates.
+static iree_status_t loom_cmd_fusion_product_grow(
+    loom_cmd_launch_fusion_product_cache_t* cache) {
+  const uint8_t log2 = (uint8_t)(cache->slot_count_log2 + 1);
+  const iree_host_size_t slot_count = (iree_host_size_t)1 << log2;
+  loom_cmd_fusion_product_slot_t* slots = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      cache->allocator, slot_count * sizeof(*slots), (void**)&slots));
+  memset(slots, 0, slot_count * sizeof(*slots));
+  loom_cmd_fusion_product_slot_t* const old = cache->slots;
+  const uint32_t old_mask = cache->mask;
+  cache->slots = slots;
+  cache->mask = (uint32_t)(slot_count - 1);
+  cache->slot_count_log2 = log2;
+  for (uint32_t i = 0; i <= old_mask; ++i) {
+    if (old[i].used) {
+      *loom_cmd_fusion_product_probe(cache, old[i].key) = old[i];
+    }
+  }
+  iree_allocator_free(cache->allocator, old);
+  return iree_ok_status();
 }
 
 // Takes a product an earlier plan built for |key|, when there is one. The
@@ -155,7 +188,7 @@ static bool loom_cmd_fusion_product_take(
   iree_slim_mutex_lock(&cache->mutex);
   loom_cmd_fusion_product_slot_t* slot =
       loom_cmd_fusion_product_probe(cache, key);
-  const bool found = slot->used;
+  const bool found = slot != NULL && slot->used;
   if (found) {
     *out_product = slot->product;
     *out_indices = slot->used_argument_indices;
@@ -186,15 +219,23 @@ static bool loom_cmd_fusion_product_keep(
     memcpy(copy, indices, count * sizeof(*copy));
   }
   iree_slim_mutex_lock(&cache->mutex);
+  // A table grown at half load keeps its probe chains short. At the largest
+  // size a full table keeps nothing more, and the caller keeps the product.
+  const bool grow = (cache->used_count + 1) * 2 > cache->mask + 1 &&
+                    cache->slot_count_log2 < 16;
+  const iree_status_t status =
+      grow ? loom_cmd_fusion_product_grow(cache) : iree_ok_status();
   loom_cmd_fusion_product_slot_t* slot =
-      loom_cmd_fusion_product_probe(cache, key);
-  const bool kept = !slot->used;
+      iree_status_is_ok(status) ? loom_cmd_fusion_product_probe(cache, key)
+                                : NULL;
+  const bool kept = slot != NULL && !slot->used;
   if (kept) {
     memcpy(slot->key, key, sizeof(slot->key));
     slot->product = *product;
     slot->used_argument_indices = copy;
     slot->used_argument_count = count;
     slot->used = true;
+    ++cache->used_count;
   }
   iree_slim_mutex_unlock(&cache->mutex);
   if (!kept) {

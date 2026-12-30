@@ -1164,3 +1164,137 @@ command.def public @pair() launch(%a: buffer, %b: buffer, %c: buffer) {
       << second;
   EXPECT_NE(second.find("products=0 reused=1"), std::string::npos) << second;
 }
+
+// A library with more distinct fusion products than the cache's first table
+// holds. The table grew nothing and its probe scanned forever for a key in a
+// full table, so the first plan that kept a sixty-fifth product never
+// returned; on the served package in a fusion mode the first request never
+// completed. The table now doubles while more than half full, and every
+// product is kept and reused.
+TEST(TargetCmdSpecializationTest, FusionProductsGrowPastTheFirstTable) {
+  TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+  ContextPtr context = CreateAmdgpuContext(target_environment.get());
+  WorkspacePtr workspace = CreateWorkspace();
+  TargetProfilePtr profile = CreateTargetProfile(target_environment.get(),
+                                                 "gfx942");
+  constexpr int kPairs = 70;
+  std::string text;
+  text += R"(
+kernel.def @sink() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%v: buffer) {
+  kernel.return
+}
+)";
+  for (int i = 0; i < kPairs; ++i) {
+    // Each pair doubles then adds through its own buffer; the factor makes
+    // the bodies, and so the products, distinct.
+    text += "kernel.def @scale_" + std::to_string(i) +
+            R"(() {
+  %c1 = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%a: buffer, %b: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %factor = scalar.constant )" + std::to_string(2 + i) +
+            R"(.0 : f32
+  %src = buffer.view %a[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.mulf %v, %factor : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+kernel.def @add_)" + std::to_string(i) +
+            R"(() {
+  %c1 = index.constant 1 : index
+  %size = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch(%b: buffer, %c: buffer) {
+  %zero = index.constant 0 : offset
+  %lane = kernel.workitem.id<x> : index
+  %src = buffer.view %b[%zero] : buffer -> view<64xf32>
+  %dst = buffer.view %c[%zero] : buffer -> view<64xf32>
+  %v = view.load %src[%lane] : view<64xf32> -> f32
+  %s = scalar.addf %v, %v : f32
+  view.store %s, %dst[%lane] : f32, view<64xf32>
+  kernel.return
+}
+
+)";
+  }
+  text += "command.def public @many() launch(%a: buffer, %c: buffer";
+  for (int i = 0; i < kPairs; ++i) {
+    text += ", %b" + std::to_string(i) + ": buffer";
+  }
+  text += ") {\n  %na, %nc = buffer.assume.noalias %a, %c : buffer, buffer\n";
+  for (int i = 0; i < kPairs; ++i) {
+    text += "  %nb" + std::to_string(i) + " = buffer.assume.noalias %b" +
+            std::to_string(i) + " : buffer\n";
+  }
+  for (int i = 0; i < kPairs; ++i) {
+    text += "  kernel.launch @scale_" + std::to_string(i) + "(%na, %nb" +
+            std::to_string(i) + ") : (buffer, buffer)\n";
+    text += "  kernel.launch @add_" + std::to_string(i) + "(%nb" +
+            std::to_string(i) + ", %nc) : (buffer, buffer)\n";
+  }
+  text += R"(  kernel.launch @sink(%nc) : (buffer)
+  command.return
+}
+)";
+  SourcePtr source = CreateTextSource("many_pairs.loom", text.c_str());
+  LinkIndexPtr index = CreateLinkIndex(context.get(), {source.get()});
+  CommandCompilerPtr command_compiler = CreateCommandCompiler(index.get());
+
+  const auto build = [&]() -> std::string {
+    KernelRequestCapture capture;
+    loomc_compile_report_options_t report_options = {};
+    report_options.type = LOOMC_STRUCTURE_TYPE_COMPILE_REPORT_OPTIONS;
+    report_options.structure_size = sizeof(report_options);
+    report_options.mode = LOOMC_COMPILE_REPORT_MODE_SUMMARY;
+    report_options.format = LOOMC_COMPILE_REPORT_FORMAT_TEXT;
+    const loomc_cmd_program_product_options_t options = {
+        .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_PRODUCT_OPTIONS,
+        .structure_size = sizeof(options),
+        .next = &report_options,
+        .compiler = command_compiler.get(),
+        .root_symbol_ordinals = nullptr,
+        .root_symbol_count = 0,
+        .flags = LOOMC_CMD_PROGRAM_PRODUCT_FLAG_INCLUDE_INPUT_EXPORTS,
+        .config = {},
+        .target_profile = profile.get(),
+        .request_sink =
+            {
+                .publish = CaptureKernelRequest,
+                .user_data = &capture,
+            },
+    };
+    loomc_product_t* product = nullptr;
+    loomc_result_t* result = nullptr;
+    const loomc_status_t status = loomc_cmd_program_product_build(
+        workspace.get(), &options, loomc_allocator_system(), &product, &result);
+    EXPECT_TRUE(loomc_status_is_ok(status));
+    ProductPtr product_owner(product);
+    ResultPtr result_owner(result);
+    ExpectSucceededResult(result);
+    const loomc_artifact_t* artifact = FindArtifact(
+        result, LOOMC_ARTIFACT_KIND_REPORT,
+        LOOMC_ARTIFACT_FORMAT_COMPILE_REPORT_TEXT);
+    EXPECT_NE(artifact, nullptr);
+    return artifact != nullptr ? ToString(artifact->contents) : std::string();
+  };
+
+  const std::string first = build();
+  ASSERT_NE(first.find("COMPILE-REPORT: fusion"), std::string::npos)
+      << first;
+  EXPECT_NE(first.find("products=" + std::to_string(kPairs) + " reused=0"),
+            std::string::npos)
+      << first;
+  const std::string second = build();
+  EXPECT_NE(second.find("products=0 reused=" + std::to_string(kPairs)),
+            std::string::npos)
+      << second;
+}

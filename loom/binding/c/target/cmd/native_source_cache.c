@@ -718,7 +718,8 @@ iree_status_t loomc_cmd_native_source_cache_allocate(
                                          (void**)&cache->sources);
   }
   if (iree_status_is_ok(status)) {
-    // Sixty-four pairs cover the shapes of one library many times over.
+    // Sixty-four slots to start; the table doubles while it is more than
+    // half full, so a library's many distinct products all fit.
     status = loom_cmd_launch_fusion_product_cache_allocate(
         /*slot_count_log2=*/6, allocator, &cache->fusion_products);
   }
