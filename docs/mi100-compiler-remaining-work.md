@@ -1448,7 +1448,62 @@ so the unified attention's adoption includes quantizing the cache.
   `//loom/src/loom/tooling/target/amdgpu/serve:jit_test` (`JitExternTest`;
   device; the catalog's binding of the fork's kernel and its two refusals),
   `//tools/mi100:served_experiment_test` (`input_hashes`).
+
+  **The first served all-reduce provider is integrated and tested, and is
+  not yet a qualified default.** `tools/mi100/aiter_collective.loom` lifts
+  the direct `@llm.collective.allreduce` and `_large` launches to two
+  families gated on world four, 16-byte packs and a 16 MiB arena; the
+  reference provider keeps the fallback. Two stamped gfx908 code objects are
+  built by `tools/mi100/aiter_allreduce_code_object.py` from the fork's
+  Signal, start/end barrier and Pack4 reduction protocol; the runtime
+  reserves and zeroes a 64 KiB coherent signal tail after every shared
+  arena. The four-GPU harness `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test`
+  checks 3,072, 393,216 and 1,572,864 elements on placed and coherent arenas,
+  repeated command-buffer replay, mixed launch sizes and a command mixing an
+  external and a generated entry. The 64 MiB package removes the four-way
+  prefill chunking (188 to 68 collective calls and dispatches per prefill
+  submission). Its single-pass served A/B against `ep4r46` returned identical
+  answers but regressed every metric (strict ratios 0.9641, 0.9631, 0.9635,
+  0.9648, 0.9749; `tools/mi100/results/2026-12-30-aiter64-ab.json`), so the
+  strict gate rejects it and the provider stays opt-in. Two striping widths
+  were also tested for the rank/clock imbalance: 1 MiB and 8 MiB stripes
+  regressed prefill by 6.7% and 4.1% respectively; both were rejected.
+  Tests: `aiter_collective.loom-test`,
+  `//tools/mi100:aiter_allreduce_code_object_test`,
+  `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test` (device).
+  Rank/clock follow-up: the placed paired profile shows one rank at 267 ms
+  non-collective against 239 to 241 ms on the others (31 ms versus 59 to
+  63 ms collective wait, all totalling about 300 ms); coherent storage
+  reduces the compute spread to 4 ms but raises collective time from 52 to
+  130 ms. Two payload striping widths (1 MiB and 8 MiB) were rejected by the
+  strict gate; both regressed prefill (`aiter64-stripe1m/8m` gate reports).
+  Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
+  regressed all five metrics with ratios 0.9918, 0.9958, 0.9911, 0.9929 and
+  0.9958, so overlap remains opt-in and no qualified decode dispatch
+  reduction was obtained in this pass.
+  Rank/clock follow-up: the placed paired profile shows one rank at 267 ms
+  non-collective against 239 to 241 ms on the others (31 ms versus 59 to
+  63 ms collective wait, all totalling about 300 ms); coherent storage
+  reduces the compute spread to 4 ms but raises collective time from 52 to
+  130 ms. Two payload striping widths (1 MiB and 8 MiB) were rejected by the
+  strict gate; both regressed prefill (`aiter64-stripe1m/8m` gate reports).
+  Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
+  regressed all five metrics with ratios 0.9918, 0.9958, 0.9911, 0.9929 and
+  0.9958, so overlap remains opt-in and no qualified decode dispatch
+  reduction was obtained in this pass.
 - [ ] An independent numerical oracle for every adopted kernel.
+
+  The fused AITER provider has one: `tools/mi100/aiter_fused_collective.loom`
+  registers `@collective.allreduce_residual_rms_int8_g128` for four-rank
+  FP32 3,072-wide rows and group 128; its gfx908 code object is built by
+  `tools/mi100/aiter_fused_code_object.py`. The four-GPU
+  `//loom/src/loom/tooling/target/amdgpu/serve:aiter_fused_test` checks rows
+  1, 32 and 512 against an independent reference, recording at most one INT8
+  code difference, 4.52e-4 maximum scale relative error and mean/max
+  per-row dequantized-activation KLD 4.72e-6/5.17e-6
+  (`tools/mi100/results/2026-12-30-aiter-fused-accuracy.json`). That is
+  activation-level qualification; the served graph does not yet apply the
+  family or consume INT8 activations.
   The first is the reference of `extern_aiter_norm_test`: written in Loom's
   own arithmetic from the fork's definition of `rms_norm_g128`, run on the
   device beside the kernel, with the tolerances' margins measured. It covers

@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-30",
+  "provider": "tools/mi100/aiter_collective.loom",
+  "code_objects": [
+    "aiter_allreduce_1stage_f32_w4.co",
+    "aiter_allreduce_2stage_f32_w4.co"
+  ],
+  "profile": "prof-aiter64.dispatch.jsonl (captured before final workgroup-size tuning; dispatch structure unchanged)",
+  "decode_64MiB": {
+    "dispatches_per_submission": 1226,
+    "allreduce_calls": 68,
+    "kernel": "aiter_allreduce_1stage_f32_w4"
+  },
+  "prefill_16MiB_reference_profile": {
+    "dispatches_per_submission": 2518,
+    "allreduce_large_calls": 188
+  },
+  "prefill_64MiB_aiter_profile": {
+    "dispatches_per_submission": 2398,
+    "allreduce_calls": 68,
+    "kernel": "aiter_allreduce_2stage_f32_w4"
+  },
+  "chunking_removal": {
+    "allreduce_calls_reduced": 120,
+    "dispatches_reduced": 120
+  },
+  "note": "The 64 MiB model package makes the inlined allreduce_rows loop issue one chunk per site; the prefill submission lost 120 dispatches and 120 collective calls. No four-way chunking remains."
+}

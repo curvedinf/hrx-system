@@ -19,6 +19,10 @@
 
 #include <cstdint>
 
+#ifndef AITER_THREADS
+#define AITER_THREADS 512
+#endif
+
 namespace {
 
 constexpr int kMaxBlocks = 80;
@@ -145,7 +149,7 @@ __device__ __forceinline__ RankSignals make_signals(Signal* base) {
 }  // namespace
 
 #if AITER_ALLREDUCE_KERNEL == 1
-extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_1stage_f32_w4(
+extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_1stage_f32_w4(
     const float* __restrict__ input, float* __restrict__ output,
     uint64_t arena_base, uint64_t arena_bytes, uint64_t input_offset,
     uint64_t output_offset, int64_t elements, int64_t rank_arg) {
@@ -179,7 +183,7 @@ extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_1stage_f32_
   end_sync<kWorld, true>(signals, self, rank);
 }
 #elif AITER_ALLREDUCE_KERNEL == 3
-extern "C" __global__ __launch_bounds__(512, 1) void aiter_allreduce_2stage_f32_w4(
+extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_2stage_f32_w4(
     const float* __restrict__ input, float* __restrict__ output,
     uint64_t arena_base, uint64_t arena_bytes, uint64_t input_offset,
     uint64_t output_offset, int64_t elements, int64_t rank_arg) {

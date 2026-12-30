@@ -157,8 +157,10 @@ class AiterFusedTest : public ::testing::Test {
     const loomc_config_binding_t bindings[] = {
         {loomc_make_cstring_view("fused.rows"),
          loomc_make_cstring_view(rows_value.c_str())},
-        {loomc_make_cstring_view("fused.hidden"), loomc_make_cstring_view("3072")},
-        {loomc_make_cstring_view("fused.group"), loomc_make_cstring_view("128")},
+        {loomc_make_cstring_view("fused.hidden"),
+         loomc_make_cstring_view("3072")},
+        {loomc_make_cstring_view("fused.group"),
+         loomc_make_cstring_view("128")},
         {loomc_make_cstring_view("fused.rank"),
          loomc_make_cstring_view(rank_value.c_str())},
         {loomc_make_cstring_view("fused.world"), loomc_make_cstring_view("4")},
@@ -268,8 +270,9 @@ class AiterFusedTest : public ::testing::Test {
         const double x = residual_out[base + col];
         square_sum += x * x;
       }
-      const double factor =
-          1.0 / std::sqrt(square_sum / static_cast<double>(kHidden) + kEpsilon);
+      const double mean_square =
+          square_sum / static_cast<double>(kHidden) + kEpsilon;
+      const double factor = 1.0 / std::sqrt(mean_square);
       std::vector<double> normed(kHidden);
       for (iree_host_size_t col = 0; col < kHidden; ++col) {
         normed[col] = static_cast<double>(residual_out[base + col]) * factor *
@@ -307,7 +310,7 @@ class AiterFusedTest : public ::testing::Test {
         p[col] = normed[col];
         const auto group = col / kGroup;
         const float scale = HalfToFloat(scale_bits[row * kGroups + group]);
-        q[col] = static_cast<double>(quantized[col]) *
+        q[col] = static_cast<double>(quantized[base + col]) *
                  static_cast<double>(scale);
         p_max = std::max(p_max, p[col]);
         q_max = std::max(q_max, q[col]);

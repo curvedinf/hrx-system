@@ -407,23 +407,27 @@ class AiterAllReduceTest : public ::testing::Test {
     // Latency of one four-rank call, queued then drained. Reuses the recorded
     // commands, bindings and buffers without allocation.
     for (iree_host_size_t s = 0; s < shape_count; ++s) {
+      constexpr int kBatch = 8;
       std::vector<double> samples;
-      for (int iteration = 0; iteration < 32; ++iteration) {
+      for (int iteration = 0; iteration < 12; ++iteration) {
         const auto start = std::chrono::steady_clock::now();
-        for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
-          const iree_hal_buffer_binding_t bindings[] = {
-              {inputs[s][rank], 0, shapes[s].elements * sizeof(float)},
-              {outputs[s][rank], 0, shapes[s].elements * sizeof(float)},
-          };
-          uint64_t value = 0;
-          IREE_ASSERT_OK(loom_runtime_execution_execute(
-              executions_[rank], commands[s][rank],
-              {IREE_ARRAYSIZE(bindings), bindings}, &value));
+        for (int repeat = 0; repeat < kBatch; ++repeat) {
+          for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
+            const iree_hal_buffer_binding_t bindings[] = {
+                {inputs[s][rank], 0, shapes[s].elements * sizeof(float)},
+                {outputs[s][rank], 0, shapes[s].elements * sizeof(float)},
+            };
+            uint64_t value = 0;
+            IREE_ASSERT_OK(loom_runtime_execution_execute(
+                executions_[rank], commands[s][rank],
+                {IREE_ARRAYSIZE(bindings), bindings}, &value));
+          }
         }
         DrainAll();
         const auto end = std::chrono::steady_clock::now();
-        samples.push_back(
-            std::chrono::duration<double, std::micro>(end - start).count());
+        samples.push_back(std::chrono::duration<double, std::micro>(end - start)
+                              .count() /
+                          kBatch);
       }
       std::sort(samples.begin(), samples.end());
       const double median = samples[samples.size() / 2];
@@ -431,7 +435,7 @@ class AiterAllReduceTest : public ::testing::Test {
                      static_cast<int>(median * 1000));
       std::cout << shapes[s].name << " elements=" << shapes[s].elements
                 << " placed=" << (control_bytes ? "yes" : "no")
-                << " median_us=" << median << std::endl;
+                << " batched_us=" << median << std::endl;
     }
   }
 

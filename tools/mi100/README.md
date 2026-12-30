@@ -1584,6 +1584,102 @@ joining the identity and a missing or empty one failing the index;
 package's programs. No served model names an external kernel yet, so `ep4r46`
 declares none.
 
+### AITER custom all-reduce providers
+
+[`aiter_collective.loom`](aiter_collective.loom) registers the int8-aiter
+TP4 all-reduce protocol as providers of the `@collective.allreduce_small`
+and `@collective.allreduce_large` families. A direct model launch of the
+reference kernels is lifted to the family; the AITER provider fits when the
+world is four, the element count is a multiple of four and the arena is at
+least 16 MiB. The reference provider remains the fallback. It declares no
+target requirement because the served `model.loombc` command roots are
+target-free; the package's code objects are gfx908 objects.
+
+[`aiter_allreduce_gfx908.hip`](aiter_allreduce_gfx908.hip) adapts the fork's
+gfx908 `Signal`, system-scope start/end barrier and ascending-rank Pack4
+reduction protocol to Loom's shared arena. The runtime appends a 64 KiB
+coherent signal tail after the logical arena extent rounded to 4 KiB and
+zeroes the allocated tail. The one-stage code object stages its rank slice in
+the coherent prefix at 4 KiB and uses a 1024-lane workgroup; the two-stage
+code object stages at 2 MiB, places partials after staging or at 10 MiB,
+folds staging into the reduction launch and uses 512-lane workgroups with two
+programs. [`aiter_allreduce_code_object.py`](aiter_allreduce_code_object.py)
+builds and stamps both code objects; the record and digest test are in
+[`testdata/aiter`](testdata/aiter).
+
+`//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test` exercises
+the selected external kernels on four GPUs for 3,072 elements (one-stage),
+393,216 elements (two-stage) and a single 1,572,864-element 512-row dense
+reduction in the 64 MiB arena. It runs both placed and coherent arenas,
+replays recorded commands repeatedly, mixes the two launch sizes and combines
+an external dispatch with a generated kernel in one command. The final
+host-batched harness timings (placed) are 30.9 µs, 360.1 µs and 1,456.9 µs;
+they include host queueing for the small shape and are not kernel-only
+measurements.
+
+A served package copy `ep4r46a` (64 MiB arena, provider source and the two
+code objects) was compared with `ep4r46` under the same placement flags and
+server binary in a single-pass A/B run. Both arms passed the known-answer
+check with the same digest. The strict gate rejected the provider on every
+metric (ratios 0.9641, 0.9631, 0.9635, 0.9648, 0.9749; see the
+[run table](results/2026-12-30-aiter64-ab.csv) and
+[report](results/2026-12-30-aiter64-ab.json)); the B arm started 7 °C hotter,
+so the order contributes to the absolute loss, but no metric improved. The
+64 MiB arena removes the four-way chunking: the prefill submission loses 120
+dispatches and 120 collective calls (188 to 68) as recorded in the
+[dispatch structure](results/2026-12-30-aiter64-dispatch-structure.json).
+The provider therefore remains opt-in, not a qualified default.
+
+The placed prefill capture also exposes the remaining rank/clock imbalance.
+One rank took 267 ms of non-collective time against 239 to 241 ms on the
+other three and therefore waited 31 ms in collective time against 59 to
+63 ms; all four ranks totalled about 300 ms. With coherent storage the
+non-collective spread fell to 4 ms (216 to 220 ms) but the collective total
+rose from 52 to 130 ms. Two payload striping widths were tested on the
+64 MiB package: 1 MiB and 8 MiB both failed the strict gate, regressing cold
+prefill from 1,584 to 1,478 and 1,571 to 1,506 tok/s respectively
+([1 MiB](results/2026-12-30-aiter64-stripe1m-d6f45051e6.json),
+[8 MiB](results/2026-12-30-aiter64-stripe8m-d6f45051e6.json)). The
+owner-device memory/power contention is measured, not yet removed.
+
+### Fused all-reduce, residual, RMSNorm and INT8 g128 quantization
+
+[`aiter_fused_collective.loom`](aiter_fused_collective.loom) registers the
+`@collective.allreduce_residual_rms_int8_g128` family for four-rank FP32 rows
+of 3,072 elements in groups of 128, rows 1 through 512 and a 16 MiB or larger
+arena. [`aiter_fused_ar_norm_quant_gfx908.hip`](aiter_fused_ar_norm_quant_gfx908.hip)
+adapts the fork's protocol and epilogue arithmetic: it stages the local
+rank's input slice, reduces into per-rank partials, adds the residual,
+RMSNorms with the weight and writes per-group INT8 codes with fp16 scales.
+The code object uses 768-lane workgroups and 128 bytes of dynamic shared
+storage; [`aiter_fused_code_object.py`](aiter_fused_code_object.py) builds and
+stamps it.
+
+On four GPUs the `aiter_fused_test` case runs rows 1, 32 and 512 twice and
+checks every output against an independent float/double reference:
+residual outputs within 1e-5, at most one INT8 code of difference, scale
+relative error at most 4.52e-4, and mean/max per-row softmax KLD of the
+dequantized normed activation from the pre-quantization activation of
+4.72e-6/5.17e-6. The metrics are recorded in the
+[accuracy record](results/2026-12-30-aiter-fused-accuracy.json). This
+qualifies the provider numerically; the served model graph still has no
+family application or INT8 activation consumer, so model-logit KLD and
+end-to-end replacement remain open.
+
+### Decode dispatch and overlap
+
+The `d6f45051e6` baseline decode submission remains 1,226 serial dispatches
+(68 all-reduce calls and 60 launch-count setup kernels among them). The
+64 MiB AITER package removes 120 prefill dispatches and collective calls per
+submission but leaves decode at 1,226. A single-pass same-binary comparison
+of `--launch_fusion=both` against `both-overlap` on `ep4r46` with the
+placement flags returned ratios 0.9918, 0.9958, 0.9911, 0.9929 and 0.9958
+([gate report](results/2026-12-30-overlap-d6f45051e6.json)); the strict gate
+rejected overlap on all five metrics. No qualified decode dispatch reduction
+was obtained in this pass; the remaining launches are dominated by
+data-dependent counts and independent GDP/attention/expert groups that the
+current horizontal/vertical rules cannot merge.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)

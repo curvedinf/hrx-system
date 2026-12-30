@@ -2,7 +2,7 @@
   "recipe": "aiter_allreduce_f32_w4",
   "fork_revision": "c196c597f7",
   "source": "aiter_allreduce_gfx908.hip",
-  "source_sha256": "1a7c575b6c508ad96ea6d2bd8918c752d22af01a363b6cb519f6434c385e3c43",
+  "source_sha256": "c1b2852fb8f9d9d35c570b436e2d747e2bb7b15869dd8a15d81ff314486ac4c0",
   "compiler": "/opt/rocm/llvm/bin/clang",
   "kernels": [
     {
@@ -60,11 +60,11 @@
         }
       ],
       "workgroup_size": [
-        512,
+        1024,
         1,
         1
       ],
-      "sha256": "663b73f2d050b470b0613e75dc8523ff2333d1a1f2b3f8625c2cd00c2ad33f2e"
+      "sha256": "47301c07facd601f3c45922b5c95f22ccf724e3cb82e911f8171f6ae9310d1c7"
     },
     {
       "kernel": "aiter_allreduce_2stage_f32_w4",
@@ -125,7 +125,7 @@
         1,
         1
       ],
-      "sha256": "04de08dcd48e89a3768bed8fe34316769cc35f809c5ea9f3986f262be09db822"
+      "sha256": "1c1ac4c301fa4e2595aa070df1da32d6911a6c0dc767c6e10b51ef6835a600af"
     }
   ]
 }

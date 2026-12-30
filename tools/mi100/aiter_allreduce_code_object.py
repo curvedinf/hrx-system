@@ -7,8 +7,9 @@
 
 The one-stage and two-stage kernels in aiter_allreduce_gfx908.hip are
 compiled separately so each code object holds one entry, then stamped with the
-512-lane workgroup the kernel.extern declarations provide. The record names the fork revision,
-compiler and explicit ABI; run on the host, no GPU is needed.
+512-lane workgroup the kernel.extern declarations provide. The one-stage entry uses 1024-lane
+workgroups and the two-stage entry uses 512-lane workgroups. The record names
+the fork revision, compiler and explicit ABI; run on the host, no GPU needed.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ from tools.mi100 import stamp_code_object
 
 FORK_REVISION = "c196c597f7"
 KERNELS = (
-    ("1stage", "aiter_allreduce_1stage_f32_w4", 1),
-    ("2stage", "aiter_allreduce_2stage_f32_w4", 3),
+    ("1stage", "aiter_allreduce_1stage_f32_w4", 1, 1024),
+    ("2stage", "aiter_allreduce_2stage_f32_w4", 3, 512),
 )
 
 
@@ -66,7 +67,7 @@ def build(source: Path, output: Path, rocm: Path) -> dict[str, object]:
     records = []
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        for label, name, part in KERNELS:
+        for label, name, part, threads in KERNELS:
             bundle = work / f"{label}.bundle"
             compiled = work / f"{label}.co"
             _run(
@@ -78,6 +79,7 @@ def build(source: Path, output: Path, rocm: Path) -> dict[str, object]:
                     f"--rocm-device-lib-path={rocm / 'amdgcn' / 'bitcode'}",
                     "--offload-arch=gfx908",
                     f"-DAITER_ALLREDUCE_KERNEL={part}",
+                    f"-DAITER_THREADS={threads}",
                     f"-I{rocm / 'include'}",
                     "-fno-gpu-rdc",
                     "-fno-ident",
@@ -98,8 +100,8 @@ def build(source: Path, output: Path, rocm: Path) -> dict[str, object]:
                     f"--output={compiled}",
                 ]
             )
-            image, report = stamp_code_object.stamp(
-                compiled.read_bytes(), name, (512, 1, 1)
+            image, _ = stamp_code_object.stamp(
+                compiled.read_bytes(), name, (threads, 1, 1)
             )
             stamped = work / f"{label}.stamped.co"
             stamped.write_bytes(image)
@@ -112,7 +114,7 @@ def build(source: Path, output: Path, rocm: Path) -> dict[str, object]:
                     "code_object": destination.name,
                     "target": target,
                     "arguments": args,
-                    "workgroup_size": [512, 1, 1],
+                    "workgroup_size": [threads, 1, 1],
                     "sha256": hashlib.sha256(image).hexdigest(),
                 }
             )

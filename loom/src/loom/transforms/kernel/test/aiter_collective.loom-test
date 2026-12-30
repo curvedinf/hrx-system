@@ -18,7 +18,7 @@ template.decl @collective.allreduce_large(%elements: index, %rank: index, %world
 
 kernel.extern code_object("aiter_allreduce_1stage_f32_w4.co") code_symbol("aiter_allreduce_1stage_f32_w4") @aiter_allreduce_1stage_f32_w4(%programs: index) {
   %one = index.constant 1 : index
-  %threads = index.constant 512 : index
+  %threads = index.constant 1024 : index
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %output_offset: i64, %elements: i64, %rank: i64)
 
@@ -37,11 +37,11 @@ template.def<@collective.allreduce_small> priority(20) @collective.allreduce_sma
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %c16 = index.constant 16 : index
-  %c511 = index.constant 511 : index
-  %c512 = index.constant 512 : index
+  %c1023 = index.constant 1023 : index
+  %c1024 = index.constant 1024 : index
   %packs = index.div %elements, %c4 : index
-  %rounded = index.add %packs, %c511 : index
-  %blocks = index.div %rounded, %c512 : index
+  %rounded = index.add %packs, %c1023 : index
+  %blocks = index.div %rounded, %c1024 : index
   %positive = index.max %blocks, %c1 : index
   %programs = index.min %positive, %c16 : index
   %arena_bytes_i64 = index.cast %arena_bytes : offset to i64
@@ -61,14 +61,14 @@ template.def<@collective.allreduce_large> reference priority(0) @collective.allr
 template.def<@collective.allreduce_large> priority(20) @collective.allreduce_large_aiter(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset) where [eq(%world, 4), multiple_of(%elements, 4), ge(%arena_bytes, 16777216)] {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
-  %c16 = index.constant 16 : index
+  %c2 = index.constant 2 : index
   %c511 = index.constant 511 : index
   %c512 = index.constant 512 : index
   %packs = index.div %elements, %c4 : index
   %rounded = index.add %packs, %c511 : index
   %blocks = index.div %rounded, %c512 : index
   %positive = index.max %blocks, %c1 : index
-  %programs = index.min %positive, %c16 : index
+  %programs = index.min %positive, %c2 : index
   %arena_bytes_i64 = index.cast %arena_bytes : offset to i64
   %input_offset_i64 = index.cast %input_offset : offset to i64
   %output_offset_i64 = index.cast %output_offset : offset to i64
@@ -77,7 +77,6 @@ template.def<@collective.allreduce_large> priority(20) @collective.allreduce_lar
   kernel.launch @aiter_allreduce_2stage_f32_w4[%programs](%input, %output, %arena_base, %arena_bytes_i64, %input_offset_i64, %output_offset_i64, %elements_i64, %rank_i64) : [index](buffer, buffer, i64, i64, i64, i64, i64, i64)
   template.return
 }
-
 amdgpu.target<gfx908> @collective_target {subgroup_size = 64}
 
 kernel.def @llm.collective.allreduce() {
@@ -120,6 +119,6 @@ command.def public @large() launch(%input: buffer, %output: buffer) {
 
 // ----
 // CHECK: command_program[0]: @small
-// CHECK: command[0]: dispatch_direct @aiter_allreduce_1stage_f32_w4 arguments=8 workgroups=[2, 1, 1]
+// CHECK: command[0]: dispatch_direct @aiter_allreduce_1stage_f32_w4 arguments=8 workgroups=[1, 1, 1]
 // CHECK: command_program[1]: @large
-// CHECK: command[0]: dispatch_direct @aiter_allreduce_2stage_f32_w4 arguments=8 workgroups=[16, 1, 1]
+// CHECK: command[0]: dispatch_direct @aiter_allreduce_2stage_f32_w4 arguments=8 workgroups=[2, 1, 1]

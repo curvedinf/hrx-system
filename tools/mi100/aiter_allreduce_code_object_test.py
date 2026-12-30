@@ -45,6 +45,8 @@ class AiterAllReduceCodeObjectTest(unittest.TestCase):
             kinds = [argument["kind"] for argument in item["arguments"]]
             self.assertEqual(kinds.count("global_buffer"), 2)
             self.assertEqual(kinds.count("by_value"), 6)
+            threads = 1024 if "1stage" in item["kernel"] else 512
+            self.assertEqual(item["workgroup_size"], [threads, 1, 1])
 
     def test_provider_hosts_only_explicit_arguments(self) -> None:
         # Hidden HIP arguments are not part of the Loom launch declaration.

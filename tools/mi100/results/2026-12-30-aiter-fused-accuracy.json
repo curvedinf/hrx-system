@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-30",
+  "test": "//loom/src/loom/tooling/target/amdgpu/serve:aiter_fused_test",
+  "case": "AiterFusedTest.FourGpuAccuracyAndKld",
+  "world": 4,
+  "rows": [
+    1,
+    32,
+    512
+  ],
+  "hidden": 3072,
+  "group_size": 128,
+  "repeats": 2,
+  "rank_rows_checked": 2180,
+  "max_abs_code_difference": 1,
+  "max_scale_relative_error": 0.000452233,
+  "mean_activation_kld": 4.72482e-06,
+  "max_activation_kld": 5.16977e-06,
+  "residual_tolerance": 1e-05,
+  "note": "Independent float/double reference over all-reduce, residual injection, RMSNorm and per-group INT8 (g128) quantization with fp16 scales; KLD is the per-row softmax divergence of the dequantized int8 normed activation from the pre-quantization normed activation (synthetic activation qualification, not model-logit KLD)."
+}
