@@ -1309,14 +1309,25 @@ so the unified attention's adoption includes quantizing the cache.
   implementation facet is now always projected into the declaration beside
   the configuration function, as an ordinary definition's partial selection
   is; a dependency whose implementation is selected, and a root, merge or
-  provider selection with every facet, stay complete. A program that launches
-  an external kernel now plans up to the kernel request, where the request
-  stops with a named reason — a code object's kernel cannot be bound to a
-  launch yet — instead of asserting for the body it does not have. Tests:
-  `//loom/src/loom/link:plan_projection_test`
+  provider selection with every facet, stay complete.
+  **The request and its product.** An external kernel has no body to
+  classify, specialize or compose, so its kernel request is one class with
+  every launch site of the kernel as a member, published without a
+  classifier from the materialized source, and its product is the
+  definition cloned standalone: the code object, the entry symbol, the
+  launch signature and the configuration region. Through the binding a
+  program that launches an external kernel now plans in full: the launch
+  resolves against the projection, the grid comes from the configuration
+  function, and the plan dispatches the kernel with the launch's arguments.
+  What remains is the runtime: a product whose kernel is a
+  `kernel.extern` must bind to the image of its code object instead of
+  compiling, the package must embed the image, the entry's signature must be
+  checked against the image's arguments, and a device test must dispatch
+  one. Tests: `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
-  `//loom/src/loom/transforms/kernel/test:extern_entry` (expected to fail
-  until the binding exists).
+  `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
+  (`ExternProductIsTheDefinition`),
+  `//loom/src/loom/transforms/kernel/test:extern_entry`.
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

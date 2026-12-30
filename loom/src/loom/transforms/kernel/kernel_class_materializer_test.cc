@@ -340,6 +340,64 @@ kernel.def @classified() {
   iree_arena_deinitialize(&arena);
 }
 
+// An external kernel's product is its definition cloned standalone: there is
+// no body to classify, specialize or compose. The clone keeps the code
+// object, the entry symbol, the launch signature and the configuration
+// region, and the product's kernel names the clone's definition.
+TEST_F(KernelClassMaterializerTest, ExternProductIsTheDefinition) {
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_symbol_reference_table_t references = {};
+  ModulePtr source = ParseAndVerify(IREE_SV(R"(
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+)"),
+                                    &arena, &references);
+  ASSERT_NE(source, nullptr);
+  const loom_symbol_id_t symbol = FindSymbol(source.get(), IREE_SV("scale"));
+  loom_kernel_class_product_t product = {};
+  IREE_ASSERT_OK(loom_kernel_class_materialize_extern(
+      source.get(), (loom_symbol_ref_t){.symbol_id = symbol}, &block_pool_,
+      iree_allocator_system(), &product));
+  ASSERT_NE(product.module, nullptr);
+  EXPECT_EQ(product.kernel.module_id, 0u);
+
+  const loom_op_t* definition =
+      product.module->symbols.entries[product.kernel.symbol_id].defining_op;
+  ASSERT_NE(definition, nullptr);
+  EXPECT_TRUE(loom_kernel_extern_isa(definition));
+  const loom_module_t* module = product.module;
+  EXPECT_EQ(FindSymbol(module, IREE_SV("scale")), product.kernel.symbol_id);
+  const auto text = [&](loom_string_id_t id) -> iree_string_view_t {
+    return id < module->strings.count
+               ? loom_string_table_get(&module->strings, id)
+               : iree_string_view_empty();
+  };
+  EXPECT_TRUE(iree_string_view_equal(
+      text(loom_kernel_extern_code_object(definition)),
+      IREE_SV("native/scale.co")));
+  EXPECT_TRUE(iree_string_view_equal(
+      text(loom_kernel_extern_code_symbol(definition)),
+      IREE_SV("scale_rows")));
+  const loom_region_t* config = loom_kernel_extern_config(definition);
+  ASSERT_NE(config, nullptr);
+  ASSERT_EQ(config->block_count, 1u);
+  const loom_block_t* entry = loom_region_const_entry_block(config);
+  ASSERT_NE(entry, nullptr);
+  EXPECT_TRUE(loom_kernel_launch_config_isa(
+      loom_block_const_last_op(entry)));
+  uint16_t argument_count = 0;
+  loom_func_like_arg_ids(
+      loom_func_like_const_cast(module, definition), &argument_count);
+  EXPECT_EQ(argument_count, 3u);
+  Verify(module);
+  loom_kernel_class_product_deinitialize(&product);
+  iree_arena_deinitialize(&arena);
+}
+
 class KernelClassInputMaterializerTest
     : public KernelClassMaterializerTest,
       public ::testing::WithParamInterface<bool> {};

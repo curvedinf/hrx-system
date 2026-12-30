@@ -1,11 +1,12 @@
-// XFAIL: A code object's kernel cannot be bound to a launch yet.
-// RUN: emit command-program @scale_command report
+// RUN: with-checks emit command-program @scale_command report
 
-// A launch of an external kernel projects the kernel into a declaration
-// beside a configuration function, as a launch of any kernel does, and the
-// plan reaches the kernel request. Binding the code object's image in place
-// of a compiled body is not implemented: the request stops with a named
-// reason rather than asserting for the body the definition does not have.
+// A launch of an external kernel plans as a launch of any kernel. The launch
+// site projects the definition into a declaration beside a configuration
+// function, which resolves the launch and computes its grid; the kernel
+// request has one class for the kernel, with no body to classify, and its
+// product is the definition cloned standalone. The plan dispatches the
+// kernel with the launch's two buffers and one scalar as its arguments, on
+// the workgroups the configuration region computes from the workload.
 
 kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
   %one = index.constant 1 : index
@@ -21,4 +22,9 @@ command.def public @scale_command() launch(%input: buffer, %output: buffer) {
 }
 
 // ----
-capture
+CHECK: *status=OK function=scale_command *
+CHECK: *resources: fixed=0 rebindable=2 executables=1 entries=1*
+CHECK: *command[0]: dispatch_direct @scale arguments=3 workgroups=[64, 1, 1]*
+CHECK: *binding[0]: rebindable[0]*
+CHECK: *binding[1]: rebindable[1]*
+CHECK: *transient: none*

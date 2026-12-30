@@ -31,6 +31,15 @@ typedef struct loom_kernel_class_product_t {
 void loom_kernel_class_product_deinitialize(
     loom_kernel_class_product_t* product);
 
+// Materializes the standalone product of an external kernel: a clone of the
+// module holding |kernel|, a kernel.extern, with the definition as the
+// product's root. There is no body to classify, specialize or compose, so
+// the clone is the whole product.
+iree_status_t loom_kernel_class_materialize_extern(
+    const loom_module_t* module, loom_symbol_ref_t kernel,
+    iree_arena_block_pool_t* block_pool, iree_allocator_t allocator,
+    loom_kernel_class_product_t* out_product);
+
 // Materializes one independently owned kernel source module for
 // |class_ordinal|.
 //

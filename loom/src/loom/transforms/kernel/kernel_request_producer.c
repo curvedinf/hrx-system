@@ -35,6 +35,13 @@ struct loom_kernel_request_source_t {
 
   // Publication-wide ordinal of this tuple group's first class.
   uint32_t class_base;
+
+  // An external kernel has no body to classify: every site is its one class
+  // and its product is its definition, cloned standalone. The module is the
+  // materialized source, borrowed for the publication.
+  bool is_extern;
+  const loom_module_t* extern_module;
+  loom_symbol_ref_t extern_kernel;
 };
 
 struct loom_kernel_request_producer_t {
@@ -70,6 +77,10 @@ struct loom_kernel_request_preparation_t {
 
   // Unique names of config symbols selected by the successful source closure.
   iree_string_view_list_t config_keys;
+
+  // Set for a kernel.extern source: publication needs no classifier.
+  bool is_extern;
+  loom_symbol_ref_t extern_kernel;
 };
 
 iree_status_t loom_kernel_request_producer_allocate(
@@ -139,9 +150,11 @@ static iree_status_t loom_kernel_request_source_prepare(
     iree_arena_allocator_t* scratch_arena,
     loom_kernel_class_classifier_t* out_classifier,
     loom_template_decision_model_catalog_t* out_models,
-    loom_link_index_materialization_t* out_materialization) {
+    loom_link_index_materialization_t* out_materialization,
+    loom_symbol_ref_t* out_extern_kernel) {
   *out_classifier = (loom_kernel_class_classifier_t){0};
   *out_materialization = (loom_link_index_materialization_t){0};
+  *out_extern_kernel = loom_symbol_ref_null();
   const loom_link_module_index_symbol_t* source_symbol =
       loom_link_module_index_symbol_at(producer->index, source_symbol_ordinal);
   const uint8_t facet_count = source_symbol->facets.schema.facet_count;
@@ -187,21 +200,9 @@ static iree_status_t loom_kernel_request_source_prepare(
         materialization.product.module->symbols.entries[kernel_ref.symbol_id]
             .defining_op;
     if (loom_kernel_extern_isa(defining_op)) {
-      // A kernel.extern has no body to classify: its product is the image of
-      // its code object. Binding that image in place of a compiled kernel is
-      // not implemented, so the request stops here with a named reason
-      // instead of asserting for the missing body.
-      const loom_module_t* product_module = materialization.product.module;
-      const loom_string_id_t name_id =
-          product_module->symbols.entries[kernel_ref.symbol_id].name_id;
-      const iree_string_view_t name =
-          name_id < product_module->strings.count
-              ? loom_string_table_get(&product_module->strings, name_id)
-              : iree_string_view_empty();
-      status = iree_make_status(
-          IREE_STATUS_UNIMPLEMENTED,
-          "a code object's kernel cannot be bound to a launch yet: '%.*s'",
-          (int)name.size, name.data);
+      // A kernel.extern has no body to classify: its product is its
+      // definition. The caller publishes one class for every site.
+      *out_extern_kernel = kernel_ref;
     } else {
       kernel = loom_func_like_cast(materialization.product.module, defining_op);
       IREE_ASSERT(loom_func_like_body(kernel) != NULL);
@@ -286,10 +287,15 @@ iree_status_t loom_kernel_request_materialize(
     loom_kernel_class_product_t* out_product) {
   IREE_ASSERT_ARGUMENT(request);
   IREE_ASSERT_ARGUMENT(request->source);
-  IREE_ASSERT_LT(request->class_ordinal - request->source->class_base,
-                 request->source->collection->class_count);
   IREE_ASSERT_ARGUMENT(block_pool);
   IREE_ASSERT_ARGUMENT(out_product);
+  if (request->source->is_extern) {
+    return loom_kernel_class_materialize_extern(
+        request->source->extern_module, request->source->extern_kernel,
+        block_pool, allocator, out_product);
+  }
+  IREE_ASSERT_LT(request->class_ordinal - request->source->class_base,
+                 request->source->collection->class_count);
   return loom_kernel_class_materialize(
       request->source->classifier, request->source->collection,
       request->class_ordinal - request->source->class_base, diagnostics,
@@ -754,6 +760,38 @@ static iree_status_t loom_kernel_request_source_publish(
   return status;
 }
 
+// Publishes the one class of an external kernel. Every site is a member of
+// that class, and the request borrows the materialized module for the
+// publication's duration.
+static iree_status_t loom_kernel_request_extern_publish(
+    iree_host_size_t source_symbol_ordinal, const loom_module_t* module,
+    loom_symbol_ref_t kernel, iree_host_size_t site_count,
+    loom_kernel_request_sink_t sink, iree_arena_allocator_t* scratch_arena,
+    const loom_decision_class_ordinal_t** out_site_classes) {
+  *out_site_classes = NULL;
+  loom_decision_class_ordinal_t* site_classes = NULL;
+  if (site_count != 0) {
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        scratch_arena, site_count, sizeof(*site_classes),
+        (void**)&site_classes));
+    memset(site_classes, 0, site_count * sizeof(*site_classes));
+  }
+  const loom_kernel_request_source_t source = {
+      .is_extern = true,
+      .extern_module = module,
+      .extern_kernel = kernel,
+  };
+  const loom_kernel_request_t request = {
+      .source_symbol_ordinal = source_symbol_ordinal,
+      .class_ordinal = 0,
+      .member_count = site_count,
+      .source = &source,
+  };
+  IREE_RETURN_IF_ERROR(sink.publish(sink.user_data, &request));
+  *out_site_classes = site_classes;
+  return iree_ok_status();
+}
+
 iree_status_t loom_kernel_request_producer_publish(
     loom_kernel_request_producer_t* producer,
     const loom_link_plan_materialization_environment_t* environment,
@@ -766,15 +804,22 @@ iree_status_t loom_kernel_request_producer_publish(
   loom_kernel_class_classifier_t classifier = {0};
   loom_template_decision_model_catalog_t models = {0};
   loom_link_index_materialization_t materialization = {0};
+  loom_symbol_ref_t extern_kernel = loom_symbol_ref_null();
   iree_status_t status = loom_kernel_request_source_prepare(
       producer, environment, source_symbol_ordinal, scratch_arena, &classifier,
-      &models, &materialization);
+      &models, &materialization, &extern_kernel);
   if (iree_status_is_ok(status) && materialization.product.module != NULL) {
-    status = loom_kernel_request_source_publish(
-        &classifier, &models, source_symbol_ordinal, site_module, sites,
-        site_count, collection_options,
-        (loom_kernel_request_plan_provider_t){0}, sink, scratch_arena,
-        out_site_classes);
+    if (loom_symbol_ref_is_valid(extern_kernel)) {
+      status = loom_kernel_request_extern_publish(
+          source_symbol_ordinal, materialization.product.module, extern_kernel,
+          site_count, sink, scratch_arena, out_site_classes);
+    } else {
+      status = loom_kernel_request_source_publish(
+          &classifier, &models, source_symbol_ordinal, site_module, sites,
+          site_count, collection_options,
+          (loom_kernel_request_plan_provider_t){0}, sink, scratch_arena,
+          out_site_classes);
+    }
   }
   loom_link_index_materialization_deinitialize(&materialization);
   return status;
@@ -858,8 +903,10 @@ iree_status_t loom_kernel_request_preparation_build(
   if (iree_status_is_ok(status)) {
     status = loom_kernel_request_source_prepare(
         preparation->producer, environment, source_symbol_ordinal, arena,
-        &preparation->classifier, &preparation->models, &materialization);
+        &preparation->classifier, &preparation->models, &materialization,
+        &preparation->extern_kernel);
   }
+  preparation->is_extern = loom_symbol_ref_is_valid(preparation->extern_kernel);
   if (iree_status_is_ok(status) && materialization.product.module != NULL) {
     status = loom_kernel_request_preparation_capture_config_keys(
         index, &materialization, arena, preparation);
@@ -908,6 +955,12 @@ iree_status_t loom_kernel_request_preparation_publish(
     loom_kernel_request_plan_provider_t plans, loom_kernel_request_sink_t sink,
     iree_arena_allocator_t* scratch_arena,
     const loom_decision_class_ordinal_t** out_site_classes) {
+  if (preparation->is_extern) {
+    return loom_kernel_request_extern_publish(
+        preparation->source_symbol_ordinal, preparation->module,
+        preparation->extern_kernel, site_count, sink, scratch_arena,
+        out_site_classes);
+  }
   return loom_kernel_request_source_publish(
       &preparation->classifier, &preparation->models,
       preparation->source_symbol_ordinal, site_module, sites, site_count,

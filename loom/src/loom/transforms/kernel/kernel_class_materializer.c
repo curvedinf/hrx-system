@@ -20,6 +20,7 @@
 #include "loom/ops/special_values.h"
 #include "loom/ops/template/ops.h"
 #include "loom/ops/view/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/rewrite/module_projection.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/transforms/cleanup/dce.h"
@@ -644,6 +645,36 @@ static iree_status_t loom_kernel_class_compose(
   // Caller-specific facts have not entered this module. Cleanup can discard
   // call-only selectors without consuming the preconditions being omitted.
   return loom_kernel_class_eliminate_dead_code(arena, module, kernel);
+}
+
+iree_status_t loom_kernel_class_materialize_extern(
+    const loom_module_t* module, loom_symbol_ref_t kernel,
+    iree_arena_block_pool_t* block_pool, iree_allocator_t allocator,
+    loom_kernel_class_product_t* out_product) {
+  *out_product = (loom_kernel_class_product_t){0};
+  IREE_ASSERT_ARGUMENT(module);
+  IREE_ASSERT_LT(kernel.symbol_id, module->symbols.count);
+  IREE_ASSERT(loom_kernel_extern_isa(
+      module->symbols.entries[kernel.symbol_id].defining_op));
+  iree_arena_allocator_t scratch_arena;
+  iree_arena_initialize(block_pool, &scratch_arena);
+  loom_ir_module_projection_t module_projection = {0};
+  loom_module_t* target_module = NULL;
+  const loom_ir_module_clone_options_t clone_options = {0};
+  iree_status_t status =
+      loom_ir_module_clone(module, &clone_options, block_pool, &scratch_arena,
+                           allocator, &module_projection, &target_module);
+  if (iree_status_is_ok(status)) {
+    const loom_symbol_ref_t target_kernel =
+        loom_ir_module_projection_target_symbol(&module_projection,
+                                                kernel.symbol_id);
+    *out_product = (loom_kernel_class_product_t){
+        .module = target_module,
+        .kernel = target_kernel,
+    };
+  }
+  iree_arena_deinitialize(&scratch_arena);
+  return status;
 }
 
 iree_status_t loom_kernel_class_materialize(
