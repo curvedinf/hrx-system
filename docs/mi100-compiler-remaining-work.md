@@ -1482,17 +1482,17 @@ so the unified attention's adoption includes quantizing the cache.
   reverted. Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
   regressed all five metrics with ratios 0.9918, 0.9958, 0.9911, 0.9929 and
   0.9958, so overlap remains opt-in and no qualified decode dispatch
-  reduction was obtained in this pass.
-  Rank/clock follow-up: the placed paired profile shows one rank at 267 ms
-  non-collective against 239 to 241 ms on the others (31 ms versus 59 to
-  63 ms collective wait, all totalling about 300 ms); coherent storage
-  reduces the compute spread to 4 ms but raises collective time from 52 to
-  130 ms. Two payload striping widths (1 MiB and 8 MiB) were rejected by the
-  strict gate; both regressed prefill (`aiter64-stripe1m/8m` gate reports).
-  Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`
-  regressed all five metrics with ratios 0.9918, 0.9958, 0.9911, 0.9929 and
-  0.9958, so overlap remains opt-in and no qualified decode dispatch
-  reduction was obtained in this pass.
+  reduction was obtained in this pass. A fresh best-configuration profile
+  at `2ac99c7249` (coherent A against placed B, `--launch_fusion=both`,
+  profiling binary sha `815f39f9c5f8`) reproduced the trade: coherent
+  against placed 512-token prefill busy 337.900 against 307.771 ms with
+  large all-reduce 123.121 against 58.657 ms (median call 629.9 against
+  162.2 µs) and non-collective work 214.779 against 249.114 ms (+16.0%);
+  decode busy 12.546 against 12.577 ms. In the placed capture rank 1 did
+  274.72 ms non-collective against 236.37 to 243.91 ms on the others and
+  waited 32.59 ms against 63.22 to 73.15 ms; coherent non-collective spread
+  was 5.52 ms. The capture is recorded in
+  `tools/mi100/results/2026-12-30-best-config-profile-2ac99c.{csv,json}`.
 - [ ] An independent numerical oracle for every adopted kernel.
 
   The fused AITER provider has one: `tools/mi100/aiter_fused_collective.loom`
@@ -2115,7 +2115,13 @@ not available without a runtime switch. Decode remains 1,226
 serial dispatches per step in 12.603 ms with no entry above 11.7%
 (all-reduce 1.388 ms); the Q8 projection and head, Mistral5
 attention/recurrence, and experts/routing/FFN groups take 3.58, 3.31 and
-3.11 ms.
+3.11 ms. A fresh pair of captures at `2ac99c7249` (coherent against placed,
+`--launch_fusion=both`) measures prefill busy 337.900 against 307.771 ms,
+large all-reduce 123.121 against 58.657 ms, non-collective 214.779 against
+249.114 ms (+16.0%) and decode busy 12.546 against 12.577 ms; the placed
+capture's slowest non-collective rank is 274.72 ms against 236.37 to
+243.91 ms on the others, which is now the critical path
+(`tools/mi100/results/2026-12-30-best-config-profile-2ac99c.{csv,json}`).
 
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:

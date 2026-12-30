@@ -1,0 +1,7 @@
+capture,mode,graph,submissions,busy_ms,span_ms,idle_ms,allreduce_ms,noncollective_ms,allreduce_calls,allreduce_mean_call_us,allreduce_median_call_us,allreduce_p95_call_us,allreduce_rank_range_ms
+A-coherent,coherent,prefill,32,337.9,339.351,1.45,123.121,214.779,188,654.9,629.9,912.8,5.37
+A-coherent,coherent,tail,4,164.33,165.646,1.316,59.927,104.403,108,554.9,593.3,664.2,2.15
+A-coherent,coherent,decode,72,12.546,13.441,0.895,1.391,11.156,68,20.4,15.5,39.5,0.17
+B-placed,placed,prefill,32,307.771,309.393,1.622,58.657,249.114,188,312.0,162.2,902.9,40.56
+B-placed,placed,tail,4,146.771,148.295,1.524,28.826,117.945,108,266.9,154.3,613.6,18.93
+B-placed,placed,decode,72,12.577,13.452,0.875,1.36,11.217,68,20.0,15.8,41.3,0.1

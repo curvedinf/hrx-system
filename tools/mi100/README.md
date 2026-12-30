@@ -1392,6 +1392,52 @@ Mistral5 attention/recurrence, 24.4% experts/routing/FFN, 11.7%
 collectives and 7.2% fused kernels. Placement removes most of the
 large-collective cost but not the target gap.
 
+### Best-configuration profile at 2ac99c7249
+
+A fresh pair of captures profiled the two best `ep4r46` configurations at
+`2ac99c7249` with `--launch_fusion=both`: coherent storage (A) and
+`--collective_control_bytes=131072 --collective_slots=2` (B). The profiling
+build added only `-DIREE_HAL_AMD_GPU_PROFILE_CAPACITY=65536` to `profile.c`
+and hashed `815f39f9c5f8`; both captures ran the same four-rank workload as
+the earlier profiles (warm-up, 512-token prefill, 3,207-token prefill and a
+512-token prefix with 16 decode tokens) and returned identical answers.
+The [profile table](results/2026-12-30-best-config-profile-2ac99c.csv) and
+[summary](results/2026-12-30-best-config-profile-2ac99c.json) record the
+run.
+
+| Metric | A coherent | B placed | Change |
+|---|---:|---:|---:|
+| Decode busy (1,226 dispatches) | 12.546 ms | 12.577 ms | +0.25% |
+| Decode all-reduce (68 calls) | 1.391 ms | 1.360 ms | −2.2% |
+| Decode all-reduce median call | 15.5 µs | 15.8 µs | +1.9% |
+| 512-token prefill busy (2,518 dispatches) | 337.900 ms | 307.771 ms | −8.9% |
+| Large all-reduce (188 calls) | 123.121 ms | 58.657 ms | −52.4% |
+| Large all-reduce median call | 629.9 µs | 162.2 µs | −74.3% |
+| Non-collective prefill entries | 214.779 ms | 249.114 ms | +16.0% |
+| 135-token tail busy (2,062 dispatches) | 164.330 ms | 146.771 ms | −10.7% |
+
+The single A-then-B pair confirms the earlier paired direction with a
+smaller net prefill gain than the A–B–B–A average (−8.9% against −13.9%
+busy), so it is a directional recheck rather than a new served gate. The
+placed capture again shows the critical-rank skew: rank 1 did 274.72 ms
+of non-collective work against 236.37 to 243.91 ms on the other three,
+then waited only 32.59 ms in the collective against 63.22 to 73.15 ms;
+all four ranks totalled 307.12 to 309.52 ms. Coherent storage kept
+non-collective work within 5.52 ms (212.34 to 217.86 ms) but paid
+120.11 to 125.47 ms in the collective. Decode stayed balanced and nearly
+unchanged at 12.55 to 12.61 ms per rank. Placement now buys prefill
+through a smaller collective on one slow rank's critical path, and the
+remaining rank skew is comparable to the remaining net gain.
+
+In this capture the placed prefill (307.771 ms) is 30.8% experts, routing
+and FFN, 28.0% Mistral5 attention and recurrence, 19.6% dense MMA and
+19.2% collective; decode (12.577 ms) is 28.7% Q8 projections and head,
+26.1% attention and recurrence, 24.7% experts, routing and FFN, 11.0%
+collective, 7.2% fused kernels and 2.2% launch-count setup. The leading
+prefill entries are grouped MXFP4 MMA (66.743 ms, 56 calls), large
+all-reduce (58.657 ms, 188), chunked recurrence (39.294 ms, 32) and
+`mma.macro64` (30.074 ms, 136); decode has no entry above 10%.
+
 ## External kernels on the device
 
 A kernel of a code object compiled outside Loom can be declared, planned and
