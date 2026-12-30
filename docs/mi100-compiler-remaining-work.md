@@ -108,9 +108,18 @@ test. No end-to-end performance claim is made in this revision.
   pair report one product built and none reused, then none built and one
   reused; the generated code is the same module either way, and the device
   fixture still passes. The public build path, which passes no native
-  source cache, keeps per-plan products, and the cache does not yet evict:
-  a full cache stops keeping. Test:
-  `//loom/binding/c/test/target/cmd:specialization_test`.
+  source cache, keeps per-plan products. The first served benchmark in a
+  fusion mode found the cache's first table of sixty-four slots full within
+  one rank's plans and its probe walking a full table forever for an absent
+  key: the server spent its whole first request comparing keys on every
+  worker, and the request never completed. The table now doubles while more
+  than half full, up to the size limit, the probe visits each slot at most
+  once, and only a full largest table stops keeping. The cache does not evict.
+  A program of seventy distinct fused pairs keeps seventy products and
+  reuses them on its second build; against the earlier probe the test times
+  out. Tests:
+  `//loom/binding/c/test/target/cmd:specialization_test`
+  (`FusionProductsAreSharedAcrossPrograms`, `FusionProductsGrowPastTheFirstTable`).
 - **Phase 1 subview interval analysis in the launch graph:** the
   dependency analysis between two launches worked at the granularity of the
   buffer: a kernel's write to any byte of a parameter read as feeding, or
@@ -807,6 +816,14 @@ test. No end-to-end performance claim is made in this revision.
   Complete GEMV and GEMM structural recognition therefore stays open, along
   with nested or tiled GEMM loops and contractions that live in callees.
   Test: `//loom/src/loom/transforms/kernel/test:launch_fusion_contraction`.
+  The same served benchmark found the recognizer aborting the compiler when
+  it reached, through the pair evaluation a fusion mode performs on every
+  body, a loop that carries several values and updates one of them by an add
+  that does not involve that carry: it took the operand that was not the
+  carry and, when neither was, looked up an invalid value. Such a yield is
+  now not a contraction, and the body files as row-elementwise. Test:
+  `//loom/src/loom/transforms/kernel/test:launch_fusion_two_carries`, plus
+  the `two_carries_execution` scenario of `fusion_execution_test` (device).
 - **Phase 4 cooperative contraction recognition:** the block-unrolled Q8 GEMV
   of the HIP-shaped corpus splits one row's blocks across eight lanes of a
   workgroup, accumulates a dot of decoded, scaled weights into the carried

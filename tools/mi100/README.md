@@ -1077,6 +1077,52 @@ cold prefill consistently gained about 14% while prefix decode changed
 by −0.04%, +0.08% and −0.34%. Only the middle comparison passed all five
 rate checks. No run reached 400 decode or 4,000 prefill tok/s.
 
+## Compiler checkpoints on 2026-12-30
+
+Checkpoints of the served model, taken about every five commits so that a
+change which the fixtures cannot see is caught by the full graph. The first
+one found two defects in the fusion path that no fixture had reached. The
+contraction recognizer aborted the compiler when it met a loop that carries
+several values and updates one of them by an add that does not accumulate
+its carry (`6facb138fa`). The cache that shares fusion products across a
+session's command plans held sixty-four slots and probed a full table
+forever for an absent key, so once a rank's plans had kept sixty-four
+distinct products the server compared keys on every worker for the rest of
+the request and the request never completed (`cce848a26b`). After both
+fixes the four-rank first request in `both` mode takes 62.8 s, against
+64.4 s with fusion off. A request must reach all four ranks: one sent to a
+single rank waits in the collective for the other three, by design.
+
+The checkpoint below is the `ep4r46` package on the compiler at
+`cce848a26b`, one A–B–B–A block with two fresh servers per arm, fusion
+`off` against `both`, no collective placement, and the C1 probe. The gate
+rechecked every input identity and every output digest. Each arm compiled
+as before: 2,153 kernels with fusion off and 2,132 with `both`.
+
+| Arm | Mode | Cold decode | Cold prefill | Warm decode | Prefix prefill | Prefix decode |
+|---|---|---:|---:|---:|---:|---:|
+| A | off | 62.39 → 64.22 (63.31) | 1392.83 → 1425.81 (1409.32) | 59.79 → 61.52 (60.65) | 1269.71 → 1309.02 (1289.36) | 58.62 → 61.16 (59.89) |
+| B | both | 63.40 → 64.66 (64.03) | 1395.54 → 1409.09 (1402.32) | 60.48 → 61.51 (61.00) | 1275.97 → 1288.72 (1282.34) | 59.72 → 61.17 (60.45) |
+
+Tok/s over a request; each cell gives the lower run, the higher run and
+the median of the two. The strict five-rate comparison of `both` against `off`
+does not pass: prefill ratios of 0.995 and
+0.995 with the decode ratios between
+1.006 and 1.011. No run
+reached 400 decode or 4,000 prefill tok/s; the best arm medians are
+16% of the decode
+target and 35% of the prefill target.
+Against the recorded `latest-compiler` runs of 2026-12-28, also `both`
+without placement, cold prefill matches at 1,393–1,426 against
+1,399–1,413 tok/s, and the cold decode medians are 2–3% lower than the
+recorded 64.8–65.7. One block does not attribute that: the second run of
+each arm was the slower one, at a 73–75 °C peak. Later checkpoints decide
+whether it is drift or noise.
+
+The [run table](results/2026-12-30-checkpoint-cce848a26b.csv) and the
+[gate report](results/2026-12-30-checkpoint-cce848a26b.json) carry the
+per-run rates, kernel counts, boot and first-request times and digests.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)
