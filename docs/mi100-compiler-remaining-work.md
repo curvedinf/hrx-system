@@ -2049,7 +2049,12 @@ raises cold prefill from 1,401.45 to 1,623.21 tok/s (+15.8%) and
 shared-prefix prefill from 1,287.86 to 1,464.22 (+13.7%), but the strict
 gate fails on warm decode (−0.09%) and shared-prefix decode (−0.82%); the
 placement selector rejects the layout and retains coherent storage, so
-placement is not yet a qualified blanket default. Decode remains 1,226
+placement is not yet a qualified blanket default. A single-pass `AB`
+recheck at `0f2507b9dc87` reproduced the split: cold prefill +15.8% and
+shared-prefix prefill +13.4%, against decode ratios 0.9945, 0.9946 and
+0.9982, so the strict gate again rejected placement. Because decode and
+prefill share one allocation-lifetime arena, phase-selective placement is
+not available without a runtime switch. Decode remains 1,226
 serial dispatches per step in 12.603 ms with no entry above 11.7%
 (all-reduce 1.388 ms); the Q8 projection and head, Mistral5
 attention/recurrence, and experts/routing/FFN groups take 3.58, 3.31 and

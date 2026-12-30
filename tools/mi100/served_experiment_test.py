@@ -12,6 +12,7 @@ from unittest import mock
 
 from tools.mi100.served_experiment import (
     devices,
+    experiment_order,
     input_hashes,
     orders,
     snapshot,
@@ -24,6 +25,10 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(orders(2), "ABBABAAB")
         with self.assertRaises(ValueError):
             orders(0)
+
+    def test_single_pass_runs_each_arm_once(self):
+        self.assertEqual(experiment_order(1, single_pass=True), "AB")
+        self.assertEqual(experiment_order(2, single_pass=False), "ABBABAAB")
 
     def test_devices_match_configuration_order_not_card_numbers(self):
         with TemporaryDirectory() as temp:

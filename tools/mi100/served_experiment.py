@@ -73,6 +73,12 @@ def orders(blocks):
     return "".join("ABBA" if i % 2 == 0 else "BAAB" for i in range(blocks))
 
 
+def experiment_order(blocks, single_pass=False):
+    if single_pass:
+        return "AB"
+    return orders(blocks)
+
+
 def check_ready(base, server, names, timeout):
     start = time.monotonic()
     while time.monotonic() - start < timeout:
@@ -302,7 +308,7 @@ def experiment(args):
     }
     for arm in variants:
         placement_flags(control[arm], stripes[arm], slots[arm])
-    order = orders(args.blocks)
+    order = experiment_order(args.blocks, args.single_pass)
     hashes = input_hashes(
         args.devices, models, [v[0] for v in variants.values()], args.probe
     )
@@ -373,6 +379,11 @@ def main():
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--probe", type=Path)
     ap.add_argument("--blocks", type=int, default=1)
+    ap.add_argument(
+        "--single-pass",
+        action="store_true",
+        help="run arm A once then arm B once instead of balanced blocks",
+    )
     ap.add_argument("--timeout", type=float, default=600)
     args = ap.parse_args()
     experiment(args)

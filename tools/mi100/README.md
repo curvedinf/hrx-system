@@ -188,14 +188,18 @@ python3 -m tools.mi100.served_experiment \
   --reference "$REFERENCE" --server "$SERVER" --devices "$DEVICES" \
   --package "$PACKAGE" --probe tools/mi100/c1_probe.py --output "$RUN" \
   --baseline-mode both --candidate-mode both \
-  --candidate-control-bytes 131072 --candidate-slots 2
+  --candidate-control-bytes 131072 --candidate-slots 2 \
+  --single-pass
 python3 -m tools.mi100.served_gate \
   --experiment "$RUN" --package "$PACKAGE" --devices "$DEVICES" \
   --probe tools/mi100/c1_probe.py > "$RUN-report.json"
 ```
 
-`--require-targets` also requires 400 tok/s decode and 4,000 tok/s prefill.
-The experiment gate exits 1 for a failed comparison and 2 for invalid evidence.
+`--single-pass` runs A once and B once (order `AB`) instead of repeating
+balanced blocks; the gate keeps the same strict per-metric check, digest
+check and identity validation. `--require-targets` also requires 400 tok/s
+decode and 4,000 tok/s prefill. The experiment gate exits 1 for a failed
+comparison and 2 for invalid evidence.
 Registration memory is the host process high-water mark in KiB read from
 `/proc`. First request time includes lazy weight loading.
 
@@ -1338,6 +1342,18 @@ frequency (cold 981 against 1,032 MHz, shared-prefix 915 against
 1,005 MHz) with slightly higher mean power (cold 99.7 against 95.4 W)
 against the 105 W cap. No run reached the targets: the best arm medians
 are 16.5% of 400 decode tok/s and 40.6% of 4,000 prefill tok/s.
+
+A subsequent single-pass `AB` run on the same binary and flags
+([run table](results/2026-12-30-placement-single-d6f45051e6.csv),
+[gate report](results/2026-12-30-placement-single-d6f45051e6.json)) returned
+identical known-answer and probe digests. Cold prefill rose from 1,406.3 to
+1,628.2 tok/s (+15.8%) and shared-prefix prefill from 1,295.5 to 1,468.6
+(+13.4%), while all three decode rates fell (65.97 to 65.61, 63.14 to 62.81,
+62.46 to 62.34 tok/s; ratios 0.9945, 0.9946, 0.9982). The strict gate again
+rejected the layout. Decode and prefill share one allocation-lifetime arena,
+so phase-selective placement is not available without a runtime switch;
+placement remains an explicit opt-in rather than a qualified blanket
+default.
 
 The paired kernel profiles ran the profiling build in A-B-B-A order
 (`a1`, `b1`, `b2`, `a2`) with the same workload as the single captures

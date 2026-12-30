@@ -141,15 +141,16 @@ def _read_arms(directory, key):
         name if Path(name).is_absolute() else str(Path(name).resolve()): value
         for name, value in manifest["sha256"].items()
     }
+    balanced = len(order) >= 4 and order == served_experiment.orders(len(order) // 4)
+    single_pass = order == "AB"
     require(
         manifest["kind"] == "c1"
         and manifest["package"] == key["package"]
         and set(arms) == {"A", "B"}
-        and len(order) >= 4
-        and order == served_experiment.orders(len(order) // 4)
+        and (balanced or single_pass)
         and len(hashes) == len(manifest["sha256"])
         and hashes == key["sha256"],
-        "not a balanced same-workload crossover",
+        "not a same-workload crossover",
     )
     require(
         all(

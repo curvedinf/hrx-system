@@ -400,6 +400,19 @@ class TuningTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             served_gate.compare_arms(directory, self.key)
 
+    def test_single_pass_comparison_keeps_the_strict_gate(self):
+        directory = self.placement()
+        manifest = json.loads((directory / "manifest.json").read_text())
+        manifest["order"] = "AB"
+        write(directory / "manifest.json", manifest)
+        shutil.rmtree(directory / "002-B")
+        shutil.rmtree(directory / "003-A")
+        report = served_gate.compare_arms(directory, self.key)
+        self.assertEqual(report["order"], "AB")
+        self.assertTrue(report["passed"])
+        write(directory / "001-B" / "results.json", results(99))
+        self.assertFalse(served_gate.compare_arms(directory, self.key)["passed"])
+
     def test_split_weights(self):
         first = Path("weights-00001-of-00002.gguf")
         self.assertEqual(
