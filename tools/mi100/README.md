@@ -1223,6 +1223,44 @@ kernels the same way but has not run on a device; the test harness's
 binding is what ran. The served package does not yet list a code object
 beside its module.
 
+### The fork's first kernel
+
+The first kernel of the fork itself runs the same path:
+`//loom/src/loom/transforms/kernel/test:extern_aiter_norm_test_execute_amd_gpu_hardware_test`.
+Its code object is Triton 3.8.0's compilation of the fork's `_rms_norm_g128`
+for gfx908 — FP32 input, weight and output — at `int8-aiter` revision
+`c196c597f7`. [`aiter_code_object.py`](aiter_code_object.py) compiles it on
+the node in an isolated Triton cache, refuses arguments other than its
+recipe's — six buffers, four 32-bit scalars, the two scratch pointers Triton
+appends — and writes the code object under
+[`testdata/aiter`](testdata/aiter) beside a record of the revision, the
+compiler, the digest and the launch facts. Two runs gave the same bytes. The
+build stamps in 256×1×1, and the `kernel.extern` declares the 4,096 bytes
+of shared memory the kernel takes as dynamic local storage.
+
+The scenario dispatches it as the fork does and compares it with a reference
+written in Loom's own arithmetic from the fork's definition of the
+operation. Over eight trials of random input all 32 expectations pass on
+the MI100, and the tolerances were measured rather than guessed:
+
+| Probe | Result |
+|---|---|
+| Float tolerances removed | all three fail in each of 8 trials |
+| Relative tolerance 1.6e-6, 32 random trials | 9 to 19 trials fail, by output |
+| Relative tolerance 2e-6, 32 random trials | none fail |
+| Code tolerance removed | 7 of 8 trials fail, each by one code |
+| Declared storage removed | every trial fails |
+| Reference wrong by one part in 127 | every trial fails |
+
+The difference is the order of a row's reduction — Triton's tree against
+the reference's sum — in the reciprocal square root, which the row and the
+scales inherit. The scenario's tolerance is 2^-16, at least seven times the
+largest difference measured. The device test needs no device toolchain flag:
+its code object is checked in, and only the stamping runs in the build.
+[`aiter_code_object_test`](aiter_code_object_test.py) ties the checked-in
+bytes to their digest, the record to the bytes, and the declaration and the
+stamping to the record.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)

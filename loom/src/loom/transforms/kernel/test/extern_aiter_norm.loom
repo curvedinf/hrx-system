@@ -1,0 +1,134 @@
+// The int8-aiter fork's rms_norm_g128 for gfx908, bound through a
+// kernel.extern. Its code object is Triton's compilation of the fork's
+// kernel at the recorded revision, for FP32 input, weight and output; it was
+// extracted with tools/mi100/aiter_code_object.py and stamped with the
+// workgroup size it was compiled for. The kernel row-normalizes with a
+// reciprocal square root, multiplies by the weight and quantizes each row
+// into groups of 128: the scale of a group is its largest magnitude over
+// 127, and each code is the rounded quotient. It declares 4,096 bytes of
+// workgroup storage, which its dispatch provides.
+//
+// The reference is Loom's own arithmetic over the same inputs. Triton
+// reduces a row as a tree and Loom sums it in order, so the two reciprocal
+// square roots differ in their last bits and the normalized row and the
+// scales inherit the difference: over 32 trials of random input the largest
+// relative difference of each lies between 1.6e-6 and 2e-6. A code can
+// differ by one where a quotient lies within that of a rounding boundary.
+// The tolerances say so with margin: 2^-16 relative, and one code.
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
+
+// The kernel was compiled to stride its rows by its program count, so the
+// grid is the count it was compiled for: the MI100's 120 compute units. The
+// two trailing buffers are Triton's scratch, which this kernel does not use.
+command.def public @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+  %programs = index.constant 120 : index
+  %stride = scalar.constant 4096 : i32
+  %rows = scalar.constant 256 : i32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  command.return
+}
+
+func.def @expected_rms_norm(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c32 = index.constant 32 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c4096 = index.constant 4096 : index
+  %zero_f = scalar.constant 0.0 : f32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  %width = scalar.constant 4096.0 : f32
+  %quota = scalar.constant 127.0 : f32
+  %least = scalar.constant 1.0000000000000001e-30 : f32
+  %in = buffer.view %input[%zero] : buffer -> view<1048576xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<1048576xf32>
+  %w = buffer.view %weight[%zero] : buffer -> view<4096xf32>
+  %rs = buffer.view %rsigma[%zero] : buffer -> view<256xf32>
+  %codes = buffer.view %q[%zero] : buffer -> view<1048576xi8>
+  %s = buffer.view %scales[%zero] : buffer -> view<8192xf32>
+  scf.for %row = [%c0 to %c256 step %c1] {
+    %row_base = index.mul %row, %c4096 : index
+
+    // The reciprocal square root of the mean square, as the kernel stores it.
+    %sum = scf.for %col = [%c0 to %c4096 step %c1](%acc = %zero_f : f32) -> (f32) {
+      %element = index.add %row_base, %col : index
+      %x = view.load %in[%element] : view<1048576xf32> -> f32
+      %square = scalar.mulf %x, %x : f32
+      %next = scalar.addf %acc, %square : f32
+      scf.yield %next : f32
+    }
+    %mean = scalar.divf %sum, %width : f32
+    %biased = scalar.addf %mean, %epsilon : f32
+    %factor = scalar.rsqrtf %biased : f32
+    view.store %factor, %rs[%row] : f32, view<256xf32>
+
+    // The normalized row: value times factor times weight.
+    scf.for %col = [%c0 to %c4096 step %c1] {
+      %element = index.add %row_base, %col : index
+      %x = view.load %in[%element] : view<1048576xf32> -> f32
+      %scaled = scalar.mulf %x, %factor : f32
+      %g = view.load %w[%col] : view<4096xf32> -> f32
+      %y = scalar.mulf %scaled, %g : f32
+      view.store %y, %out[%element] : f32, view<1048576xf32>
+    }
+
+    // Each group of 128: its largest magnitude over 127 is the scale, and
+    // each code is the rounded quotient.
+    scf.for %group = [%c0 to %c32 step %c1] {
+      %group_base = index.mul %group, %c128 : index
+      %largest = scf.for %k = [%c0 to %c128 step %c1](%acc = %zero_f : f32) -> (f32) {
+        %col = index.add %group_base, %k : index
+        %element = index.add %row_base, %col : index
+        %y = view.load %out[%element] : view<1048576xf32> -> f32
+        %magnitude = scalar.absf %y : f32
+        %next = scalar.maximumf %acc, %magnitude : f32
+        scf.yield %next : f32
+      }
+      %share = scalar.divf %largest, %quota : f32
+      %scale = scalar.maximumf %share, %least : f32
+
+      // The scale table is 32 per row.
+      %scale_row = index.mul %row, %c32 : index
+      %scale_element = index.add %scale_row, %group : index
+      view.store %scale, %s[%scale_element] : f32, view<8192xf32>
+      scf.for %k = [%c0 to %c128 step %c1] {
+        %col = index.add %group_base, %k : index
+        %element = index.add %row_base, %col : index
+        %y = view.load %out[%element] : view<1048576xf32> -> f32
+        %quotient = scalar.divf %y, %scale : f32
+        %rounded = scalar.roundevenf %quotient : f32
+        %code = scalar.fptosi %rounded : f32 to i8
+        view.store %code, %codes[%element] : i8, view<1048576xi8>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @extern_rms_norm_execution {
+  check.trial[8](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-8.0 to 8.0) : tensor<1048576xf32>
+    %output = check.generate.fill value(0.0) : tensor<1048576xf32>
+    %weight = check.generate.iota offset(0.5) step(0.01) period(257) : tensor<4096xf32>
+    %rsigma = check.generate.fill value(0.0) : tensor<256xf32>
+    %q = check.generate.fill value(0) : tensor<1048576xi8>
+    %scales = check.generate.fill value(0.0) : tensor<8192xf32>
+    %global_scratch = check.generate.fill value(0) : tensor<16xi8>
+    %profile_scratch = check.generate.fill value(0) : tensor<16xi8>
+    check.compare<@rms_norm_command, @expected_rms_norm>(%input, %output, %weight, %rsigma, %q, %scales, %global_scratch, %profile_scratch) : (tensor<1048576xf32>, tensor<1048576xf32>, tensor<4096xf32>, tensor<256xf32>, tensor<1048576xi8>, tensor<8192xf32>, tensor<16xi8>, tensor<16xi8>) -> () {
+      check.expect.approximate actual(%rsigma) expected(%rsigma) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<256xf32>, tensor<256xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<1048576xf32>, tensor<1048576xf32>
+      check.expect.approximate actual(%scales) expected(%scales) atol(0.0) rtol(1.52587890625e-05) nan(same) : tensor<8192xf32>, tensor<8192xf32>
+      check.expect.close.signed actual(%q) expected(%q) max_distance(1) : tensor<1048576xi8>, tensor<1048576xi8>
+    }
+  }
+  check.return
+}

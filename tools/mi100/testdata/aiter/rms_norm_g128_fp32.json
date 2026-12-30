@@ -1,0 +1,81 @@
+{
+  "recipe": "rms_norm_g128_fp32",
+  "kernel": "_rms_norm_g128",
+  "target": "amdgcn-amd-amdhsa--gfx908",
+  "arguments": [
+    {
+      "name": "input",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "output",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "weight",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "rsigma",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "q",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "scales",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "input_row_stride",
+      "kind": "by_value",
+      "size": 4
+    },
+    {
+      "name": "output_row_stride",
+      "kind": "by_value",
+      "size": 4
+    },
+    {
+      "name": "n_rows",
+      "kind": "by_value",
+      "size": 4
+    },
+    {
+      "name": "epsilon",
+      "kind": "by_value",
+      "size": 4
+    },
+    {
+      "name": "global_scratch",
+      "kind": "global_buffer",
+      "size": 8
+    },
+    {
+      "name": "profile_scratch",
+      "kind": "global_buffer",
+      "size": 8
+    }
+  ],
+  "num_warps": 4,
+  "workgroup_size": [
+    256,
+    1,
+    1
+  ],
+  "max_flat_workgroup_size": 256,
+  "group_segment_fixed_size": 0,
+  "shared_memory_bytes": 4096,
+  "compiler": "triton 3.8.0",
+  "fork": "/home/curved/int8-aiter",
+  "fork_revision": "c196c597f7b80df540fe1539e242afe414834cdf",
+  "fork_tracked_changes": "",
+  "sha256": "0e78b2e3c54f28fd0375bc66569fd2eb69adc173716a212059403470af8200e3"
+}

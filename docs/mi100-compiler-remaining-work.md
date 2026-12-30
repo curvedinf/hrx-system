@@ -1353,11 +1353,35 @@ so the unified attention's adoption includes quantizing the cache.
   with 1,024 bytes of storage — doubles its neighbour's value through a
   `kernel.extern` and matches a Loom reference bitwise in both trials; with
   the declaration's storage removed the same module fails that scenario
-  alone, reading unallocated local memory. What remains before an
-  int8-aiter kernel is packaged: the serving JIT's binding has not run on a
-  device, the test harness's has; and the served package needs the code
-  object beside its module, which the test module has through the build and
-  `model.json` does not yet list. Tests:
+  alone, reading unallocated local memory.
+
+  **The first kernel of the fork runs through a `kernel.extern`.** The
+  fork's `_rms_norm_g128` for FP32 input, weight and output is Triton
+  3.8.0's compilation of the kernel at revision `c196c597f7` of
+  `int8-aiter`, for gfx908; it is checked in under
+  `tools/mi100/testdata/aiter` beside a record of its provenance, its
+  arguments and its launch facts. `tools/mi100/aiter_code_object.py` compiles
+  the kernel in an isolated cache on the node, refuses arguments other than
+  its recipe's and writes the record; the compile is reproducible, the same
+  bytes from two runs. The build stamps 256×1×1 into the code object and the
+  `kernel.extern` declares its 4,096 bytes of storage. The scenario
+  dispatches it as the fork does, a grid of 120 programs over 256 rows of
+  4,096, and compares it with a reference written in Loom's own arithmetic
+  from the fork's definition of the operation: the reciprocal square root of
+  the mean square, the weighted row, and for each group of 128 the scale
+  `max(|y|)/127` and the rounded quotients. Over eight trials of random
+  input all 32 expectations pass on the MI100. The comparison is not
+  vacuous. With the float tolerances removed all three fail in every trial,
+  and bracketing over 32 trials puts the largest relative difference of each
+  float output between 1.6e-6 and 2e-6, the order of the row's reduction,
+  which the row and the scales inherit; the tolerance is 2^-16. With the
+  code tolerance removed, seven of eight trials differ by one code. With the
+  declared storage removed every trial fails, and a reference wrong by one
+  part in 127 fails every trial. What remains before an int8-aiter kernel
+  is packaged: the serving JIT's binding has not run on a device, the test
+  harness's has; and the served package needs the code object beside its
+  module, which the test module has through the build and `model.json` does
+  not yet list. Tests:
   `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
   `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
@@ -1367,11 +1391,18 @@ so the unified attention's adoption includes quantizing the cache.
   `//loom/src/loom/transforms/kernel/test:extern_entry`,
   `//loom/src/loom/transforms/kernel/test:extern_execution_test` (device;
   needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`),
+  `//loom/src/loom/transforms/kernel/test:extern_aiter_norm_test` (device;
+  stamping needs no toolchain),
   `//tools/mi100:stamp_code_object_test`,
-  `//loom/src/loom/runtime/command:program_test`. A fork kernel is the next
-  step: `rms_norm_g128` needs 256 rows of 4,096, four warps and 4,096 bytes
-  of storage, and its compiled gfx908 code object is in the Triton cache.
+  `//tools/mi100:aiter_code_object_test` (the bytes against their digest,
+  the record against the bytes, and the declaration and the stamping
+  against the record),
+  `//loom/src/loom/runtime/command:program_test`.
 - [ ] An independent numerical oracle for every adopted kernel.
+  The first is the reference of `extern_aiter_norm_test`: written in Loom's
+  own arithmetic from the fork's definition of `rms_norm_g128`, run on the
+  device beside the kernel, with the tolerances' margins measured. It covers
+  one kernel, and that kernel is bound in a test rather than adopted.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.
 

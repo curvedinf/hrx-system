@@ -624,3 +624,27 @@ iree_py_test(
     main = "stamp_code_object_test.py",
     deps = [":stamp_code_object"],
 )
+
+# Reads the checked-in code objects: torch and Triton are imported only when
+# one is compiled, so the test needs neither.
+iree_py_library(
+    name = "aiter_code_object",
+    srcs = ["aiter_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_code_object_test",
+    srcs = ["aiter_code_object_test.py"],
+    data = [
+        "//loom/src/loom/transforms/kernel/test:extern_aiter_norm.loom",
+        "//loom/src/loom/transforms/kernel/test:BUILD.bazel",
+        "//tools/mi100/testdata/aiter:rms_norm_g128_fp32.hsaco",
+        "//tools/mi100/testdata/aiter:rms_norm_g128_fp32.json",
+    ],
+    main = "aiter_code_object_test.py",
+    deps = [
+        ":aiter_code_object",
+        "@rules_python//python/runfiles",
+    ],
+)

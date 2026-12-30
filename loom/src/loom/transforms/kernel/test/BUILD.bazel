@@ -183,6 +183,27 @@ genrule(
     tools = ["//tools/mi100:stamp_code_object_tool"],
 )
 
+# The int8-aiter fork's rms_norm_g128 for gfx908: Triton's compilation of the
+# fork's kernel at the recorded revision, stamped with the workgroup size it
+# was compiled for. Its 4,096 bytes of shared memory are the workgroup
+# storage the kernel.extern declares.
+genrule(
+    name = "rms_norm_g128_fp32_co",
+    srcs = ["//tools/mi100/testdata/aiter:rms_norm_g128_fp32.hsaco"],
+    outs = ["rms_norm_g128_fp32.co"],
+    cmd = "$(location //tools/mi100:stamp_code_object_tool) $(location //tools/mi100/testdata/aiter:rms_norm_g128_fp32.hsaco) $@ --kernel _rms_norm_g128 --workgroup-size 256,1,1 > /dev/null",
+    testonly = True,
+    tools = ["//tools/mi100:stamp_code_object_tool"],
+)
+
+loom_test(
+    name = "extern_aiter_norm_test",
+    srcs = ["extern_aiter_norm.loom"],
+    benchmark_smoke = False,
+    data = [":rms_norm_g128_fp32_co"],
+    execution_profiles = GPU_HARDWARE_PROFILES,
+)
+
 # The dynamic-storage variant: a HIP kernel, compiled without a required
 # size and stamped with the declared one, whose workgroup storage the
 # kernel.extern declares.

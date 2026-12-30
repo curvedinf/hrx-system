@@ -1,0 +1,15 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Code objects of int8-aiter kernels for gfx908, extracted from the fork at a
+# recorded revision by tools/mi100/aiter_code_object.py. Each .hsaco has a
+# .json beside it naming the fork revision, the compiler and the ABI.
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "rms_norm_g128_fp32.hsaco",
+    "rms_norm_g128_fp32.json",
+])
