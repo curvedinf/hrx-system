@@ -256,7 +256,11 @@ def models_for(devices_path, package):
 
 
 def input_hashes(devices_path, models, servers, probe):
-    """Hash every program, tokenizer, device configuration and probe input."""
+    """Hash every program, tokenizer, device configuration and probe input.
+
+    The code objects a package declares are hashed as its programs are: an
+    arm is identified by every byte its server binds.
+    """
     paths = [devices_path, *models, *servers]
     for p in models:
         spec = json.loads(p.read_text())["definition"]
@@ -264,6 +268,7 @@ def input_hashes(devices_path, models, servers, probe):
             p.parent / x
             for x in [
                 *spec["sources"],
+                *spec.get("code_objects", []),
                 spec["prepare"],
                 spec["control"],
                 spec["tokenizer"],

@@ -1218,10 +1218,7 @@ direct launch path already did. The scenario's kernel is HIP, compiled
 without a size and stamped, and stages its row through dynamic shared
 memory; declared with 1,024 bytes it matches a Loom reference bitwise in
 both trials on the MI100, and with the declaration's storage removed the
-same module fails that scenario alone. The serving JIT binds external
-kernels the same way but has not run on a device; the test harness's
-binding is what ran. The served package does not yet list a code object
-beside its module.
+same module fails that scenario alone.
 
 ### The fork's first kernel
 
@@ -1260,6 +1257,36 @@ its code object is checked in, and only the stamping runs in the build.
 [`aiter_code_object_test`](aiter_code_object_test.py) ties the checked-in
 bytes to their digest, the record to the bytes, and the declaration and the
 stamping to the record.
+
+### The served package declares its code objects
+
+The serving JIT binds an external kernel through the package it is given. A
+deployment document lists the package's code objects in
+`definition.code_objects` beside `sources`; a card's providers list theirs as
+`data`. The catalog opens each as it is built, so one that is missing or empty
+fails the model before the first request. A request binds only a declared code
+object, from the bytes read then, and those bytes join the compilation
+generation's identity: a replaced code object is compiled again rather than
+served from a cache of the old one.
+
+The package declares them, and the catalog does not read its modules to learn
+which they name, because the served `model.loombc` holds ops of dialects a JIT
+context does not register, `llm` and `mistral5`, in functions it never
+materializes; a full deserialization of that module fails on its 146th op.
+
+The path runs on the MI100.
+`//loom/src/loom/tooling/target/amdgpu/serve:jit_test` builds a catalog over
+a package that declares its code object, binds the fork's `rms_norm_g128`
+through it, dispatches it with eight bindings and matches a reference in
+double precision on every element: floats within 2^-16 relative, codes within
+one. A module naming a code object the package does not declare is refused at
+its binding, naming the kernel, and a declared code object the package does
+not carry fails the catalog as it is built. The host-only
+`//loom/src/loom/runtime/program:source_index_test` shows the declared bytes
+joining the identity and a missing or empty one failing the index;
+`served_experiment.input_hashes` hashes declared code objects as it hashes a
+package's programs. No served model names an external kernel yet, so `ep4r46`
+declares none.
 
 ## Paged INT8 attention on gfx908
 

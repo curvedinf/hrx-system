@@ -90,6 +90,67 @@ TEST(SourcesTest, ClonedNamespaceRetainsPackageAndRelativeResolution) {
   loomc_source_release(source);
 }
 
+// Declared code objects are owned by the clone, as its providers are.
+TEST(SourcesTest, CloneOwnsDeclaredCodeObjects) {
+  const auto allocator = iree_allocator_system();
+  char first[] = "norm.co";
+  char second[] = "kernels/attention.co";
+  const iree_string_view_t code_objects[] = {
+      iree_make_string_view(first, sizeof(first) - 1),
+      iree_make_string_view(second, sizeof(second) - 1)};
+  const loom_runtime_sources_t sources = {
+      .code_object_count = IREE_ARRAYSIZE(code_objects),
+      .code_objects = code_objects,
+  };
+  const auto string = [](iree_string_view_t value) {
+    return std::string(value.data, value.size);
+  };
+  loom_runtime_sources_t* copy = nullptr;
+  IREE_ASSERT_OK(loom_runtime_sources_clone(&sources, allocator, &copy));
+  first[0] = second[0] = 'x';
+  ASSERT_EQ(copy->code_object_count, 2u);
+  EXPECT_EQ(string(copy->code_objects[0]), "norm.co");
+  EXPECT_EQ(string(copy->code_objects[1]), "kernels/attention.co");
+  loom_runtime_sources_free(copy, allocator);
+}
+
+// A card's providers declare the files they need as data; a module's code
+// object is one, and a resolved namespace declares them for its kernels.
+TEST(SourcesTest, ResolvedCardDeclaresItsProvidersDataAsCodeObjects) {
+  const auto allocator = iree_allocator_system();
+  const std::string card = R"({"schema_version":1,
+    "model":{"id":"publisher/model","name":"A readable model name"},
+    "programs":{"mixed":{"inputs":[
+        {"path":"absent.loom","data":["norm.co","kernels/other.co"]},
+        "absent.loombc"],
+      "libraries":[{"path":"lib.loombc","data":["kernels/attention.co"]}]}},
+    "services":{"serve":{"kind":"embedding","version":1,"options":[]}},
+    "variants":{"original":{"services":{"serve":{"programs":["mixed"]}}}},
+    "presets":{}})";
+  const loom_runtime_package_file_t files[] = {
+      {IREE_SV("model/model.json"),
+       iree_make_const_byte_span(card.data(), card.size())}};
+  loom_runtime_package_t* package = nullptr;
+  IREE_ASSERT_OK(loom_runtime_package_create(IREE_SV("model/model.json"), 1,
+                                             files, allocator, &package));
+  // The package's directory is its root file's; the card sits beside it.
+  const loom_runtime_sources_t sources = {
+      .package = package,
+      .reference = {.path = IREE_SV("model.json")},
+  };
+  const auto string = [](iree_string_view_t value) {
+    return std::string(value.data, value.size);
+  };
+  loom_runtime_sources_t* resolved = nullptr;
+  IREE_ASSERT_OK(loom_runtime_sources_resolve(&sources, allocator, &resolved));
+  loom_runtime_package_release(package);
+  ASSERT_EQ(resolved->code_object_count, 3u);
+  EXPECT_EQ(string(resolved->code_objects[0]), "norm.co");
+  EXPECT_EQ(string(resolved->code_objects[1]), "kernels/other.co");
+  EXPECT_EQ(string(resolved->code_objects[2]), "kernels/attention.co");
+  loom_runtime_sources_free(resolved, allocator);
+}
+
 TEST(SourcesTest, EmptyAndUnrepresentableNamespaces) {
   const auto allocator = iree_allocator_system();
   loom_runtime_sources_t sources = {};

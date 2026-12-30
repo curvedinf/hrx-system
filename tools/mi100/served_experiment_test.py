@@ -4,12 +4,19 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from tools.mi100.served_experiment import devices, orders, snapshot, stop
+from tools.mi100.served_experiment import (
+    devices,
+    input_hashes,
+    orders,
+    snapshot,
+    stop,
+)
 
 
 class ExperimentTest(unittest.TestCase):
@@ -42,6 +49,40 @@ class ExperimentTest(unittest.TestCase):
             config["devices"]["1"]["uri"] = "amdgpu://GPU-abc9"
             with self.assertRaises(ValueError):
                 devices(config, root)
+
+    def test_input_hashes_cover_declared_code_objects(self):
+        with TemporaryDirectory() as temp:
+            package = Path(temp)
+            members = [
+                "model.loombc",
+                "norm.co",
+                "beside.co",
+                "prepare.loom",
+                "control.loom",
+                "tokenizer.json",
+                "devices.json",
+            ]
+            for name in members:
+                (package / name).write_bytes(name.encode())
+            spec = {
+                "sources": ["model.loombc"],
+                "code_objects": ["norm.co"],
+                "prepare": "prepare.loom",
+                "control": "control.loom",
+                "tokenizer": "tokenizer.json",
+            }
+            declared = package / "declared.json"
+            declared.write_text(json.dumps({"definition": spec}))
+            hashes = input_hashes(package / "devices.json", [declared], [], None)
+            self.assertIn(str(package / "norm.co"), hashes)
+            # Carried but not declared: no part of the package's identity.
+            self.assertNotIn(str(package / "beside.co"), hashes)
+
+            del spec["code_objects"]
+            plain = package / "plain.json"
+            plain.write_text(json.dumps({"definition": spec}))
+            hashes = input_hashes(package / "devices.json", [plain], [], None)
+            self.assertNotIn(str(package / "norm.co"), hashes)
 
     def test_does_not_signal_exited_process(self):
         p = mock.Mock()

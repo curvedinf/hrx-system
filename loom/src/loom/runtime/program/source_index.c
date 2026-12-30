@@ -110,6 +110,42 @@ static iree_status_t loom_runtime_source_index_identity_update_provider(
   return iree_ok_status();
 }
 
+// Opens one code object the package declares.
+//
+// A package carries the code objects of its external kernels beside the
+// providers that name them and declares them as it declares its providers; a
+// catalog does not read its modules to learn which they name. Each declared
+// code object is opened as the index is built, so that one missing or empty
+// fails the catalog then rather than at the first dispatch, and its bytes
+// join an identity, so that a replaced code object begins a new compilation
+// generation instead of reusing a stage bound to the old ones.
+static iree_status_t loom_runtime_source_index_add_code_object(
+    const loom_runtime_sources_t* sources, iree_string_view_t locator,
+    iree_allocator_t host_allocator, loom_sha256_state_t* identity) {
+  loomc_source_t* source = NULL;
+  iree_status_t status =
+      loom_runtime_sources_open(sources, locator, host_allocator, &source);
+  if (iree_status_is_ok(status) &&
+      loomc_source_contents(source).data_length == 0) {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "code object '%.*s' is empty",
+                              (int)locator.size, locator.data);
+  }
+  if (!iree_status_is_ok(status)) {
+    return iree_status_annotate_f(status, "declared code object '%.*s'",
+                                  (int)locator.size, locator.data);
+  }
+  if (identity) {
+    // A record of their own, distinct from a provider's bytes and from the
+    // data files a card's provider declares.
+    loom_runtime_source_index_identity_update_u64(identity, 2);
+    loom_runtime_source_index_identity_update_view(identity, locator);
+    loom_runtime_source_index_identity_update_source(identity, source);
+  }
+  loomc_source_release(source);
+  return iree_ok_status();
+}
+
 static void LOOMC_API_PTR loom_runtime_source_index_release_source(
     void* user_data, loomc_byte_span_t contents) {
   (void)contents;
@@ -342,6 +378,11 @@ iree_status_t loom_runtime_source_index_create(
     }
   }
   loom_runtime_source_index_import_deinitialize(&import);
+  for (iree_host_size_t i = 0;
+       i < sources->code_object_count && iree_status_is_ok(status); ++i) {
+    status = loom_runtime_source_index_add_code_object(
+        sources, sources->code_objects[i], host_allocator, identity);
+  }
 
   if (iree_status_is_ok(status)) {
     loomc_result_t* result = NULL;

@@ -26,9 +26,13 @@ extern "C" {
 // an optional direct input whose matching card provider retains the primary
 // role instead of being indexed twice.
 //
+// Each code object the sources declare is opened as the index is built: one
+// that is missing or empty fails here, before any request binds it.
+//
 // When out_identity is non-NULL it receives the exact ordered identity of all
-// indexed source bytes, selected formats, provider options, and declared data
-// files. No identity work or auxiliary-data I/O occurs when it is NULL.
+// indexed source bytes, selected formats, provider options, declared data
+// files, and declared code objects. No identity work or declared-data I/O
+// occurs when it is NULL; declared code objects are still opened and checked.
 iree_status_t loom_runtime_source_index_create(
     loomc_context_t* context, const loom_runtime_sources_t* sources,
     loomc_source_t* primary, loom_runtime_compilation_report_t* report,

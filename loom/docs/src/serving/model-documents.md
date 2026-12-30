@@ -327,6 +327,7 @@ Every direct definition contains `kind`, `prepare`, `control` and a nonempty
 | `prepare` | Cold VM program declaring stages, specialization, parameter domains and model metadata. |
 | `control` | Warm VM program implementing the modality's request and execution contract. |
 | `sources` | Shared VM functions, native commands, kernels, configuration and motif providers. |
+| `code_objects` | Code objects of the external kernels among `sources`, carried beside them; defaults to none. |
 | `options` | JSON object passed to source preparation unchanged; defaults to `{}`. |
 | `pending_requests` | Request credit, default `32`; positive integer. Text/sequence/image/speech/recognition/activity count queued requests, while embedding/decision also count the active cohort. |
 | `variant_capacity` | Text/sequence/image/embedding/decision retained native executable choices, default `16`, including the original, pending compilations and failed attempts; zero disables native reconfiguration. |
@@ -335,6 +336,17 @@ Programs accept text or portable Loom bytecode (`.loom` or `.loombc`), detected
 from contents. Providers may mix formats. Bytecode is serialized IR, not a
 precompiled device executable: the server specializes and JITs it for the live
 device. Source-declared parameter preparation policies accept the same formats.
+
+An external kernel, declared
+[`kernel.extern`](../reference/dialects/kernel/ops/extern.md) in a program,
+has its body in a code object compiled outside Loom. The package carries that
+code object beside the programs naming it and lists it in `code_objects`; a
+card's providers list theirs as `data`. Each declared file is opened when the
+model's programs are prepared; one that is missing or empty fails the model
+then. A kernel binds only a declared code object, from the bytes read at
+preparation, and those bytes belong to the identity of the compiled programs:
+a replaced code object is compiled again rather than served from a cache of the
+old one.
 
 Provider order is not an execution schedule. Loom's linker indexes symbols,
 resolves imported declarations and selects definitions reachable from named

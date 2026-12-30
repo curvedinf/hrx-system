@@ -9,7 +9,47 @@
 #include <string.h>
 
 #include "iree/base/internal/path.h"
+#include "loom/model/card.h"
 #include "loomc/iree.h"
+
+// Lists the auxiliary files the card's providers declare, which are the code
+// objects its external kernels may bind: a module's code object is a file its
+// provider requires outside the link index. The views borrow the card, which
+// the caller retains through the clone that consumes them.
+static iree_status_t loom_runtime_sources_card_code_objects(
+    const loom_model_card_t* card, iree_allocator_t host_allocator,
+    const iree_string_view_t** out_values, iree_host_size_t* out_count) {
+  *out_values = NULL;
+  *out_count = 0;
+  const loom_model_selection_t* selection = loom_model_card_selection(card);
+  const loom_model_provider_list_t lists[] = {selection->inputs,
+                                              selection->libraries};
+  iree_host_size_t count = 0;
+  for (iree_host_size_t l = 0; l < IREE_ARRAYSIZE(lists); ++l) {
+    for (iree_host_size_t i = 0; i < lists[l].count; ++i) {
+      count += lists[l].values[i].data.count;
+    }
+  }
+  if (!count) {
+    return iree_ok_status();
+  }
+  iree_string_view_t* values = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc_array(host_allocator, count, sizeof(*values),
+                                  (void**)&values));
+  iree_host_size_t filled = 0;
+  for (iree_host_size_t l = 0; l < IREE_ARRAYSIZE(lists); ++l) {
+    for (iree_host_size_t i = 0; i < lists[l].count; ++i) {
+      const loom_model_file_list_t data = lists[l].values[i].data;
+      for (iree_host_size_t d = 0; d < data.count; ++d) {
+        values[filled++] = data.values[d].path;
+      }
+    }
+  }
+  *out_values = values;
+  *out_count = count;
+  return iree_ok_status();
+}
 
 static iree_string_view_t loom_runtime_sources_copy_string(
     iree_string_view_t value, char** cursor) {
@@ -29,6 +69,10 @@ iree_status_t loom_runtime_sources_clone(const loom_runtime_sources_t* sources,
   iree_host_size_t size = 0;
   bool representable = iree_host_size_checked_mul_add(
       sizeof(*sources), sources->count, sizeof(*sources->values), &size);
+  representable = representable &&
+                  iree_host_size_checked_mul_add(
+                      size, sources->code_object_count,
+                      sizeof(*sources->code_objects), &size);
   const iree_string_view_t paths[] = {sources->base_directory,
                                       sources->prepare,
                                       sources->control,
@@ -47,6 +91,11 @@ iree_status_t loom_runtime_sources_clone(const loom_runtime_sources_t* sources,
     representable =
         iree_host_size_checked_add(size, sources->values[i].size, &size);
   }
+  for (iree_host_size_t i = 0;
+       i < sources->code_object_count && representable; ++i) {
+    representable = iree_host_size_checked_add(
+        size, sources->code_objects[i].size, &size);
+  }
   if (!representable) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "source namespace storage is not representable");
@@ -55,7 +104,8 @@ iree_status_t loom_runtime_sources_clone(const loom_runtime_sources_t* sources,
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, size, (void**)&copy));
   iree_string_view_t* values = (iree_string_view_t*)(copy + 1);
-  char* cursor = (char*)(values + sources->count);
+  iree_string_view_t* code_objects = values + sources->count;
+  char* cursor = (char*)(code_objects + sources->code_object_count);
   copy->base_directory =
       loom_runtime_sources_copy_string(sources->base_directory, &cursor);
   copy->prepare = loom_runtime_sources_copy_string(sources->prepare, &cursor);
@@ -78,6 +128,12 @@ iree_status_t loom_runtime_sources_clone(const loom_runtime_sources_t* sources,
   copy->values = sources->count ? values : NULL;
   for (iree_host_size_t i = 0; i < sources->count; ++i) {
     values[i] = loom_runtime_sources_copy_string(sources->values[i], &cursor);
+  }
+  copy->code_object_count = sources->code_object_count;
+  copy->code_objects = sources->code_object_count ? code_objects : NULL;
+  for (iree_host_size_t i = 0; i < sources->code_object_count; ++i) {
+    code_objects[i] =
+        loom_runtime_sources_copy_string(sources->code_objects[i], &cursor);
   }
   copy->package = sources->package;
   loom_runtime_package_retain(copy->package);
@@ -127,6 +183,12 @@ iree_status_t loom_runtime_sources_resolve(
         iree_file_path_join(sources->package_directory, sources->reference.path,
                             host_allocator, &package_path);
   }
+  const iree_string_view_t* code_objects = NULL;
+  iree_host_size_t code_object_count = 0;
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_sources_card_code_objects(
+        card, host_allocator, &code_objects, &code_object_count);
+  }
   if (iree_status_is_ok(status)) {
     const loom_runtime_sources_t selected = {
         .base_directory =
@@ -137,9 +199,12 @@ iree_status_t loom_runtime_sources_resolve(
             package_path
                 ? iree_file_path_dirname(iree_make_cstring_view(package_path))
                 : iree_string_view_empty(),
+        .code_object_count = code_object_count,
+        .code_objects = code_objects,
         .card = card};
     status = loom_runtime_sources_clone(&selected, host_allocator, out_sources);
   }
+  iree_allocator_free(host_allocator, (void*)code_objects);
   iree_allocator_free(host_allocator, package_path);
   iree_allocator_free(host_allocator, path);
   loom_model_card_release(card);

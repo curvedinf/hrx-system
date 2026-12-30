@@ -30,6 +30,13 @@ typedef struct loom_runtime_sources_t {
   iree_host_size_t count;
   // Authored provider paths; symbols establish dependencies, not list order.
   const iree_string_view_t* values;
+  // Number of code objects the package declares: those of its external
+  // kernels, carried beside the providers that name them. A deployment
+  // document lists them; a card's providers declare them as data.
+  iree_host_size_t code_object_count;
+  // Declared code object locators. A catalog opens each as its source index
+  // is built, and a request binds only a declared one.
+  const iree_string_view_t* code_objects;
   // Optional borrowed immutable package for relative source/metadata locators.
   // Absolute locators still name server-local files. No missing-member
   // fallback.

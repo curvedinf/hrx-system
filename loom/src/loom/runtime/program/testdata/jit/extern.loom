@@ -1,0 +1,24 @@
+// An external kernel and the command that dispatches it, for the serving
+// JIT's binding of a code object. The kernel is the int8-aiter fork's
+// rms_norm_g128 as Triton compiled it for gfx908; a package carries its code
+// object, stamped with the workgroup size, beside this module and declares it.
+// The kernel row-normalizes with a reciprocal square root, multiplies by the
+// weight and quantizes each row into groups of 128. It takes 4,096 bytes of
+// workgroup storage, which the dispatch provides.
+
+kernel.extern code_object("rms_norm_g128_fp32.co") code_symbol("_rms_norm_g128") workgroup_storage_bytes(4096) @rms_norm_g128(%programs: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %input_row_stride: i32, %output_row_stride: i32, %n_rows: i32, %epsilon: f32, %global_scratch: buffer, %profile_scratch: buffer)
+
+// The grid is the program count the kernel was compiled to stride its rows
+// by. The row count is an argument, so a caller may dispatch a few rows.
+command.def public @rms_norm_command() launch(%input: buffer, %output: buffer, %weight: buffer, %rsigma: buffer, %q: buffer, %scales: buffer, %global_scratch: buffer, %profile_scratch: buffer) {
+  %programs = index.constant 120 : index
+  %stride = scalar.constant 4096 : i32
+  %rows = scalar.constant 8 : i32
+  %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+  kernel.launch @rms_norm_g128[%programs](%input, %output, %weight, %rsigma, %q, %scales, %stride, %stride, %rows, %epsilon, %global_scratch, %profile_scratch) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, f32, buffer, buffer)
+  command.return
+}

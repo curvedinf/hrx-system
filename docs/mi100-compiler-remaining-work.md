@@ -1377,11 +1377,29 @@ so the unified attention's adoption includes quantizing the cache.
   which the row and the scales inherit; the tolerance is 2^-16. With the
   code tolerance removed, seven of eight trials differ by one code. With the
   declared storage removed every trial fails, and a reference wrong by one
-  part in 127 fails every trial. What remains before an int8-aiter kernel
-  is packaged: the serving JIT's binding has not run on a device, the test
-  harness's has; and the served package needs the code object beside its
-  module, which the test module has through the build and `model.json` does
-  not yet list. Tests:
+  part in 127 fails every trial. The declared signature is checked where the
+  dispatch is recorded, against the image: a thirteenth argument, a 64-bit
+  row count where the kernel takes 32 bits and a buffer where it takes a
+  scalar are each refused on the MI100, where the host plan and the link take
+  the declaration at its word.
+
+  **The served package declares its code objects.** A deployment document
+  lists them in `definition.code_objects` beside `sources`, and a card's
+  providers list them as `data`. A catalog opens each as it is built, so one
+  missing or empty fails the model before the first request; a request binds
+  only a declared code object, from the bytes read then, and those bytes join
+  the compilation generation's identity, so a replaced code object is a new
+  generation rather than a stale stage. They are declared rather than
+  discovered because the served `model.loombc` carries ops of dialects the
+  JIT context does not register, `llm` and `mistral5`, in functions it never
+  materializes: a catalog cannot read its modules to learn which code objects
+  they name. On the MI100 the serving JIT binds the fork's kernel through a
+  catalog over a package that declares its code object, dispatches it with
+  eight bindings and matches a reference in double precision, floats within
+  2^-16 relative and codes within one; a module naming an undeclared code
+  object is refused at its binding, and a declared code object the package
+  lacks fails the catalog. What remains: no served model names an external
+  kernel, so `ep4r46` declares none; a model region must adopt one. Tests:
   `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
   `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
@@ -1397,7 +1415,16 @@ so the unified attention's adoption includes quantizing the cache.
   `//tools/mi100:aiter_code_object_test` (the bytes against their digest,
   the record against the bytes, and the declaration and the stamping
   against the record),
-  `//loom/src/loom/runtime/command:program_test`.
+  `//loom/src/loom/runtime/command:program_test`,
+  `//loom/src/loom/runtime/program:source_index_test` (declared bytes join
+  the identity; missing and empty fail the index),
+  `//loom/src/loom/runtime/program:sources_test` (the clone owns them; a
+  resolved card declares its providers' data),
+  `//loom/src/loom/serve/server:configuration_test`
+  (`DeclaredCodeObjectsAreOwnedBesideTheSources`),
+  `//loom/src/loom/tooling/target/amdgpu/serve:jit_test` (`JitExternTest`;
+  device; the catalog's binding of the fork's kernel and its two refusals),
+  `//tools/mi100:served_experiment_test` (`input_hashes`).
 - [ ] An independent numerical oracle for every adopted kernel.
   The first is the reference of `extern_aiter_norm_test`: written in Loom's
   own arithmetic from the fork's definition of `rms_norm_g128`, run on the

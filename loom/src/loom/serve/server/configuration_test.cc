@@ -235,6 +235,38 @@ TEST_F(ConfigurationTest, OwnsAuthoredPathsAndBaseSeparately) {
   EXPECT_EQ(model_.sources.values, nullptr);
 }
 
+// The code objects of a deployment's external kernels are declared beside its
+// providers, and owned as they are.
+TEST_F(ConfigurationTest, DeclaredCodeObjectsAreOwnedBesideTheSources) {
+  IREE_ASSERT_OK(Parse(Text(
+      R"(,"code_objects":["rms_norm_g128_fp32.co","kernels/norm.co"])")));
+  ASSERT_EQ(model_.sources.code_object_count, 2u);
+  EXPECT_EQ(String(model_.sources.code_objects[1]), "kernels/norm.co");
+  loom_serve_model_configuration_deinitialize(&model_);
+  EXPECT_EQ(model_.sources.code_objects, nullptr);
+  // Absent, a declaration owns none.
+  IREE_ASSERT_OK(Parse(Text()));
+  EXPECT_EQ(model_.sources.code_object_count, 0u);
+  EXPECT_EQ(model_.sources.code_objects, nullptr);
+}
+
+TEST_F(ConfigurationTest, DeclaredCodeObjectsAreNonemptyPaths) {
+  for (const char* field : {R"(,"code_objects":["norm.co",""])",
+                            R"(,"code_objects":[7])"}) {
+    SCOPED_TRACE(field);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse(Text(field)));
+  }
+}
+
+// A card's providers declare their auxiliary files themselves.
+TEST_F(ConfigurationTest, CardReferenceRejectsDeclaredCodeObjects) {
+  const std::string prefix =
+      R"({"name":"chat","model":{"path":"model.json"},)"
+      R"("definition":{"kind":"text"})";
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Parse(prefix + R"(,"code_objects":["norm.co"]}})"));
+}
+
 TEST_F(ConfigurationTest, SpeechOwnsAssetsAndSourceOptions) {
   IREE_ASSERT_OK(Parse(Document(
       "speech",

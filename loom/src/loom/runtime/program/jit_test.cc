@@ -7,14 +7,19 @@
 #include "loom/runtime/program/jit.h"
 
 #include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <thread>
+#include <vector>
 
 #include "iree/base/internal/arena.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/runtime/program/jit_cache.h"
+#include "loom/runtime/testing/device.h"
 #include "loom/runtime/testing/jit.h"
 #if defined(__linux__)
 #include "loom/runtime/testing/stalled_stderr.h"
@@ -307,6 +312,218 @@ TEST_P(JitTest, MixedArgumentsSurviveRecordingScratchReuseAndTrim) {
   for (size_t i = 3; i < output_.size(); ++i) {
     EXPECT_EQ(output_[i], input_[i]);
   }
+}
+
+std::string StatusToStringAndFree(iree_status_t status) {
+  iree_allocator_t allocator = iree_allocator_system();
+  char* buffer = nullptr;
+  iree_host_size_t buffer_length = 0;
+  std::string result = iree_status_code_string(iree_status_code(status));
+  if (iree_status_to_string(status, &allocator, &buffer, &buffer_length)) {
+    result.assign(buffer, buffer_length);
+    iree_allocator_free(allocator, buffer);
+  }
+  iree_status_free(status);
+  return result;
+}
+
+// An external kernel in the package of testdata/jit/extern.loom: a module
+// naming a code object that the package carries beside it. The kernel is the
+// int8-aiter fork's rms_norm_g128 as Triton compiled it for gfx908.
+class JitExternTest : public JitTest {
+ protected:
+  // Replaces the fixture's catalog with one over that package, declaring
+  // |code_objects|. The module is the package's one provider.
+  iree_status_t OpenPackage(
+      std::initializer_list<iree_string_view_t> code_objects) {
+    loom_runtime_jit_release(jit_);
+    jit_ = nullptr;
+    const iree_string_view_t providers[] = {IREE_SV("extern.loom")};
+    const loom_runtime_sources_t sources = {
+        .base_directory = iree_make_cstring_view(directory_.c_str()),
+        .count = IREE_ARRAYSIZE(providers),
+        .values = providers,
+        .code_object_count = code_objects.size(),
+        .code_objects = code_objects.begin(),
+    };
+    return loom_runtime_jit_create(
+        device_, dispatch_, loom_runtime_device_host(device_owner_),
+        &sources, nullptr, /*disabled_passes=*/nullptr, &compilation_,
+        host_allocator_, &jit_);
+  }
+
+  // Compiles the command of the module without recording it; the caller
+  // reads the outcome of the binding.
+  iree_status_t CompileCommand() {
+    const loomc_config_options_t config = {
+        nullptr, 0, {}, LOOMC_CONFIG_POLICY_FLAG_REQUIRE_RESOLVED};
+    loom_runtime_test_compilation_t job;
+    job.jit = jit_;
+    job.root = IREE_SV("rms_norm_command");
+    job.config = &config;
+    job.Start(
+        loom_runtime_host_executor(loom_runtime_device_host(device_owner_)));
+    loom_runtime_jit_stage_t* stage = nullptr;
+    const iree_status_t status = job.Await(&stage);
+    loom_runtime_jit_stage_free(stage);
+    return status;
+  }
+};
+
+// The package declares the code object its kernel names, the catalog opens
+// it, and a request binds the kernel to those bytes instead of compiling.
+// The command's eight bindings follow its launch signature.
+TEST_P(JitExternTest, DeclaredCodeObjectBindsAndRuns) {
+  if (!iree_string_view_equal(loom_runtime_test_device()->driver_name,
+                              IREE_SV("amdgpu"))) {
+    GTEST_SKIP() << "the code object is gfx908 code";
+  }
+  IREE_ASSERT_OK(OpenPackage({IREE_SV("rms_norm_g128_fp32.co")}));
+  IREE_ASSERT_OK(Compile(nullptr, 0, IREE_SV("rms_norm_command")));
+
+  // Eight rows of 4,096 in one buffer, each role at its own 4 KiB-aligned
+  // range and in binding order.
+  constexpr int32_t kRows = 8;
+  constexpr int32_t kColumns = 4096;
+  constexpr uint32_t kAlign = 4096;
+  const auto aligned = [](uint32_t bytes) {
+    return (bytes + kAlign - 1) / kAlign * kAlign;
+  };
+  constexpr uint32_t kRowBytes = kColumns * 4;
+  const uint32_t kInput = 0;
+  const uint32_t kOutput = kInput + aligned(kRows * kRowBytes);
+  const uint32_t kWeight = kOutput + aligned(kRows * kRowBytes);
+  const uint32_t kRsigma = kWeight + aligned(kRowBytes);
+  const uint32_t kQ = kRsigma + kAlign;
+  const uint32_t kScales = kQ + aligned(kRows * kColumns);
+  const uint32_t kGlobalScratch = kScales + aligned(kRows * 32 * 4);
+  const uint32_t kProfileScratch = kGlobalScratch + kAlign;
+  const uint32_t kBytes = kProfileScratch + kAlign;
+  std::vector<uint8_t> host(kBytes, 0);
+  auto* input = reinterpret_cast<float*>(host.data() + kInput);
+  auto* weight = reinterpret_cast<float*>(host.data() + kWeight);
+  for (int32_t i = 0; i < kRows * kColumns; ++i) {
+    input[i] = 0.25f * static_cast<float>(i % 997) - 124.0f;
+  }
+  for (int32_t i = 0; i < kColumns; ++i) {
+    weight[i] = 0.5f + 0.01f * static_cast<float>(i % 257);
+  }
+  // The reference in double precision from the fork's definition: the
+  // reciprocal square root of the mean square, the weighted row, and for
+  // each group of 128 the largest magnitude over 127 and rounded quotients.
+  constexpr double kEpsilon = 9.9999999999999995e-07;
+  std::vector<double> reference(kRows * kColumns);
+  std::vector<double> factors(kRows);
+  std::vector<double> scales(kRows * (kColumns / 128));
+  std::vector<double> codes(kRows * kColumns);
+  for (int32_t row = 0; row < kRows; ++row) {
+    double sum = 0.0;
+    for (int32_t col = 0; col < kColumns; ++col) {
+      sum += input[row * kColumns + col] * input[row * kColumns + col];
+    }
+    factors[row] = 1.0 / std::sqrt(sum / kColumns + kEpsilon);
+    for (int32_t col = 0; col < kColumns; ++col) {
+      reference[row * kColumns + col] = input[row * kColumns + col] *
+                                        factors[row] * weight[col];
+    }
+    for (int32_t group = 0; group < kColumns / 128; ++group) {
+      double largest = 0.0;
+      for (int32_t k = 0; k < 128; ++k) {
+        largest = std::max(
+            largest, std::abs(reference[row * kColumns + group * 128 + k]));
+      }
+      const double scale = std::max(largest / 127.0, 1e-30);
+      scales[row * (kColumns / 128) + group] = scale;
+      for (int32_t k = 0; k < 128; ++k) {
+        codes[row * kColumns + group * 128 + k] =
+            std::nearbyint(reference[row * kColumns + group * 128 + k] /
+                           scale);
+      }
+    }
+  }
+
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      loom_runtime_pool_storage(storage_owner_),
+      iree_hal_make_pool_reservation_request(kBytes, 0),
+      iree_infinite_timeout(), &buffer_));
+  const iree_hal_transfer_region_t whole = {kBytes, 1, 1};
+  const iree_hal_transfer_operation_t upload = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload = {host.data(), buffer_, 0, &whole}};
+  uint64_t completion = 0;
+  IREE_ASSERT_OK(
+      loom_runtime_execution_transfer(execution_, 1, &upload, &completion));
+  const uint32_t ranges[8][2] = {
+      {kInput, uint32_t(kRows * kRowBytes)},
+      {kOutput, uint32_t(kRows * kRowBytes)},
+      {kWeight, kRowBytes},
+      {kRsigma, uint32_t(kRows * 4)},
+      {kQ, uint32_t(kRows * kColumns)},
+      {kScales, uint32_t(kRows * 32 * 4)},
+      {kGlobalScratch, 16},
+      {kProfileScratch, 16},
+  };
+  iree_hal_buffer_binding_t bindings[8] = {};
+  for (size_t i = 0; i < 8; ++i) {
+    bindings[i] = {buffer_, ranges[i][0], ranges[i][1]};
+  }
+  const iree_hal_buffer_binding_table_t table = {8, bindings};
+  IREE_ASSERT_OK(loom_runtime_execution_execute(execution_, commands_[0],
+                                                table, &completion));
+  // Transfers are accepted, not completed: the upload's source stays intact
+  // and the download lands in memory of its own.
+  std::vector<uint8_t> result(kBytes, 0xA5);
+  const iree_hal_transfer_operation_t download = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download = {buffer_, 0, result.data(), &whole}};
+  IREE_ASSERT_OK(
+      loom_runtime_execution_feedback(execution_, 1, &download, &completion));
+  IREE_ASSERT_OK(loom_runtime_execution_feedback_wait(execution_, completion));
+
+  // A code can differ by one where a quotient lies within the reduction's
+  // rounding of a boundary; each float output by a relative 2^-16.
+  constexpr double kRelative = 1.52587890625e-05;
+  auto close = [&](double actual, double expected) {
+    return std::abs(actual - expected) <= kRelative * std::abs(expected);
+  };
+  const auto* rsigma = reinterpret_cast<const float*>(result.data() + kRsigma);
+  const auto* output = reinterpret_cast<const float*>(result.data() + kOutput);
+  const auto* quantized = reinterpret_cast<const int8_t*>(result.data() + kQ);
+  const auto* scale = reinterpret_cast<const float*>(result.data() + kScales);
+  for (int32_t row = 0; row < kRows; ++row) {
+    EXPECT_TRUE(close(rsigma[row], factors[row]))
+        << "rsigma of row " << row << ": " << rsigma[row]
+        << " against " << factors[row];
+  }
+  for (int32_t i = 0; i < kRows * kColumns; ++i) {
+    ASSERT_TRUE(close(output[i], reference[i]))
+        << "output " << i << ": " << output[i] << " against " << reference[i];
+    ASSERT_LE(std::abs(quantized[i] - codes[i]), 1.0)
+        << "code " << i << ": " << (int)quantized[i] << " against " << codes[i];
+  }
+  for (int32_t i = 0; i < kRows * (kColumns / 128); ++i) {
+    ASSERT_TRUE(close(scale[i], scales[i]))
+        << "scale " << i << ": " << scale[i] << " against " << scales[i];
+  }
+}
+
+// The module names a code object the package does not declare: the catalog
+// builds, and the request is refused at its binding, naming the kernel.
+TEST_P(JitExternTest, AnUndeclaredCodeObjectIsNotBound) {
+  IREE_ASSERT_OK(OpenPackage({}));
+  EXPECT_THAT(StatusToStringAndFree(CompileCommand()),
+              testing::HasSubstr(
+                  "kernel '@rms_norm_g128' names code object "
+                  "'rms_norm_g128_fp32.co', which the package does not "
+                  "declare"));
+}
+
+// A declared code object that the package does not carry fails the catalog
+// as it is built, before any request.
+TEST_P(JitExternTest, AMissingDeclaredCodeObjectFailsTheCatalog) {
+  EXPECT_THAT(StatusToStringAndFree(OpenPackage({IREE_SV("absent.co")})),
+              testing::HasSubstr("declared code object 'absent.co'"));
+  EXPECT_EQ(jit_, nullptr);
 }
 
 class JitCacheTest : public JitTest {
@@ -1088,5 +1305,6 @@ TEST_P(JitReadinessTest, IndependentCompletionDoesNotWaitForEarlierProduct) {
 INSTANTIATE_TEST_SUITE_P(SharedWorkers, JitReadinessTest, ::testing::Values(1));
 
 INSTANTIATE_TEST_SUITE_P(SharedWorkers, JitTest, ::testing::Values(1, 4));
+INSTANTIATE_TEST_SUITE_P(SharedWorkers, JitExternTest, ::testing::Values(1, 4));
 
 }  // namespace

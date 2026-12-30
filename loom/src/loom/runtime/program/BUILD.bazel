@@ -32,6 +32,7 @@ exports_files(
         "testdata/jit/config.loom",
         "testdata/jit/control.loom",
         "testdata/jit/elastic_bounds.loom",
+        "testdata/jit/extern.loom",
         "testdata/jit/preparation.loom",
         "testdata/jit/stage.loom",
         "testdata/jit/vm_helpers.loom",
@@ -214,6 +215,42 @@ loom_cc_library(
     ],
 )
 
+# The code object of the external kernel in testdata/jit/extern.loom: the
+# int8-aiter fork's rms_norm_g128, stamped with the workgroup size it was
+# compiled for. Checked in as Triton's output; only the stamping runs here, so
+# no device toolchain is needed.
+genrule(
+    name = "extern_code_object",
+    srcs = ["//tools/mi100/testdata/aiter:rms_norm_g128_fp32.hsaco"],
+    outs = ["testdata/jit/rms_norm_g128_fp32.co"],
+    cmd = "$(location //tools/mi100:stamp_code_object_tool) $(location //tools/mi100/testdata/aiter:rms_norm_g128_fp32.hsaco) $@ --kernel _rms_norm_g128 --workgroup-size 256,1,1 > /dev/null",
+    testonly = True,
+    tools = ["//tools/mi100:stamp_code_object_tool"],
+)
+
+# No device: a source index is built from a context and a package directory.
+loom_cc_test(
+    name = "source_index_test",
+    srcs = ["source_index_test.cc"],
+    args = [
+        "--extern_module=$(rootpath :testdata/jit/extern.loom)",
+        "--extern_code_object=$(rootpath :extern_code_object)",
+    ],
+    data = [
+        "testdata/jit/extern.loom",
+        ":extern_code_object",
+    ],
+    deps = [
+        ":source_index",
+        ":sources",
+        "//loom/binding/c:loomc",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_test(
     name = "package_test",
     srcs = ["package_test.cc"],
@@ -324,6 +361,10 @@ loom_cc_library(
         "jit_reuse_test.cc",
         "jit_test.cc",
     ],
+    data = [
+        "testdata/jit/extern.loom",
+        ":extern_code_object",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":executable",
@@ -331,6 +372,7 @@ loom_cc_library(
         "//loom/binding/c:loomc",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:jit",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",

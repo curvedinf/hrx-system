@@ -114,8 +114,12 @@ struct loom_runtime_jit_t {
   // Frozen source providers, shared across all shape specializations.
   loomc_link_index_t* index;
   // Retained copy of the sources, kept so an external kernel's code object
-  // can be opened on a compiler worker when its request is bound.
+  // can be found when its request is bound.
   loom_runtime_sources_t* sources;
+  // The declared code objects, opened once at creation and parallel to
+  // sources->code_objects: the bytes the source identity holds, and the only
+  // ones a request binds.
+  loomc_source_t** code_objects;
   // Concurrent command compiler retaining native source preparations.
   loomc_cmd_compiler_t* command_compiler;
   // Immutable linker for direct kernel roots in the shared source catalog.
@@ -398,6 +402,11 @@ static void loom_runtime_jit_destroy(loom_runtime_jit_t* jit) {
   loomc_cmd_compiler_release(jit->command_compiler);
   loomc_link_index_release(jit->index);
   loomc_linker_release(jit->linker);
+  for (iree_host_size_t i = 0;
+       jit->code_objects && i < jit->sources->code_object_count; ++i) {
+    loomc_source_release(jit->code_objects[i]);
+  }
+  iree_allocator_free(jit->host_allocator, jit->code_objects);
   loom_runtime_sources_free(jit->sources, jit->host_allocator);
   loom_runtime_jit_compiler_deinitialize(&jit->kernel);
   iree_hal_queue_release(jit->dispatch);
@@ -480,6 +489,7 @@ static iree_status_t loom_runtime_jit_create_impl(
   jit->host_allocator = host_allocator;
   jit->publication = NULL;
   jit->generation = NULL;
+  jit->code_objects = NULL;
   iree_status_t status = loom_runtime_jit_publication_create(
       report, host_allocator, &jit->publication);
   if (!iree_status_is_ok(status)) {
@@ -575,6 +585,21 @@ static iree_status_t loom_runtime_jit_create_impl(
   if (iree_status_is_ok(status)) {
     status = loom_runtime_sources_clone(sources, host_allocator,
                                         &jit->sources);
+  }
+  if (iree_status_is_ok(status)) {
+    // The source index has opened and checked each of these already.
+    const iree_host_size_t count = jit->sources->code_object_count;
+    status = count ? iree_allocator_malloc_array(
+                         host_allocator, count, sizeof(*jit->code_objects),
+                         (void**)&jit->code_objects)
+                   : iree_ok_status();
+    for (iree_host_size_t i = 0;
+         iree_status_is_ok(status) && i < count; ++i) {
+      jit->code_objects[i] = NULL;
+      status = loom_runtime_sources_open(
+          jit->sources, jit->sources->code_objects[i], host_allocator,
+          &jit->code_objects[i]);
+    }
   }
   if (iree_status_is_ok(status)) {
     jit->compilation.host = host;
@@ -1327,27 +1352,37 @@ static void loom_runtime_jit_artifact_ready(
 
 // Binds the product of an external kernel: the image is the bytes of the code
 // object its definition names, and the root is the entry symbol within it.
-// Nothing is compiled. The bytes are copied into the artifact's storage, since
-// the opened source is released here.
+// Nothing is compiled. Only a code object the package declares is bound, from
+// the bytes opened at creation, which are the ones the source identity holds;
+// the bytes are copied into the artifact's storage.
 static iree_status_t loom_runtime_jit_bind_code_object(
-    loom_runtime_jit_t* jit, loomc_string_view_t locator,
-    loomc_string_view_t symbol, loom_runtime_native_result_t* output) {
+    loom_runtime_jit_t* jit, loomc_string_view_t root,
+    loomc_string_view_t locator, loomc_string_view_t symbol,
+    loom_runtime_native_result_t* output) {
   IREE_ASSERT_EQ(output->root_count, 1u);
+  const iree_string_view_t declared_locator =
+      iree_string_view_from_loomc(locator);
+  const loomc_source_t* source = NULL;
+  for (iree_host_size_t i = 0; i < jit->sources->code_object_count; ++i) {
+    if (iree_string_view_equal(jit->sources->code_objects[i],
+                               declared_locator)) {
+      source = jit->code_objects[i];
+      break;
+    }
+  }
+  if (!source) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "kernel '@%.*s' names code object '%.*s', which the package does not "
+        "declare",
+        (int)root.size, root.data, (int)locator.size, locator.data);
+  }
   const iree_allocator_t artifact_allocator =
       loom_runtime_native_domain_allocator(jit->native_domain);
-  loomc_source_t* source = NULL;
-  IREE_RETURN_IF_ERROR(loom_runtime_sources_open(
-      jit->sources, iree_string_view_from_loomc(locator), jit->host_allocator,
-      &source));
   const loomc_byte_span_t contents = loomc_source_contents(source);
   iree_byte_span_t copy = {NULL, 0};
-  iree_status_t status =
-      contents.data_length == 0
-          ? iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                             "code object '%.*s' is empty",
-                             (int)locator.size, locator.data)
-          : iree_allocator_malloc(artifact_allocator, contents.data_length,
-                                  (void**)&copy.data);
+  iree_status_t status = iree_allocator_malloc(
+      artifact_allocator, contents.data_length, (void**)&copy.data);
   if (iree_status_is_ok(status)) {
     copy.data_length = contents.data_length;
     memcpy((void*)copy.data, contents.data, contents.data_length);
@@ -1365,7 +1400,6 @@ static iree_status_t loom_runtime_jit_bind_code_object(
   if (!iree_status_is_ok(status)) {
     iree_allocator_free(artifact_allocator, (void*)copy.data);
   }
-  loomc_source_release(source);
   return status;
 }
 
@@ -1405,7 +1439,7 @@ static iree_status_t loom_runtime_jit_compile_request(
     if (loomc_module_try_lookup_function(module, roots[0], &function) &&
         loomc_module_function_try_get_code_object(
             module, function.function_ordinal, &code_object, &code_symbol)) {
-      status = loom_runtime_jit_bind_code_object(jit, code_object,
+      status = loom_runtime_jit_bind_code_object(jit, roots[0], code_object,
                                                  code_symbol, output);
       loomc_module_release(module);
       iree_allocator_free(jit->host_allocator, roots);

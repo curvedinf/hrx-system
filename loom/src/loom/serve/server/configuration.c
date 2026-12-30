@@ -253,6 +253,30 @@ static iree_status_t loom_serve_model_configuration_source(
       &((iree_string_view_t*)model->sources.values)[index]);
 }
 
+// Counts the code objects a definition declares.
+static iree_status_t loom_serve_model_configuration_code_object_count(
+    void* self, iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  if (type != IREE_JSON_VALUE_TYPE_STRING || !value.size) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "code_objects must contain nonempty path strings");
+  }
+  *(iree_host_size_t*)self = index + 1;
+  return iree_ok_status();
+}
+
+// Retains one declared code object path.
+static iree_status_t loom_serve_model_configuration_code_object(
+    void* self, iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  loom_serve_model_configuration_t* model = self;
+  loom_serve_model_configuration_field_t field = {"code_objects", type, value};
+  return loom_serve_model_configuration_string(
+      &field, model->host_allocator,
+      &((iree_string_view_t*)model->sources.code_objects)[index]);
+}
+
 typedef enum loom_serve_model_definition_field_e {
   DEFINITION_KIND,
   DEFINITION_PREPARE,
@@ -277,6 +301,7 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_ASSETS,
   DEFINITION_OPTIONS,
   DEFINITION_SOURCES,
+  DEFINITION_CODE_OBJECTS,
   DEFINITION_SESSION_CACHE_CAPACITY,
   DEFINITION_ADMISSION_OVERTAKES,
   DEFINITION_PREFIX_CACHE_CAPACITY,
@@ -474,6 +499,7 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                       (1u << LOOM_SERVICE_KIND_ACTIVITY)},
       [DEFINITION_OPTIONS] = {"options", IREE_JSON_VALUE_TYPE_OBJECT},
       [DEFINITION_SOURCES] = {"sources", IREE_JSON_VALUE_TYPE_ARRAY},
+      [DEFINITION_CODE_OBJECTS] = {"code_objects", IREE_JSON_VALUE_TYPE_ARRAY},
       [DEFINITION_SESSION_CACHE_CAPACITY] = {"session_cache_capacity",
                                              IREE_JSON_VALUE_TYPE_NUMBER,
                                              .kinds = retained_kinds},
@@ -605,10 +631,11 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
     }
   }
   if (card) {
-    const int facts[] = {DEFINITION_PREPARE,    DEFINITION_CONTROL,
-                         DEFINITION_SOURCES,    DEFINITION_WEIGHTS,
-                         DEFINITION_TOKENIZER,  DEFINITION_ASSETS,
-                         DEFINITION_CHECKPOINT, DEFINITION_ADAPTER};
+    const int facts[] = {DEFINITION_PREPARE,     DEFINITION_CONTROL,
+                         DEFINITION_SOURCES,     DEFINITION_CODE_OBJECTS,
+                         DEFINITION_WEIGHTS,     DEFINITION_TOKENIZER,
+                         DEFINITION_ASSETS,      DEFINITION_CHECKPOINT,
+                         DEFINITION_ADAPTER};
     for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(facts); ++i) {
       if (fields[facts[i]].value.data) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -634,6 +661,21 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
     IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
         fields[DEFINITION_SOURCES].value, loom_serve_model_configuration_source,
         model));
+    if (fields[DEFINITION_CODE_OBJECTS].value.data) {
+      IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+          fields[DEFINITION_CODE_OBJECTS].value,
+          loom_serve_model_configuration_code_object_count,
+          &model->sources.code_object_count));
+      if (model->sources.code_object_count) {
+        IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+            host_allocator, model->sources.code_object_count,
+            sizeof(*model->sources.code_objects),
+            (void**)&model->sources.code_objects));
+        IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+            fields[DEFINITION_CODE_OBJECTS].value,
+            loom_serve_model_configuration_code_object, model));
+      }
+    }
   }
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_PENDING_REQUESTS], 1, IREE_HOST_SIZE_MAX,
@@ -692,6 +734,13 @@ void loom_serve_model_configuration_deinitialize(
       iree_allocator_free(host_allocator, (void*)model->sources.values[i].data);
     }
     iree_allocator_free(host_allocator, (void*)model->sources.values);
+    for (iree_host_size_t i = 0;
+         model->sources.code_objects && i < model->sources.code_object_count;
+         ++i) {
+      iree_allocator_free(host_allocator,
+                          (void*)model->sources.code_objects[i].data);
+    }
+    iree_allocator_free(host_allocator, (void*)model->sources.code_objects);
     iree_allocator_free(host_allocator,
                         (void*)model->sources.reference.path.data);
     iree_allocator_free(host_allocator,
