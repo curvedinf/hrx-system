@@ -29,6 +29,10 @@ typedef struct loom_cmd_program_tables_t {
   const loom_cmd_program_launch_binding_t* launch_bindings;
   // Number of entries in |launch_bindings|.
   uint32_t launch_binding_count;
+  // Launch facts by executable-entry index; exactly |requirements.entry_count|
+  // rows. NULL declares no facts for any entry, which leaves every size to
+  // the executable's own reflection and provides no workgroup storage.
+  const loom_cmd_program_entry_fact_t* entry_facts;
   // Buffer ranges used by fills, copies, and indirect launch counts.
   const loom_cmd_program_buffer_ref_t* buffer_refs;
   // Number of entries in |buffer_refs|.

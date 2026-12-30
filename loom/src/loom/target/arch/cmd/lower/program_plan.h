@@ -36,6 +36,12 @@ typedef struct loom_cleanup_pattern_provider_set_t
 typedef struct loom_cmd_entry_requirement_t {
   // Configured entry declaration owned by the plan's root module.
   const loom_op_t* declaration_op;
+  // Workgroup size the entry's kernel declares, or zeros when the executable's
+  // own reflection supplies it.
+  loom_target_workgroup_size_t workgroup_size;
+  // Workgroup-local storage the entry's kernel requires per workgroup beyond
+  // its code object's fixed storage, in bytes.
+  uint32_t workgroup_storage_bytes;
 } loom_cmd_entry_requirement_t;
 
 // Source representation behind one command-plan kernel request.

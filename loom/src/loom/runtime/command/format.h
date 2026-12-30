@@ -26,7 +26,7 @@ extern "C" {
 
 enum {
   LOOM_CMD_PROGRAM_FORMAT_MAGIC_LENGTH = 8,
-  LOOM_CMD_PROGRAM_FORMAT_VERSION = 3,
+  LOOM_CMD_PROGRAM_FORMAT_VERSION = 4,
 
   LOOM_CMD_PROGRAM_HEADER_MAGIC_OFFSET = 0,
   LOOM_CMD_PROGRAM_HEADER_VERSION_OFFSET = 8,
@@ -58,7 +58,16 @@ enum {
   LOOM_CMD_PROGRAM_HEADER_TRANSIENT_MINIMUM_ALIGNMENT_OFFSET = 112,
   LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_COUNT_OFFSET = 120,
   LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_TABLE_OFFSET = 124,
-  LOOM_CMD_PROGRAM_HEADER_SIZE = 128,
+  LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET = 128,
+  LOOM_CMD_PROGRAM_HEADER_SIZE = 132,
+
+  LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_X_OFFSET = 0,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Y_OFFSET = 2,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Z_OFFSET = 4,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_RESERVED_OFFSET = 6,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_STORAGE_BYTES_OFFSET = 8,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_RESERVED_2_OFFSET = 12,
+  LOOM_CMD_PROGRAM_ENTRY_FACT_SIZE = 16,
 
   LOOM_CMD_PROGRAM_LAUNCH_BINDING_ROLE_OFFSET = 0,
   LOOM_CMD_PROGRAM_LAUNCH_BINDING_ROOT_INDEX_OFFSET = 4,
@@ -104,10 +113,27 @@ enum {
   LOOM_CMD_PROGRAM_PARAMETER_SIZE = 40,
 };
 
+// Launch facts of one executable entry, as its kernel definition declares
+// them. The workgroup size is used by every dispatch of the entry when
+// nonzero; zero leaves the size to the executable's own reflection. The
+// workgroup storage is what the kernel requires per workgroup beyond the
+// bytes its code object fixes, which a dispatch provides as dynamic local
+// memory. Both are zero for an entry that declares neither.
+typedef struct loom_cmd_program_entry_fact_t {
+  // Workgroup size per dimension, or zeros.
+  uint16_t workgroup_size[3];
+  uint16_t reserved;
+  // Dynamic workgroup-local storage in bytes.
+  uint32_t workgroup_storage_bytes;
+  uint32_t reserved_2;
+} loom_cmd_program_entry_fact_t;
+
 // Canonical byte offsets derived from artifact table counts.
 typedef struct loom_cmd_program_format_layout_t {
   // First byte of the source launch-binding placement table.
   uint32_t launch_binding_offset;
+  // First byte of the per-entry launch-facts table.
+  uint32_t entry_fact_offset;
   // First byte of the operational buffer-range table.
   uint32_t buffer_ref_offset;
   // First byte of the executable-entry schema table.
@@ -130,7 +156,8 @@ typedef struct loom_cmd_program_format_layout_t {
 
 // Calculates the canonical table layout for one program artifact.
 iree_status_t loom_cmd_program_format_calculate_layout(
-    uint32_t launch_binding_count, uint32_t buffer_ref_count,
+    uint32_t launch_binding_count, uint32_t entry_fact_count,
+    uint32_t buffer_ref_count,
     uint32_t entry_schema_count, uint32_t entry_schema_kind_count,
     uint32_t argument_data_length, uint32_t command_count,
     uint32_t parameter_root_count, uint32_t parameter_count,

@@ -10,6 +10,15 @@ kernel.extern code_object("extern_scale_rows.co") code_symbol("scale_rows") @sca
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %rows: i32)
 
+// The same shape in HIP, staged through dynamic workgroup storage. The code
+// object fixes no local storage; the definition declares the 256 floats the
+// kernel needs and each dispatch provides them.
+kernel.extern code_object("extern_scale_rows_shared.co") code_symbol("scale_rows_shared") workgroup_storage_bytes(1024) @scale_shared(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
 command.def public @scale_command() launch(%input: buffer, %output: buffer) {
   %rows = index.constant 64 : index
   %count = scalar.constant 64 : i32
@@ -36,6 +45,51 @@ func.def @expected_scale(%input: buffer, %output: buffer) {
     }
   }
   func.return
+}
+
+command.def public @scale_shared_command() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %count = scalar.constant 64 : i32
+  kernel.launch @scale_shared[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+
+// Each element is twice the value one column to its right in the same row,
+// wrapping at the row's end.
+func.def @expected_scale_shared(%input: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c255 = index.constant 255 : index
+  %c256 = index.constant 256 : index
+  %two = scalar.constant 2.0 : f32
+  %in = buffer.view %input[%zero] : buffer -> view<16384xf32>
+  %out = buffer.view %output[%zero] : buffer -> view<16384xf32>
+  scf.for %i = [%c0 to %c64 step %c1] {
+    %row = index.mul %i, %c256 : index
+    scf.for %j = [%c0 to %c256 step %c1] {
+      %element = index.add %row, %j : index
+      %next = index.add %j, %c1 : index
+      %wrapped = index.rem %next, %c256 : index
+      %neighbour = index.add %row, %wrapped : index
+      %v = view.load %in[%neighbour] : view<16384xf32> -> f32
+      %d = scalar.mulf %v, %two : f32
+      view.store %d, %out[%element] : f32, view<16384xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @extern_scale_shared_execution {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(1.0) step(1.0) period(13) : tensor<16384xf32>
+    %output = check.generate.fill value(-1.0) : tensor<16384xf32>
+    check.compare<@scale_shared_command, @expected_scale_shared>(%input, %output) : (tensor<16384xf32>, tensor<16384xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<16384xf32>
+    }
+  }
+  check.return
 }
 
 check.scenario @extern_scale_execution {

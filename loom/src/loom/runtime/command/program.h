@@ -11,6 +11,7 @@
 
 #include "iree/base/api.h"
 #include "loom/runtime/command/dependency.h"
+#include "loom/runtime/command/format.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -240,6 +241,8 @@ typedef struct loom_cmd_program_t {
   loom_cmd_program_requirements_t requirements;
   // Authored launch buffers in source signature order.
   loom_cmd_program_table_t launch_bindings;
+  // Launch facts by executable-entry index; one row per entry.
+  loom_cmd_program_table_t entry_facts;
   // Buffer ranges used by fills, copies, and indirect launch counts.
   loom_cmd_program_table_t buffer_refs;
   // Executable-entry logical argument schemas.
@@ -301,6 +304,10 @@ loom_cmd_program_buffer_ref_t loom_cmd_program_buffer_ref_at(
     const loom_cmd_program_t* program, uint32_t index);
 
 // Returns one validated executable-entry logical argument schema.
+// Launch facts declared for executable entry |index|.
+loom_cmd_program_entry_fact_t loom_cmd_program_entry_fact_at(
+    const loom_cmd_program_t* program, uint32_t index);
+
 loom_cmd_program_entry_schema_t loom_cmd_program_entry_schema_at(
     const loom_cmd_program_t* program, uint32_t index);
 

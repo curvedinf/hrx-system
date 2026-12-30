@@ -605,6 +605,7 @@ class KernelBuilder(DialectBuilder):
         export_linkage: str | None = ...,
         code_object: str,
         code_symbol: str,
+        workgroup_storage_bytes: int | None = ...,
         callee: str,
         config_args: Sequence[tuple[str, Type]] = ...,
         requires: Any | None = ...,

@@ -1332,19 +1332,32 @@ so the unified attention's adoption includes quantizing the cache.
   the locator it could not open. An external kernel is classified as an
   ordinary definition is in every link plan: projected at its launch under
   the requested-facets policy, whole as a root and in a whole-module link.
-  The kernel is compiled as the fork's kernels are, with an explicit launch
-  size and so no required workgroup size in its metadata — the Triton code
-  objects of the fork's unified attention and QSA sparse attention carry
-  only a maximum, and a dispatch that carries no size would launch one lane
-  per workgroup. The build stamps the size the `kernel.extern` declares
-  into the code object: `tools/mi100/stamp_code_object.py` rewrites the
-  AMDGPU metadata note and moves the note segment and section to it, which
-  is where the driver reads it, and refuses a kernel that declares a
-  different size. Two things remain before an int8-aiter kernel is
-  packaged. The serving JIT's binding has not run on a device; the test
-  harness's has. And the served package needs the code object beside its
-  module, which the test module has through the build and `model.json` does
-  not yet list. Tests:
+  **The launch facts travel with the dispatch.** A kernel compiled outside
+  Loom may reflect neither of the two facts a dispatch needs besides its
+  grid. The Triton code objects of the fork's unified attention and QSA
+  sparse attention for gfx908 carry only a maximum workgroup size, and a
+  dispatch that carries no size launches one lane per workgroup;
+  `tools/mi100/stamp_code_object.py` writes the size the `kernel.extern`
+  declares into the code object, moving the note segment and section the
+  driver reads, and refuses a kernel that declares a different size. The
+  second fact cannot be stamped: a Triton kernel takes its shared memory as
+  dynamic local storage, 4,096 bytes for the fork's `rms_norm_g128`, which
+  the dispatch provides. So a `kernel.extern` also declares
+  `workgroup_storage_bytes(N)`, and the command program carries per entry
+  the launch facts its kernel declares, the workgroup size and that
+  storage, in a table of format version 4; the recording of a dispatch
+  passes both to the HAL, as the direct launch path already did. Entries of
+  Loom's own kernels declare nothing and keep taking both from their
+  executable's reflection. On an MI100 a HIP kernel that stages its row
+  through dynamic shared memory — compiled without a size, stamped, declared
+  with 1,024 bytes of storage — doubles its neighbour's value through a
+  `kernel.extern` and matches a Loom reference bitwise in both trials; with
+  the declaration's storage removed the same module fails that scenario
+  alone, reading unallocated local memory. What remains before an
+  int8-aiter kernel is packaged: the serving JIT's binding has not run on a
+  device, the test harness's has; and the served package needs the code
+  object beside its module, which the test module has through the build and
+  `model.json` does not yet list. Tests:
   `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
   `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
@@ -1354,7 +1367,10 @@ so the unified attention's adoption includes quantizing the cache.
   `//loom/src/loom/transforms/kernel/test:extern_entry`,
   `//loom/src/loom/transforms/kernel/test:extern_execution_test` (device;
   needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`),
-  `//tools/mi100:stamp_code_object_test`.
+  `//tools/mi100:stamp_code_object_test`,
+  `//loom/src/loom/runtime/command:program_test`. A fork kernel is the next
+  step: `rms_norm_g128` needs 256 rows of 4,096, four warps and 4,096 bytes
+  of storage, and its compiled gfx908 code object is in the Triton cache.
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

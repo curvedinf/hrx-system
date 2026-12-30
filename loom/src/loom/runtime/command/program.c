@@ -48,6 +48,27 @@ loom_cmd_program_buffer_ref_t loom_cmd_program_buffer_ref_at(
       program->buffer_refs.data + index * LOOM_CMD_PROGRAM_BUFFER_REF_SIZE);
 }
 
+loom_cmd_program_entry_fact_t loom_cmd_program_entry_fact_at(
+    const loom_cmd_program_t* program, uint32_t index) {
+  IREE_ASSERT_ARGUMENT(program);
+  IREE_ASSERT_LT(index, program->entry_facts.count);
+  const uint8_t* record =
+      program->entry_facts.data + index * LOOM_CMD_PROGRAM_ENTRY_FACT_SIZE;
+  return (loom_cmd_program_entry_fact_t){
+      .workgroup_size = {
+          iree_unaligned_load_le_u16(
+              record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_X_OFFSET),
+          iree_unaligned_load_le_u16(
+              record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Y_OFFSET),
+          iree_unaligned_load_le_u16(
+              record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Z_OFFSET),
+      },
+      .workgroup_storage_bytes = iree_unaligned_load_le_u32(
+          record +
+          LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_STORAGE_BYTES_OFFSET),
+  };
+}
+
 loom_cmd_program_entry_schema_t loom_cmd_program_entry_schema_at(
     const loom_cmd_program_t* program, uint32_t index) {
   IREE_ASSERT_ARGUMENT(program);
@@ -892,6 +913,11 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                   data.data +
                   LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_COUNT_OFFSET),
           },
+      .entry_facts =
+          {
+              .count = iree_unaligned_load_le_u32(
+                  data.data + LOOM_CMD_PROGRAM_HEADER_ENTRY_COUNT_OFFSET),
+          },
       .buffer_refs =
           {
               .count = iree_unaligned_load_le_u32(
@@ -932,7 +958,8 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
       data.data + LOOM_CMD_PROGRAM_HEADER_ARGUMENT_DATA_LENGTH_OFFSET);
   loom_cmd_program_format_layout_t layout = {0};
   IREE_RETURN_IF_ERROR(loom_cmd_program_format_calculate_layout(
-      program.launch_bindings.count, program.buffer_refs.count,
+      program.launch_bindings.count, program.entry_facts.count,
+      program.buffer_refs.count,
       program.entry_schemas.count, program.entry_schema_kinds.count,
       argument_data_length, program.commands.count,
       program.parameter_roots.count, program.parameters.count,
@@ -942,6 +969,9 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
           iree_unaligned_load_le_u32(
               data.data +
               LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_TABLE_OFFSET) ||
+      layout.entry_fact_offset !=
+          iree_unaligned_load_le_u32(
+              data.data + LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET) ||
       layout.buffer_ref_offset !=
           iree_unaligned_load_le_u32(
               data.data + LOOM_CMD_PROGRAM_HEADER_BUFFER_REF_TABLE_OFFSET) ||
@@ -972,6 +1002,7 @@ iree_status_t loom_cmd_program_parse(iree_const_byte_span_t data,
                             "command program table layout is not canonical");
   }
   program.launch_bindings.data = data.data + layout.launch_binding_offset;
+  program.entry_facts.data = data.data + layout.entry_fact_offset;
   program.buffer_refs.data = data.data + layout.buffer_ref_offset;
   program.entry_schemas.data = data.data + layout.entry_schema_offset;
   program.entry_schema_kinds.data = data.data + layout.entry_schema_kind_offset;

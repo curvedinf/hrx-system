@@ -67,6 +67,9 @@ static void loom_cmd_program_write_header(
       data.data + LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_TABLE_OFFSET,
       layout->launch_binding_offset);
   iree_unaligned_store_le_u32(
+      data.data + LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET,
+      layout->entry_fact_offset);
+  iree_unaligned_store_le_u32(
       data.data + LOOM_CMD_PROGRAM_HEADER_BUFFER_REF_TABLE_OFFSET,
       layout->buffer_ref_offset);
   iree_unaligned_store_le_u32(
@@ -99,6 +102,33 @@ static void loom_cmd_program_write_header(
   iree_unaligned_store_le_u64(
       data.data + LOOM_CMD_PROGRAM_HEADER_TRANSIENT_MINIMUM_ALIGNMENT_OFFSET,
       tables->requirements.transient.minimum_alignment);
+}
+
+static void loom_cmd_program_write_entry_facts(
+    const loom_cmd_program_tables_t* tables,
+    const loom_cmd_program_format_layout_t* layout, iree_byte_span_t data) {
+  for (uint32_t i = 0; i < tables->requirements.entry_count; ++i) {
+    uint8_t* record = data.data + layout->entry_fact_offset +
+                      i * LOOM_CMD_PROGRAM_ENTRY_FACT_SIZE;
+    if (tables->entry_facts == NULL) {
+      // The allocation's zero initialization is the absent fact.
+      return;
+    }
+    const loom_cmd_program_entry_fact_t* fact = &tables->entry_facts[i];
+    // It also clears the reserved fields.
+    iree_unaligned_store_le_u16(
+        record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_X_OFFSET,
+        fact->workgroup_size[0]);
+    iree_unaligned_store_le_u16(
+        record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Y_OFFSET,
+        fact->workgroup_size[1]);
+    iree_unaligned_store_le_u16(
+        record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Z_OFFSET,
+        fact->workgroup_size[2]);
+    iree_unaligned_store_le_u32(
+        record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_STORAGE_BYTES_OFFSET,
+        fact->workgroup_storage_bytes);
+  }
 }
 
 static void loom_cmd_program_write_launch_bindings(
@@ -280,7 +310,8 @@ iree_status_t loom_cmd_program_write(const loom_cmd_program_tables_t* tables,
   *out_data = iree_make_byte_span(NULL, 0);
   loom_cmd_program_format_layout_t layout = {0};
   IREE_RETURN_IF_ERROR(loom_cmd_program_format_calculate_layout(
-      tables->launch_binding_count, tables->buffer_ref_count,
+      tables->launch_binding_count, tables->requirements.entry_count,
+      tables->buffer_ref_count,
       tables->entry_schema_count, tables->entry_schema_kind_count,
       tables->argument_data_length, tables->command_count,
       tables->parameter_root_count, tables->parameter_count,
@@ -292,6 +323,7 @@ iree_status_t loom_cmd_program_write(const loom_cmd_program_tables_t* tables,
   *out_data = iree_make_byte_span(data, layout.total_length);
   loom_cmd_program_write_header(tables, &layout, *out_data);
   loom_cmd_program_write_launch_bindings(tables, &layout, *out_data);
+  loom_cmd_program_write_entry_facts(tables, &layout, *out_data);
   loom_cmd_program_write_buffer_refs(tables, &layout, *out_data);
   loom_cmd_program_write_entry_schemas(tables, &layout, *out_data);
   loom_cmd_program_write_commands(tables, &layout, *out_data);

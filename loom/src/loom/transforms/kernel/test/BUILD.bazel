@@ -4,7 +4,11 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//build_tools/amdgpu:binary.bzl", "iree_amdgpu_binary")
+load(
+    "//build_tools/amdgpu:binary.bzl",
+    "iree_amdgpu_binary",
+    "iree_amdgpu_hip_binary",
+)
 load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
 load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
@@ -179,11 +183,35 @@ genrule(
     tools = ["//tools/mi100:stamp_code_object_tool"],
 )
 
+# The dynamic-storage variant: a HIP kernel, compiled without a required
+# size and stamped with the declared one, whose workgroup storage the
+# kernel.extern declares.
+iree_amdgpu_hip_binary(
+    name = "extern_scale_rows_shared_compiled",
+    arch = "gfx908",
+    out = "extern_scale_rows_shared.compiled.co",
+    srcs = ["extern_scale_rows.hip"],
+    target = "amdgcn-amd-amdhsa",
+    testonly = True,
+)
+
+genrule(
+    name = "extern_scale_rows_shared_co",
+    srcs = [":extern_scale_rows_shared_compiled"],
+    outs = ["extern_scale_rows_shared.co"],
+    cmd = "$(location //tools/mi100:stamp_code_object_tool) $(location :extern_scale_rows_shared_compiled) $@ --kernel scale_rows_shared --workgroup-size 256,1,1 > /dev/null",
+    testonly = True,
+    tools = ["//tools/mi100:stamp_code_object_tool"],
+)
+
 loom_test(
     name = "extern_execution_test",
     srcs = ["extern_execution.loom"],
     benchmark_smoke = False,
-    data = [":extern_scale_rows_co"],
+    data = [
+        ":extern_scale_rows_co",
+        ":extern_scale_rows_shared_co",
+    ],
     execution_profiles = GPU_HARDWARE_PROFILES,
 )
 

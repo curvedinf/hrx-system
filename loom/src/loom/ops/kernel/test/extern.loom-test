@@ -2,10 +2,12 @@
 
 // A kernel whose body is a kernel of a code object compiled outside Loom. The
 // configuration region computes the launch as kernel.def's; the code object
-// names a package member and the code symbol the kernel's entry within it.
-// There is no body region.
+// names a package member and the code symbol the kernel's entry within it;
+// the workgroup storage is what the kernel needs per workgroup beyond the
+// code object's fixed storage, which a dispatch of it carries. There is no
+// body region.
 
-kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") workgroup_storage_bytes(4096) @scale(%rows: index) {
   %one = index.constant 1 : index
   %size = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
@@ -62,10 +64,10 @@ kernel.extern code_object("native/scale.co") code_symbol("") @unnamed_symbol(%ro
 // ====
 // RUN: format bytecode
 
-// The definition keeps its code object, entry symbol and configuration
-// through the bytecode form.
+// The definition keeps its code object, entry symbol, workgroup storage and
+// configuration through the bytecode form.
 
-kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @encoded(%rows: index) {
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") workgroup_storage_bytes(4096) @encoded(%rows: index) {
   %one = index.constant 1 : index
   %size = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index

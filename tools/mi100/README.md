@@ -1187,8 +1187,20 @@ Building the code object needs the AMDGPU device toolchain:
 ```
 
 Without the toolchain the code object is incompatible and the test is
-skipped, as the HIP images of the HAL driver's own tests are. The serving
-JIT binds the same way but has not run on a device; the test harness's
+skipped, as the HIP images of the HAL driver's own tests are.
+
+A second scenario covers the fact that cannot be stamped. A Triton kernel
+takes its shared memory as dynamic local storage — 4,096 bytes for the
+fork's `rms_norm_g128` — and the dispatch provides it. A `kernel.extern`
+declares it as `workgroup_storage_bytes(N)`, and since format version 4 a
+command program carries each entry's declared workgroup size and storage in
+a per-entry table that the dispatch recording passes to the HAL, as the
+direct launch path already did. The scenario's kernel is HIP, compiled
+without a size and stamped, and stages its row through dynamic shared
+memory; declared with 1,024 bytes it matches a Loom reference bitwise in
+both trials on the MI100, and with the declaration's storage removed the
+same module fails that scenario alone. The serving JIT binds external
+kernels the same way but has not run on a device; the test harness's
 binding is what ran. The served package does not yet list a code object
 beside its module.
 

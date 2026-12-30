@@ -281,6 +281,23 @@ static iree_status_t loom_kernel_request_source_prepare(
   return status;
 }
 
+bool loom_kernel_request_is_extern(const loom_kernel_request_t* request) {
+  return request != NULL && request->source != NULL &&
+         request->source->is_extern;
+}
+
+void loom_kernel_request_extern_definition(
+    const loom_kernel_request_t* request, const loom_module_t** out_module,
+    loom_symbol_ref_t* out_kernel) {
+  *out_module = NULL;
+  *out_kernel = loom_symbol_ref_null();
+  if (!loom_kernel_request_is_extern(request)) {
+    return;
+  }
+  *out_module = request->source->extern_module;
+  *out_kernel = request->source->extern_kernel;
+}
+
 iree_status_t loom_kernel_request_materialize(
     const loom_kernel_request_t* request, iree_diagnostic_emitter_t diagnostics,
     iree_arena_block_pool_t* block_pool, iree_allocator_t allocator,

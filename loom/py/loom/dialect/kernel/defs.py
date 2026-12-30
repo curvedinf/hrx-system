@@ -401,6 +401,20 @@ _ENTRY_CODE_OBJECT_FORMAT: list[FormatElement] = [
     ),
 ]
 
+_ENTRY_WORKGROUP_STORAGE_FORMAT: list[FormatElement] = [
+    OptionalGroup(
+        [
+            kw("workgroup_storage_bytes"),
+            GLUE,
+            LPAREN,
+            Attr("workgroup_storage_bytes"),
+            GLUE,
+            RPAREN,
+        ],
+        anchor="workgroup_storage_bytes",
+    ),
+]
+
 kernel_extern = Op(
     "kernel.extern",
     group=kernel_ops,
@@ -424,6 +438,17 @@ kernel_extern = Op(
             "code_symbol",
             "string",
             doc="Entry symbol of the kernel inside the code object.",
+        ),
+        AttrDef(
+            "workgroup_storage_bytes",
+            ATTR_TYPE_I64,
+            optional=True,
+            doc=(
+                "Total workgroup-local storage the kernel requires per "
+                "workgroup, in bytes, beyond what the code object fixes. A "
+                "dispatch of the kernel carries it. Zero or omission when "
+                "the code object's fixed storage is all the kernel needs."
+            ),
         ),
         *_ENTRY_ATTRS[1:],
     ],
@@ -467,6 +492,7 @@ kernel_extern = Op(
         *_ENTRY_TARGET_FORMAT,
         *_ENTRY_EXPORT_FORMAT,
         *_ENTRY_CODE_OBJECT_FORMAT,
+        *_ENTRY_WORKGROUP_STORAGE_FORMAT,
         *_ENTRY_CONFIG_FORMAT,
         Region("config"),
         *_ENTRY_LAUNCH_FORMAT,

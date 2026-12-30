@@ -266,6 +266,19 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
           fixed_bindings, &config.workgroup_count_ref);
       flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
     }
+    // The launch facts the entry's kernel declares: a workgroup size, when the
+    // definition fixes one, and the workgroup storage a dispatch must provide
+    // beyond the executable's fixed local storage. An executable compiled by
+    // Loom reflects its size itself; a kernel of a code object compiled
+    // outside Loom may reflect neither.
+    if (iree_status_is_ok(status) && is_direct) {
+      const loom_cmd_program_entry_fact_t fact = loom_cmd_program_entry_fact_at(
+          program, entry_index);
+      for (uint32_t dimension = 0; dimension < 3; ++dimension) {
+        config.workgroup_size[dimension] = fact.workgroup_size[dimension];
+      }
+      config.dynamic_workgroup_local_memory = fact.workgroup_storage_bytes;
+    }
     if (iree_status_is_ok(status)) {
       const iree_hal_buffer_ref_list_t bindings = {layout->info.binding_count,
                                                    scratch->bindings};

@@ -30,6 +30,22 @@ static void StoreLaunchBinding(std::vector<uint8_t>& data,
       record + LOOM_CMD_PROGRAM_LAUNCH_BINDING_ROOT_INDEX_OFFSET, root_index);
 }
 
+static void StoreEntryFact(std::vector<uint8_t>& data, uint32_t table_offset,
+                           uint32_t index, uint16_t x, uint16_t y,
+                           uint16_t z, uint32_t workgroup_storage_bytes) {
+  uint8_t* record =
+      data.data() + table_offset + index * LOOM_CMD_PROGRAM_ENTRY_FACT_SIZE;
+  iree_unaligned_store_le_u16(
+      record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_X_OFFSET, x);
+  iree_unaligned_store_le_u16(
+      record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Y_OFFSET, y);
+  iree_unaligned_store_le_u16(
+      record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_SIZE_Z_OFFSET, z);
+  iree_unaligned_store_le_u32(
+      record + LOOM_CMD_PROGRAM_ENTRY_FACT_WORKGROUP_STORAGE_BYTES_OFFSET,
+      workgroup_storage_bytes);
+}
+
 static void StoreBufferRef(std::vector<uint8_t>& data, uint32_t table_offset,
                            uint32_t index, loom_cmd_program_buffer_role_t role,
                            uint32_t root_index, uint64_t byte_offset,
@@ -147,6 +163,8 @@ static constexpr uint32_t kValidArgumentByteLength =
 
 static std::vector<uint8_t> BuildValidProgram() {
   static constexpr uint32_t kLaunchBindingCount = 2;
+  static constexpr uint32_t kEntryFactCount = 1;
+  static constexpr uint32_t kWorkgroupStorageBytes = 4096;
   static constexpr uint32_t kBufferRefCount = 2;
   static constexpr uint32_t kEntrySchemaCount = 1;
   static constexpr uint32_t kEntrySchemaKindCount = 5;
@@ -162,7 +180,7 @@ static std::vector<uint8_t> BuildValidProgram() {
       kFirstKeyLength + kSecondKeyLength;
   loom_cmd_program_format_layout_t layout = {};
   IREE_CHECK_OK(loom_cmd_program_format_calculate_layout(
-      kLaunchBindingCount, kBufferRefCount, kEntrySchemaCount,
+      kLaunchBindingCount, kEntryFactCount, kBufferRefCount, kEntrySchemaCount,
       kEntrySchemaKindCount, kArgumentDataLength, kCommandCount,
       kParameterRootCount, kParameterCount, kParameterKeyLength, &layout));
   std::vector<uint8_t> data(layout.total_length, 0);
@@ -216,6 +234,9 @@ static std::vector<uint8_t> BuildValidProgram() {
       data.data() + LOOM_CMD_PROGRAM_HEADER_LAUNCH_BINDING_TABLE_OFFSET,
       layout.launch_binding_offset);
   iree_unaligned_store_le_u32(
+      data.data() + LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET,
+      layout.entry_fact_offset);
+  iree_unaligned_store_le_u32(
       data.data() + LOOM_CMD_PROGRAM_HEADER_BUFFER_REF_TABLE_OFFSET,
       layout.buffer_ref_offset);
   iree_unaligned_store_le_u32(
@@ -247,6 +268,10 @@ static std::vector<uint8_t> BuildValidProgram() {
                      LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED, 0);
   StoreLaunchBinding(data, layout.launch_binding_offset, 1,
                      LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE, 0);
+  // The one entry is an external kernel: a fixed workgroup size and the
+  // workgroup storage a dispatch provides beyond its code object's own.
+  StoreEntryFact(data, layout.entry_fact_offset, 0, 256, 1, 1,
+                 kWorkgroupStorageBytes);
   StoreBufferRef(data, layout.buffer_ref_offset, 0,
                  LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED, 0, 0, 256);
   StoreBufferRef(data, layout.buffer_ref_offset, 1,
@@ -407,6 +432,13 @@ TEST(CmdProgramTest, ParsesCanonicalProgram) {
             LOOM_CMD_PROGRAM_BUFFER_ROLE_REBINDABLE);
   EXPECT_EQ(rebindable_launch_binding.root_index, 0u);
   EXPECT_EQ(program.buffer_refs.count, 2u);
+  ASSERT_EQ(program.entry_facts.count, 1u);
+  const loom_cmd_program_entry_fact_t fact =
+      loom_cmd_program_entry_fact_at(&program, 0);
+  EXPECT_EQ(fact.workgroup_size[0], 256u);
+  EXPECT_EQ(fact.workgroup_size[1], 1u);
+  EXPECT_EQ(fact.workgroup_size[2], 1u);
+  EXPECT_EQ(fact.workgroup_storage_bytes, 4096u);
   ASSERT_EQ(program.entry_schemas.count, 1u);
   EXPECT_EQ(program.entry_schema_kinds.count, 5u);
   EXPECT_EQ(program.argument_data.data_length, 156u);
@@ -456,6 +488,20 @@ TEST(CmdProgramTest, ParsesCanonicalProgram) {
   EXPECT_EQ(parameter.byte_offset, 256u);
   EXPECT_EQ(parameter.byte_length, 128u);
   EXPECT_EQ(parameter.minimum_alignment, 256u);
+}
+
+// The launch-facts table belongs to the canonical layout: a header that
+// moves it is refused.
+TEST(CmdProgramTest, RejectsAMovedEntryFactTable) {
+  std::vector<uint8_t> data = BuildValidProgram();
+  const uint32_t table_offset = iree_unaligned_load_le_u32(
+      data.data() + LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET);
+  iree_unaligned_store_le_u32(
+      data.data() + LOOM_CMD_PROGRAM_HEADER_ENTRY_FACT_TABLE_OFFSET,
+      table_offset + LOOM_CMD_PROGRAM_ENTRY_FACT_SIZE);
+  loom_cmd_program_t program = {};
+  EXPECT_FALSE(iree_status_is_ok(
+      loom_cmd_program_parse(AsByteSpan(data), &program)));
 }
 
 TEST(CmdProgramTest, IteratesCanonicalBarrierWavesOnce) {

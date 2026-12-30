@@ -44,6 +44,17 @@ typedef struct loom_kernel_request_t {
   const loom_kernel_request_source_t* source;
 } loom_kernel_request_t;
 
+// True when |request| describes an external kernel, whose product is its
+// definition: a kernel.extern naming a code object and the entry within it.
+// Such a kernel declares its launch facts, which a dispatch of it carries.
+bool loom_kernel_request_is_extern(const loom_kernel_request_t* request);
+
+// Borrows the materialized module holding an external kernel's definition and
+// writes the definition's symbol. |out_module| is NULL for any other request.
+void loom_kernel_request_extern_definition(const loom_kernel_request_t* request,
+                                           const loom_module_t** out_module,
+                                           loom_symbol_ref_t* out_kernel);
+
 // Visits one borrowed live-class request.
 //
 // A non-OK status stops publication before another class is visited. The

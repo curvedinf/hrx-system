@@ -133,6 +133,8 @@ typedef struct loom_cmd_serialize_build_t {
   loom_cmd_serialize_byte_table_t argument_data;
   // Schema index by dense executable entry, or UINT32_MAX before first use.
   uint32_t* entry_schema_indices;
+  // Launch facts by dense executable entry, copied from the plan.
+  loom_cmd_program_entry_fact_t* entry_facts;
   // Ordered command rows.
   loom_cmd_serialize_command_table_t commands;
 } loom_cmd_serialize_build_t;
@@ -905,6 +907,27 @@ iree_status_t loom_cmd_program_plan_serialize_root(
       build.entry_schema_indices[i] = UINT32_MAX;
     }
   }
+  if (iree_status_is_ok(status) && build.requirements.entry_count != 0) {
+    status = iree_arena_allocate_array(&arena, build.requirements.entry_count,
+                                       sizeof(*build.entry_facts),
+                                       (void**)&build.entry_facts);
+  }
+  if (iree_status_is_ok(status) && build.requirements.entry_count != 0) {
+    memset(build.entry_facts, 0,
+           build.requirements.entry_count * sizeof(*build.entry_facts));
+    IREE_ASSERT_GE(plan->entry_requirement_count,
+                   build.requirements.entry_count);
+    for (uint32_t i = 0; i < build.requirements.entry_count; ++i) {
+      const loom_cmd_entry_requirement_t* requirement =
+          &plan->entry_requirements[i];
+      build.entry_facts[i] = (loom_cmd_program_entry_fact_t){
+          .workgroup_size = {requirement->workgroup_size.x,
+                             requirement->workgroup_size.y,
+                             requirement->workgroup_size.z},
+          .workgroup_storage_bytes = requirement->workgroup_storage_bytes,
+      };
+    }
+  }
   if (iree_status_is_ok(status)) {
     status = loom_cmd_serialize_function_body(&build, body);
   }
@@ -928,6 +951,7 @@ iree_status_t loom_cmd_program_plan_serialize_root(
         .requirements = build.requirements,
         .launch_bindings = root->launch_bindings,
         .launch_binding_count = root->launch_binding_count,
+        .entry_facts = build.entry_facts,
         .buffer_refs = build.buffer_refs.values,
         .buffer_ref_count = (uint32_t)build.buffer_refs.count,
         .entry_schemas = build.entry_schemas.values,

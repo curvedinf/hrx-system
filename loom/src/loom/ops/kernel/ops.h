@@ -1308,20 +1308,22 @@ LOOM_DEFINE_VARIADIC_OPERANDS(loom_kernel_extern_args, 0)
 LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_extern_callee, 0)
 LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_code_object, 1)
 LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_code_symbol, 2)
-LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_extern_target, 3)
-LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_export_symbol, 4)
-LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_export_linkage, 5, loom_target_linkage_t)
-LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_kernel_extern_predicates, 6)
-LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_retain, 7, loom_kernel_retain_t)
-LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_extern_requires, 8)
+LOOM_DEFINE_ATTR_I64(loom_kernel_extern_workgroup_storage_bytes, 3)
+LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_extern_target, 4)
+LOOM_DEFINE_ATTR_STRING(loom_kernel_extern_export_symbol, 5)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_export_linkage, 6, loom_target_linkage_t)
+LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_kernel_extern_predicates, 7)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_extern_retain, 8, loom_kernel_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_extern_requires, 9)
 LOOM_DEFINE_REGION(loom_kernel_extern_config, 0)
 enum loom_kernel_extern_build_flag_bits_e {
   LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_RETAIN = 1u << 0,
   LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_TARGET = 1u << 1,
   LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_EXPORT_SYMBOL = 1u << 2,
   LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_EXPORT_LINKAGE = 1u << 3,
-  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_REQUIRES = 1u << 4,
-  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_WORKGROUP_STORAGE_BYTES = 1u << 4,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_REQUIRES = 1u << 5,
+  LOOM_KERNEL_EXTERN_BUILD_FLAG_HAS_PREDICATES = 1u << 6,
 };
 typedef uint32_t loom_kernel_extern_build_flags_t;
 iree_status_t loom_kernel_extern_build(
@@ -1333,6 +1335,7 @@ iree_status_t loom_kernel_extern_build(
     loom_optional uint8_t export_linkage,
     loom_string_id_t code_object,
     loom_string_id_t code_symbol,
+    loom_optional int64_t workgroup_storage_bytes,
     loom_symbol_ref_t callee,
     const loom_type_t* config_arg_types,
     iree_host_size_t config_arg_types_count,

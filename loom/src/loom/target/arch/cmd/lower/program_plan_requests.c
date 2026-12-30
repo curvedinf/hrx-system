@@ -10,6 +10,7 @@
 
 #include "loom/ir/module.h"
 #include "loom/link/module_index.h"
+#include "loom/ops/kernel/launch_config.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/rewrite/module_projection.h"
@@ -64,6 +65,34 @@ iree_status_t loom_cmd_program_kernel_request_materialize(
   return iree_ok_status();
 }
 
+// Copies the launch facts of an external kernel's request into |requirement|.
+static iree_status_t loom_cmd_program_kernel_request_extern_facts(
+    const loom_kernel_request_t* request,
+    loom_cmd_entry_requirement_t* requirement) {
+  const loom_module_t* module = NULL;
+  loom_symbol_ref_t kernel = loom_symbol_ref_null();
+  loom_kernel_request_extern_definition(request, &module, &kernel);
+  IREE_ASSERT_ARGUMENT(module);
+  const loom_op_t* definition =
+      module->symbols.entries[kernel.symbol_id].defining_op;
+  IREE_ASSERT(loom_kernel_extern_isa(definition));
+  loom_target_workgroup_size_t size = {0};
+  if (loom_kernel_def_static_workgroup_size(module, definition, &size)) {
+    requirement->workgroup_size = size;
+  }
+  const int64_t storage =
+      loom_kernel_extern_workgroup_storage_bytes(definition);
+  if (storage < 0 || storage > UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "external kernel '%.*s' declares %" PRIi64
+                            " bytes of workgroup storage",
+                            (int)loom_op_name(module, definition).size,
+                            loom_op_name(module, definition).data, storage);
+  }
+  requirement->workgroup_storage_bytes = (uint32_t)storage;
+  return iree_ok_status();
+}
+
 typedef struct loom_cmd_program_kernel_request_bridge_t {
   // Plan receiving one requirement per published semantic class.
   loom_cmd_program_plan_t* plan;
@@ -89,6 +118,15 @@ static iree_status_t loom_cmd_program_kernel_request_publish(
   const uint32_t requirement_index =
       loom_cmd_program_plan_append_source_requirement(bridge->plan,
                                                       bridge->declaration_op);
+  if (loom_kernel_request_is_extern(source_request)) {
+    // An external kernel declares its launch facts: the workgroup size of its
+    // configuration region and the workgroup storage it requires beyond its
+    // code object's fixed storage. A dispatch of it carries both, since its
+    // code object, compiled outside Loom, may reflect neither.
+    IREE_RETURN_IF_ERROR(loom_cmd_program_kernel_request_extern_facts(
+        source_request,
+        &bridge->plan->entry_requirements[requirement_index]));
+  }
   IREE_ASSERT_LT(source_request->class_ordinal, bridge->class_capacity);
   bridge->requirement_by_class[source_request->class_ordinal] =
       requirement_index;
