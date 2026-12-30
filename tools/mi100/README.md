@@ -1162,11 +1162,22 @@ packaging.
 The device test is
 `//loom/src/loom/transforms/kernel/test:extern_execution_test_execute_amd_gpu_hardware_test`.
 Its kernel is OpenCL C compiled by clang to a gfx908 code object: two
-buffers and a scalar, a required workgroup size of 256. Through a
-`kernel.extern` it doubles 64 rows and matches a Loom reference bitwise in
+buffers and a scalar. It is compiled as the int8-aiter kernels for gfx908
+are, launched with an explicit size, so the code object declares no required
+workgroup size — the Triton code objects of the fork's unified attention and
+QSA sparse attention carry only a maximum. A dispatch through a command
+program carries workgroup counts and no size, and the driver takes the size
+from that metadata and otherwise launches one lane per workgroup. The
+`kernel.extern` declares the size in its configuration region, and the build
+stamps it into the code object with
+[`stamp_code_object.py`](stamp_code_object.py), which rewrites the AMDGPU
+metadata note and moves the note segment and section to it; a kernel that
+already declares a different size is refused. Through the `kernel.extern`
+the stamped kernel doubles 64 rows and matches a Loom reference bitwise in
 both trials on the MI100. Pointed at a missing code object, the same module
 fails with the locator it could not open, resolved against the module's
 directory, so the pass comes from the binding and not from a fallback.
+
 Building the code object needs the AMDGPU device toolchain:
 
 ```bash
@@ -1178,10 +1189,8 @@ Building the code object needs the AMDGPU device toolchain:
 Without the toolchain the code object is incompatible and the test is
 skipped, as the HIP images of the HAL driver's own tests are. The serving
 JIT binds the same way but has not run on a device; the test harness's
-binding is what ran. A HIP C++ kernel cannot declare a required workgroup
-size, which the dispatch takes from the code object when it carries none, so
-packaging the fork's HIP kernels, launched with explicit sizes, must stamp
-the declared size in or carry it in the dispatch.
+binding is what ran. The served package does not yet list a code object
+beside its module.
 
 ## Paged INT8 attention on gfx908
 

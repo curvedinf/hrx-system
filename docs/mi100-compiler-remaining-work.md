@@ -1332,12 +1332,16 @@ so the unified attention's adoption includes quantizing the cache.
   the locator it could not open. An external kernel is classified as an
   ordinary definition is in every link plan: projected at its launch under
   the requested-facets policy, whole as a root and in a whole-module link.
-  Three things remain before an int8-aiter kernel is packaged. A HIP C++
-  kernel cannot declare a required workgroup size, which the dispatch relies
-  on when it carries none, and the fork's HIP kernels are launched with
-  explicit sizes: packaging must stamp the declared size into the code
-  object, or the plan must carry it in the dispatch, a versioned format
-  change. The serving JIT's binding has not run on a device; the test
+  The kernel is compiled as the fork's kernels are, with an explicit launch
+  size and so no required workgroup size in its metadata — the Triton code
+  objects of the fork's unified attention and QSA sparse attention carry
+  only a maximum, and a dispatch that carries no size would launch one lane
+  per workgroup. The build stamps the size the `kernel.extern` declares
+  into the code object: `tools/mi100/stamp_code_object.py` rewrites the
+  AMDGPU metadata note and moves the note segment and section to it, which
+  is where the driver reads it, and refuses a kernel that declares a
+  different size. Two things remain before an int8-aiter kernel is
+  packaged. The serving JIT's binding has not run on a device; the test
   harness's has. And the served package needs the code object beside its
   module, which the test module has through the build and `model.json` does
   not yet list. Tests:
@@ -1349,7 +1353,8 @@ so the unified attention's adoption includes quantizing the cache.
   (`ExternalKernelNamesItsCodeObjectThroughARequest`),
   `//loom/src/loom/transforms/kernel/test:extern_entry`,
   `//loom/src/loom/transforms/kernel/test:extern_execution_test` (device;
-  needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`).
+  needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`),
+  `//tools/mi100:stamp_code_object_test`.
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

@@ -605,3 +605,22 @@ test_suite(
         "//loom/src/loom/transforms/scf/test:masked_recurrence",
     ],
 )
+
+iree_py_library(
+    name = "stamp_code_object",
+    srcs = ["stamp_code_object.py"],
+)
+
+iree_py_binary(
+    name = "stamp_code_object_tool",
+    srcs = ["stamp_code_object.py"],
+    main = "stamp_code_object.py",
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "stamp_code_object_test",
+    srcs = ["stamp_code_object_test.py"],
+    main = "stamp_code_object_test.py",
+    deps = [":stamp_code_object"],
+)

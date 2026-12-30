@@ -149,22 +149,34 @@ loom_test(
     target_compatible_with = ["@platforms//cpu:x86_64"],
 )
 
-# A code object for the external-kernel device test, compiled outside Loom.
+# A code object for the external-kernel device test, compiled outside Loom
+# as the int8-aiter kernels for gfx908 are: launched with an explicit size, so
+# it declares no required workgroup size. The build stamps in the size the
+# kernel.extern declares, as packaging does for a foreign kernel.
 # Building it needs the AMDGPU device toolchain:
 #   --repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm
 # Without it the target is incompatible and the device test is skipped, like
 # the HIP images of the HAL driver's tests.
 iree_amdgpu_binary(
-    name = "extern_scale_rows_co",
+    name = "extern_scale_rows_compiled",
     arch = "gfx908",
     copts = [
         "-x cl",
         "-std=CL3.0",
     ],
-    out = "extern_scale_rows.co",
+    out = "extern_scale_rows.compiled.co",
     srcs = ["extern_scale_rows.cl"],
     target = "amdgcn-amd-amdhsa",
     testonly = True,
+)
+
+genrule(
+    name = "extern_scale_rows_co",
+    srcs = [":extern_scale_rows_compiled"],
+    outs = ["extern_scale_rows.co"],
+    cmd = "$(location //tools/mi100:stamp_code_object_tool) $(location :extern_scale_rows_compiled) $@ --kernel scale_rows --workgroup-size 256,1,1 > /dev/null",
+    testonly = True,
+    tools = ["//tools/mi100:stamp_code_object_tool"],
 )
 
 loom_test(
