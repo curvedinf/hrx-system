@@ -1301,6 +1301,22 @@ so the unified attention's adoption includes quantizing the cache.
   and load the image, the command layer must check the declared signature
   against the image's arguments, and a device test must dispatch one. Test:
   `//loom/src/loom/ops/kernel/test:extern`.
+  **The launch site projects it.** A launch that depends on a kernel selects
+  its contract and configuration facets; for an external kernel that is every
+  facet it has, which first read as a complete selection and cloned the
+  definition into the plan, where launch resolution asserts for its
+  declaration. A kernel dependency with a configuration region and no
+  implementation facet is now always projected into the declaration beside
+  the configuration function, as an ordinary definition's partial selection
+  is; a dependency whose implementation is selected, and a root, merge or
+  provider selection with every facet, stay complete. A program that launches
+  an external kernel now plans up to the kernel request, where the request
+  stops with a named reason — a code object's kernel cannot be bound to a
+  launch yet — instead of asserting for the body it does not have. Tests:
+  `//loom/src/loom/link:plan_projection_test`
+  (`KernelDependencyWithoutImplementationProjects`),
+  `//loom/src/loom/transforms/kernel/test:extern_entry` (expected to fail
+  until the binding exists).
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

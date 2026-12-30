@@ -16,6 +16,7 @@
 #include "loom/link/index_materializer.h"
 #include "loom/link/planner.h"
 #include "loom/link/template_candidate_loader.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 #include "loom/ops/type_registry.h"
@@ -182,11 +183,29 @@ static iree_status_t loom_kernel_request_source_prepare(
     IREE_ASSERT_EQ(kernel_ref.module_id, 0u);
     IREE_ASSERT_LT(kernel_ref.symbol_id,
                    materialization.product.module->symbols.count);
-    kernel = loom_func_like_cast(
-        materialization.product.module,
+    loom_op_t* defining_op =
         materialization.product.module->symbols.entries[kernel_ref.symbol_id]
-            .defining_op);
-    IREE_ASSERT(loom_func_like_body(kernel) != NULL);
+            .defining_op;
+    if (loom_kernel_extern_isa(defining_op)) {
+      // A kernel.extern has no body to classify: its product is the image of
+      // its code object. Binding that image in place of a compiled kernel is
+      // not implemented, so the request stops here with a named reason
+      // instead of asserting for the missing body.
+      const loom_module_t* product_module = materialization.product.module;
+      const loom_string_id_t name_id =
+          product_module->symbols.entries[kernel_ref.symbol_id].name_id;
+      const iree_string_view_t name =
+          name_id < product_module->strings.count
+              ? loom_string_table_get(&product_module->strings, name_id)
+              : iree_string_view_empty();
+      status = iree_make_status(
+          IREE_STATUS_UNIMPLEMENTED,
+          "a code object's kernel cannot be bound to a launch yet: '%.*s'",
+          (int)name.size, name.data);
+    } else {
+      kernel = loom_func_like_cast(materialization.product.module, defining_op);
+      IREE_ASSERT(loom_func_like_body(kernel) != NULL);
+    }
   }
 
   loom_template_provider_slice_t external_candidates =

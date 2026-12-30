@@ -14,6 +14,7 @@
 #include "loom/format/text/parser.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
+#include "loom/testing/context.h"
 #include "loom/ops/test/registry.h"
 
 namespace loom {
@@ -39,17 +40,9 @@ class LinkPlanProjectionTest : public ::testing::Test {
                                      &block_pool_);
     iree_arena_initialize(&block_pool_, &arena_);
     loom_context_initialize(iree_allocator_system(), &context_);
-    iree_host_size_t vtable_count = 0;
-    const loom_op_vtable_t* const* vtables =
-        loom_func_dialect_vtables(&vtable_count);
-    IREE_ASSERT_OK(loom_context_register_dialect(
-        &context_, LOOM_DIALECT_FUNC, vtables, (uint16_t)vtable_count));
-    iree_host_size_t semantics_count = 0;
-    const loom_op_semantics_t* semantics =
-        loom_func_dialect_op_semantics(&semantics_count);
-    IREE_ASSERT_OK(loom_context_register_dialect_semantics(
-        &context_, LOOM_DIALECT_FUNC, semantics, (uint16_t)semantics_count));
-    IREE_ASSERT_OK(loom_test_dialect_register(&context_));
+    // The extern launch below parses command, index, kernel and scalar text
+    // beside the function definitions the other cases use.
+    IREE_ASSERT_OK(loom_testing_context_register_all_dialects(&context_));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
   }
 
@@ -65,7 +58,7 @@ class LinkPlanProjectionTest : public ::testing::Test {
   loom_module_t* Parse(iree_string_view_t source) {
     loom_module_t* module = nullptr;
     const loom_text_parse_options_t options = {
-        .diagnostic_sink = {},
+        .diagnostic_sink = {loom_diagnostic_stderr_sink, nullptr},
         .max_errors = 20,
     };
     IREE_EXPECT_OK(loom_text_parse(source, IREE_SV("projection_test.loom"),
@@ -215,4 +208,72 @@ TEST_F(LinkPlanProjectionTest, MergeProjectsSymbolEmptyInputModules) {
 }
 
 }  // namespace
+
+// A kernel whose body is a code object's kernel offers a contract and a
+// configuration and no implementation. A launch selects both facets, which is
+// every facet the kernel has; that must not read as a complete selection,
+// because a launch resolves against a declaration beside a configuration
+// function. The same kernel selected as a root is complete.
+TEST_F(LinkPlanProjectionTest, KernelDependencyWithoutImplementationProjects) {
+  loom_module_t* library = Parse(IREE_SV(R"(
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+command.def public @scale_command() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %count = scalar.constant 64 : i32
+  kernel.launch @scale[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+)"));
+  ModuleIndexPtr index = CreateIndex();
+  AddModule(index.get(), library, IREE_SV("library"),
+            LOOM_LINK_PROVIDER_ROLE_INPUT);
+
+  // Writes the projection of @scale in the plan that makes |root| live.
+  const auto scale_projection =
+      [&](iree_string_view_t root,
+          loom_link_plan_symbol_projection_t* out) -> iree_status_t {
+    *out = LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
+    const loom_link_plan_options_t options = {
+        .mode = LOOM_LINK_PLAN_LINK,
+        .root_symbols = {.count = 1, .values = &root},
+        .dependency_policy = LOOM_LINK_PLAN_DEPENDENCY_REQUESTED_FACETS,
+    };
+    LinkPlanPtr plan = BuildPlan(index.get(), &options);
+    loom_link_plan_module_projection_t projection;
+    IREE_RETURN_IF_ERROR(
+        loom_link_plan_project_modules(plan.get(), &arena_, &projection));
+    if (projection.modules.count != 1) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "expected one projected module, got %zu",
+                              projection.modules.count);
+    }
+    const loom_link_plan_module_selection_t* module =
+        &projection.modules.values[0];
+    for (iree_host_size_t i = 0; i < module->symbols.count; ++i) {
+      const loom_link_plan_module_symbol_t* symbol = &module->symbols.values[i];
+      if (iree_string_view_equal(symbol->source_symbol->name,
+                                 IREE_SV("scale"))) {
+        *out = symbol->projection;
+      }
+    }
+    return iree_ok_status();
+  };
+
+  loom_link_plan_symbol_projection_t dependency =
+      LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
+  loom_link_plan_symbol_projection_t root =
+      LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
+  IREE_ASSERT_OK(scale_projection(IREE_SV("@scale_command"), &dependency));
+  IREE_ASSERT_OK(scale_projection(IREE_SV("@scale"), &root));
+  EXPECT_NE(dependency, LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED);
+  EXPECT_NE(root, LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED);
+  EXPECT_EQ(dependency, LOOM_LINK_PLAN_SYMBOL_PROJECTION_KERNEL_CONFIGURATION);
+  EXPECT_EQ(root, LOOM_LINK_PLAN_SYMBOL_PROJECTION_COMPLETE);
+}
+
 }  // namespace loom

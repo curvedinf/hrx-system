@@ -858,7 +858,8 @@ static iree_status_t loom_link_kernel_config_build_ir_helper(
       projection, source_function, &remap,
       LOOM_LINK_KERNEL_CONFIG_PREDICATE_PROJECTION_MAPPED_VALUES, helper));
 
-  const loom_region_t* source_region = loom_kernel_def_config(source_op);
+  const loom_region_t* source_region =
+      loom_kernel_definition_config(source_op);
   const loom_block_t* source_block =
       loom_region_const_entry_block(source_region);
   const loom_op_t* launch_config = loom_kernel_def_launch_config_op(source_op);

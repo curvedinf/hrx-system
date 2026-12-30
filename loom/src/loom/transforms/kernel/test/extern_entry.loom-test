@@ -1,0 +1,24 @@
+// XFAIL: A code object's kernel cannot be bound to a launch yet.
+// RUN: emit command-program @scale_command report
+
+// A launch of an external kernel projects the kernel into a declaration
+// beside a configuration function, as a launch of any kernel does, and the
+// plan reaches the kernel request. Binding the code object's image in place
+// of a compiled body is not implemented: the request stops with a named
+// reason rather than asserting for the body the definition does not have.
+
+kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
+  %one = index.constant 1 : index
+  %size = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
+} launch(%input: buffer, %output: buffer, %rows: i32)
+
+command.def public @scale_command() launch(%input: buffer, %output: buffer) {
+  %rows = index.constant 64 : index
+  %count = scalar.constant 64 : i32
+  kernel.launch @scale[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+
+// ----
+capture

@@ -35,7 +35,22 @@ static loom_link_plan_symbol_projection_t
 loom_link_plan_projection_classify_symbol(
     const loom_link_plan_t* plan, const loom_link_plan_symbol_t* selection,
     const loom_link_module_index_symbol_t* source) {
-  if (selection->selected_facet_count == source->facets.schema.facet_count) {
+  // A kernel that a launch depends on is projected into a declaration beside
+  // a pure configuration function even when the launch selects every facet the
+  // kernel offers. An ordinary definition keeps an implementation facet that
+  // the launch does not select, so its selection is already partial; a kernel
+  // whose body is a code object's kernel offers none, and selecting all of its
+  // facets must not clone it as authored into the plan. A kernel selected as a
+  // root, a merge input or a provider is complete when all of its facets are
+  // selected, as is a dependency whose implementation is selected.
+  const bool projected_kernel_dependency =
+      selection->reason == LOOM_LINK_PLAN_LIVE_DEPENDENCY &&
+      iree_any_bit_set(source->facets.schema.interfaces,
+                       LOOM_SYMBOL_INTERFACE_KERNEL) &&
+      source->facets.schema.kernel_configuration_region_index_plus_one != 0 &&
+      source->facets.schema.body_region_index_plus_one == 0;
+  if (!projected_kernel_dependency &&
+      selection->selected_facet_count == source->facets.schema.facet_count) {
     return LOOM_LINK_PLAN_SYMBOL_PROJECTION_COMPLETE;
   }
   if (iree_any_bit_set(source->facets.schema.interfaces,
