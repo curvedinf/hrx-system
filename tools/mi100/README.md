@@ -1148,6 +1148,41 @@ The [run table](results/2026-12-30-checkpoint-3b007ee925.csv) and the
 [gate report](results/2026-12-30-checkpoint-3b007ee925.json) carry the
 per-run rates and digests.
 
+## External kernels on the device
+
+A kernel of a code object compiled outside Loom can be declared, planned and
+dispatched. `kernel.extern` names the code object and the entry within it and
+carries the launch configuration of a `kernel.def` with no body; the launch
+site projects it into a declaration beside a configuration function, the
+kernel request has one class and the definition as its product, and the
+request binds to the code object's bytes instead of compiling. This is the
+path the int8-aiter kernels take, and the first piece of native-source
+packaging.
+
+The device test is
+`//loom/src/loom/transforms/kernel/test:extern_execution_test_execute_amd_gpu_hardware_test`.
+Its kernel is OpenCL C compiled by clang to a gfx908 code object: two
+buffers and a scalar, a required workgroup size of 256. Through a
+`kernel.extern` it doubles 64 rows and matches a Loom reference bitwise in
+both trials on the MI100. Pointed at a missing code object, the same module
+fails with the locator it could not open, resolved against the module's
+directory, so the pass comes from the binding and not from a fallback.
+Building the code object needs the AMDGPU device toolchain:
+
+```bash
+/tmp/r38_work/r40/gpu env LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/core-7.14/lib \
+  bazel test --repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm \
+  //loom/src/loom/transforms/kernel/test:extern_execution_test_execute_amd_gpu_hardware_test
+```
+
+Without the toolchain the code object is incompatible and the test is
+skipped, as the HIP images of the HAL driver's own tests are. The serving
+JIT binds the same way but has not run on a device; the test harness's
+binding is what ran. A HIP C++ kernel cannot declare a required workgroup
+size, which the dispatch takes from the code object when it carries none, so
+packaging the fork's HIP kernels, launched with explicit sizes, must stamp
+the declared size in or carry it in the dispatch.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)

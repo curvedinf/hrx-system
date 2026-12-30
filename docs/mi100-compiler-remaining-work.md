@@ -1319,15 +1319,37 @@ so the unified attention's adoption includes quantizing the cache.
   program that launches an external kernel now plans in full: the launch
   resolves against the projection, the grid comes from the configuration
   function, and the plan dispatches the kernel with the launch's arguments.
-  What remains is the runtime: a product whose kernel is a
-  `kernel.extern` must bind to the image of its code object instead of
-  compiling, the package must embed the image, the entry's signature must be
-  checked against the image's arguments, and a device test must dispatch
-  one. Tests: `//loom/src/loom/link:plan_projection_test`
+  **It runs on the device.** The binding reports an external kernel through
+  the module's functions, with the code object and entry it names, and the
+  request keeps them through serialization. A request whose one root is an
+  external kernel binds instead of compiling: the runtime's result is the
+  bytes of the code object, opened through the sources against the module's
+  directory, and the entry symbol. Both the serving JIT and the test harness
+  bind it so. On an MI100 an OpenCL C kernel compiled by clang to a gfx908
+  code object — two buffers and a scalar, a required workgroup size of 256 —
+  doubles 64 rows through a `kernel.extern` and matches a Loom reference
+  bitwise in both trials; pointed at a missing file the same test fails with
+  the locator it could not open. An external kernel is classified as an
+  ordinary definition is in every link plan: projected at its launch under
+  the requested-facets policy, whole as a root and in a whole-module link.
+  Three things remain before an int8-aiter kernel is packaged. A HIP C++
+  kernel cannot declare a required workgroup size, which the dispatch relies
+  on when it carries none, and the fork's HIP kernels are launched with
+  explicit sizes: packaging must stamp the declared size into the code
+  object, or the plan must carry it in the dispatch, a versioned format
+  change. The serving JIT's binding has not run on a device; the test
+  harness's has. And the served package needs the code object beside its
+  module, which the test module has through the build and `model.json` does
+  not yet list. Tests:
+  `//loom/src/loom/link:plan_projection_test`
   (`KernelDependencyWithoutImplementationProjects`),
   `//loom/src/loom/transforms/kernel:kernel_class_materializer_test`
   (`ExternProductIsTheDefinition`),
-  `//loom/src/loom/transforms/kernel/test:extern_entry`.
+  `//loom/binding/c/test:module_test`
+  (`ExternalKernelNamesItsCodeObjectThroughARequest`),
+  `//loom/src/loom/transforms/kernel/test:extern_entry`,
+  `//loom/src/loom/transforms/kernel/test:extern_execution_test` (device;
+  needs `--repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm`).
 - [ ] An independent numerical oracle for every adopted kernel.
 #### Selection
 - [ ] Providers from every source — Loom-generated, int8-aiter and hand-written HIP — registered per computational idiom.

@@ -210,10 +210,14 @@ TEST_F(LinkPlanProjectionTest, MergeProjectsSymbolEmptyInputModules) {
 }  // namespace
 
 // A kernel whose body is a code object's kernel offers a contract and a
-// configuration and no implementation. A launch selects both facets, which is
-// every facet the kernel has; that must not read as a complete selection,
-// because a launch resolves against a declaration beside a configuration
-// function. The same kernel selected as a root is complete.
+// configuration and no implementation. A launch depends on the contract and
+// the configuration, which is every facet the kernel has; that must not read
+// as a complete selection, because the launch resolves against a declaration
+// beside a configuration function, as it does for an ordinary definition
+// beside it: projected under the launch, complete as a root, and whole again
+// in a link that composes modules, which selects every facet of its
+// dependencies. The device test of an external kernel checks that through
+// its linked module.
 TEST_F(LinkPlanProjectionTest, KernelDependencyWithoutImplementationProjects) {
   loom_module_t* library = Parse(IREE_SV(R"(
 kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%rows: index) {
@@ -222,10 +226,22 @@ kernel.extern code_object("native/scale.co") code_symbol("scale_rows") @scale(%r
   kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%size, %one, %one) : index
 } launch(%input: buffer, %output: buffer, %rows: i32)
 
+kernel.def @entry() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+
 command.def public @scale_command() launch(%input: buffer, %output: buffer) {
   %rows = index.constant 64 : index
   %count = scalar.constant 64 : i32
   kernel.launch @scale[%rows](%input, %output, %count) : [index](buffer, buffer, i32)
+  command.return
+}
+
+command.def public @entry_command() launch() {
+  kernel.launch @entry() : ()
   command.return
 }
 )"));
@@ -233,15 +249,20 @@ command.def public @scale_command() launch(%input: buffer, %output: buffer) {
   AddModule(index.get(), library, IREE_SV("library"),
             LOOM_LINK_PROVIDER_ROLE_INPUT);
 
-  // Writes the projection of @scale in the plan that makes |root| live.
-  const auto scale_projection =
-      [&](iree_string_view_t root,
-          loom_link_plan_symbol_projection_t* out) -> iree_status_t {
-    *out = LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
+  // Writes the projections of @scale and @entry in the plan built under
+  // |mode| and |policy|, rooted at |root| when it is not empty; a merge has
+  // no roots.
+  const auto projections =
+      [&](loom_link_plan_mode_t mode,
+          loom_link_plan_dependency_policy_t policy, iree_string_view_t root,
+          loom_link_plan_symbol_projection_t* out_scale,
+          loom_link_plan_symbol_projection_t* out_entry) -> iree_status_t {
+    *out_scale = LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
+    *out_entry = LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
     const loom_link_plan_options_t options = {
-        .mode = LOOM_LINK_PLAN_LINK,
-        .root_symbols = {.count = 1, .values = &root},
-        .dependency_policy = LOOM_LINK_PLAN_DEPENDENCY_REQUESTED_FACETS,
+        .mode = mode,
+        .root_symbols = {.count = root.size != 0 ? 1u : 0u, .values = &root},
+        .dependency_policy = policy,
     };
     LinkPlanPtr plan = BuildPlan(index.get(), &options);
     loom_link_plan_module_projection_t projection;
@@ -258,22 +279,52 @@ command.def public @scale_command() launch(%input: buffer, %output: buffer) {
       const loom_link_plan_module_symbol_t* symbol = &module->symbols.values[i];
       if (iree_string_view_equal(symbol->source_symbol->name,
                                  IREE_SV("scale"))) {
-        *out = symbol->projection;
+        *out_scale = symbol->projection;
+      }
+      if (iree_string_view_equal(symbol->source_symbol->name,
+                                 IREE_SV("entry"))) {
+        *out_entry = symbol->projection;
       }
     }
     return iree_ok_status();
   };
 
-  loom_link_plan_symbol_projection_t dependency =
+  const loom_link_plan_symbol_projection_t absent =
       LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
-  loom_link_plan_symbol_projection_t root =
-      LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED;
-  IREE_ASSERT_OK(scale_projection(IREE_SV("@scale_command"), &dependency));
-  IREE_ASSERT_OK(scale_projection(IREE_SV("@scale"), &root));
-  EXPECT_NE(dependency, LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED);
-  EXPECT_NE(root, LOOM_LINK_PLAN_SYMBOL_PROJECTION_UNSUPPORTED);
-  EXPECT_EQ(dependency, LOOM_LINK_PLAN_SYMBOL_PROJECTION_KERNEL_CONFIGURATION);
-  EXPECT_EQ(root, LOOM_LINK_PLAN_SYMBOL_PROJECTION_COMPLETE);
+  struct {
+    const char* name;
+    loom_link_plan_mode_t mode;
+    loom_link_plan_dependency_policy_t policy;
+    const char* root;
+    // Expected projections; |absent| when the kernel is not live.
+    loom_link_plan_symbol_projection_t expected_scale;
+    loom_link_plan_symbol_projection_t expected_entry;
+  } cases[] = {
+      // The plan of the command program that launches the external kernel.
+      {"launch", LOOM_LINK_PLAN_LINK,
+       LOOM_LINK_PLAN_DEPENDENCY_REQUESTED_FACETS, "@scale_command",
+       LOOM_LINK_PLAN_SYMBOL_PROJECTION_KERNEL_CONFIGURATION, absent},
+      // The plan of the command program that launches the ordinary kernel.
+      {"launch of the ordinary kernel", LOOM_LINK_PLAN_LINK,
+       LOOM_LINK_PLAN_DEPENDENCY_REQUESTED_FACETS, "@entry_command", absent,
+       LOOM_LINK_PLAN_SYMBOL_PROJECTION_KERNEL_CONFIGURATION},
+      // Roots with every facet selected.
+      {"root", LOOM_LINK_PLAN_LINK, LOOM_LINK_PLAN_DEPENDENCY_REQUESTED_FACETS,
+       "@scale", LOOM_LINK_PLAN_SYMBOL_PROJECTION_COMPLETE, absent},
+      // A whole-module link selects every facet of the program's kernel and
+      // keeps it whole; the device test checks the linked module end to end.
+      {"link", LOOM_LINK_PLAN_LINK, LOOM_LINK_PLAN_DEPENDENCY_COMPLETE,
+       "@scale_command", LOOM_LINK_PLAN_SYMBOL_PROJECTION_COMPLETE, absent},
+  };
+  for (const auto& item : cases) {
+    loom_link_plan_symbol_projection_t scale = absent;
+    loom_link_plan_symbol_projection_t entry = absent;
+    IREE_ASSERT_OK(projections(item.mode, item.policy,
+                               iree_make_cstring_view(item.root), &scale,
+                               &entry));
+    EXPECT_EQ(scale, item.expected_scale) << item.name;
+    EXPECT_EQ(entry, item.expected_entry) << item.name;
+  }
 }
 
 }  // namespace loom

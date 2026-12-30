@@ -265,6 +265,18 @@ static iree_status_t loom_test_open_file_for_write(
   return status;
 }
 
+// The directory of |path| for resolving an external kernel's code object:
+// everything up to the last separator, or the current directory for a bare
+// name.
+static iree_string_view_t loom_test_code_object_directory(
+    iree_string_view_t path) {
+  const iree_host_size_t separator =
+      iree_string_view_find_last_of(path, IREE_SV("/"), path.size);
+  return separator == IREE_STRING_VIEW_NPOS ? iree_make_cstring_view(".")
+                                            : iree_make_string_view(
+                                                  path.data, separator);
+}
+
 static iree_status_t loom_test_create_host_pool(iree_allocator_t allocator,
                                                 iree_hal_pool_t** out_pool) {
   const iree_hal_pool_host_access_t host_access = {
@@ -1599,6 +1611,10 @@ int loom_test_main(int argc, char** argv,
                 .requested_target_profile = requested_target_profile,
                 .default_pipeline_options = sanitizer,
                 .result_callback = compile_result_callback,
+                // An external kernel's code object resolves against the
+                // module's own directory; a bare name means the current one.
+                .code_object_base_directory = loom_test_code_object_directory(
+                    filename),
             };
         loom_run_hal_testbench_scenario_profile_initialize(
             iree_string_view_is_empty(target) ? hal_context.driver_name

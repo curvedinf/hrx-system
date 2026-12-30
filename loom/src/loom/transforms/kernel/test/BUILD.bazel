@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//build_tools/amdgpu:binary.bzl", "iree_amdgpu_binary")
 load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
 load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
@@ -146,6 +147,32 @@ loom_test(
     benchmark_smoke = False,
     execution_profiles = [X86_TASK_HARDWARE_PROFILE],
     target_compatible_with = ["@platforms//cpu:x86_64"],
+)
+
+# A code object for the external-kernel device test, compiled outside Loom.
+# Building it needs the AMDGPU device toolchain:
+#   --repo_env=IREE_HAL_AMDGPU_DEVICE_TOOLCHAIN=rocm
+# Without it the target is incompatible and the device test is skipped, like
+# the HIP images of the HAL driver's tests.
+iree_amdgpu_binary(
+    name = "extern_scale_rows_co",
+    arch = "gfx908",
+    copts = [
+        "-x cl",
+        "-std=CL3.0",
+    ],
+    out = "extern_scale_rows.co",
+    srcs = ["extern_scale_rows.cl"],
+    target = "amdgcn-amd-amdhsa",
+    testonly = True,
+)
+
+loom_test(
+    name = "extern_execution_test",
+    srcs = ["extern_execution.loom"],
+    benchmark_smoke = False,
+    data = [":extern_scale_rows_co"],
+    execution_profiles = GPU_HARDWARE_PROFILES,
 )
 
 loom_test(

@@ -93,6 +93,8 @@ struct loom_link_plan_t {
   iree_allocator_t allocator;
   // Planning mode determining module-level merge ownership.
   loom_link_plan_mode_t mode;
+  // How references select the facets of the symbols they depend on.
+  loom_link_plan_dependency_policy_t dependency_policy;
   // Indexed source ownership and diagnostic destination for this request.
   loom_link_diagnostic_environment_t diagnostics;
   // Sticky semantic rejection, independent of an installed diagnostic callback.
@@ -1908,6 +1910,9 @@ iree_status_t loom_link_plan_build(const loom_link_module_index_t* index,
   plan->index = index;
   plan->allocator = allocator;
   plan->mode = options ? options->mode : LOOM_LINK_PLAN_MERGE;
+  plan->dependency_policy =
+      options ? options->dependency_policy
+              : LOOM_LINK_PLAN_DEPENDENCY_COMPLETE;
   if (options) {
     plan->diagnostics = options->diagnostics;
   }
@@ -1954,6 +1959,12 @@ const loom_link_module_index_t* loom_link_plan_index(
 
 loom_link_plan_mode_t loom_link_plan_mode(const loom_link_plan_t* plan) {
   return plan ? plan->mode : LOOM_LINK_PLAN_MERGE;
+}
+
+loom_link_plan_dependency_policy_t loom_link_plan_dependency_policy(
+    const loom_link_plan_t* plan) {
+  return plan ? plan->dependency_policy
+              : LOOM_LINK_PLAN_DEPENDENCY_COMPLETE;
 }
 
 iree_host_size_t loom_link_plan_symbol_count(const loom_link_plan_t* plan) {

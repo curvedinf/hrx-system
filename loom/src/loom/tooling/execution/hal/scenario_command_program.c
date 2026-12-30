@@ -14,8 +14,10 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
+#include "iree/base/byte_sequence.h"
 #include "loom/runtime/command/hal_command_buffer.h"
 #include "loom/runtime/command/program.h"
+#include "loom/runtime/program/sources.h"
 #include "loom/tooling/execution/hal/artifact.h"
 #include "loom/tooling/execution/hal/invocation.h"
 #include "loom/tooling/execution/hal/testbench_staging.h"
@@ -540,6 +542,37 @@ static iree_status_t loom_run_hal_command_scenario_select_executable_artifact(
   return iree_ok_status();
 }
 
+// Reads the code object an external kernel names, resolved against the
+// module's directory, into a byte sequence the device artifact consumes.
+static iree_status_t loom_run_hal_command_scenario_read_code_object(
+    iree_string_view_t base_directory, loomc_string_view_t locator,
+    iree_allocator_t host_allocator, iree_byte_sequence_t** out_sequence) {
+  *out_sequence = NULL;
+  const loom_runtime_sources_t sources = {
+      .base_directory = base_directory,
+  };
+  loomc_source_t* source = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_sources_open(
+      &sources, iree_string_view_from_loomc(locator), host_allocator,
+      &source));
+  const loomc_byte_span_t contents = loomc_source_contents(source);
+  iree_byte_span_t copy = {NULL, 0};
+  iree_status_t status =
+      iree_allocator_malloc(host_allocator, contents.data_length,
+                            (void**)&copy.data);
+  if (iree_status_is_ok(status)) {
+    copy.data_length = contents.data_length;
+    memcpy((void*)copy.data, contents.data, contents.data_length);
+    status = iree_byte_sequence_create_from_span_move(
+        &copy, host_allocator, out_sequence);
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, (void*)copy.data);
+  }
+  loomc_source_release(source);
+  return status;
+}
+
 static iree_status_t loom_run_hal_command_scenario_compile_request(
     loom_run_hal_command_scenario_product_t* product,
     loomc_request_t* request) {
@@ -585,11 +618,25 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
   loomc_result_release(result);
   result = NULL;
 
+  // A product whose one root is an external kernel binds to its code object
+  // instead of compiling: the executable artifact is the code object's bytes
+  // and the root is the entry symbol within it.
+  loomc_string_view_t code_object = {0};
+  loomc_string_view_t code_symbol = {0};
+  bool is_extern = false;
+  if (iree_status_is_ok(status) && root_count == 1) {
+    loomc_module_function_t function = {0};
+    is_extern = loomc_module_try_lookup_function(module, roots[0], &function) &&
+                loomc_module_function_try_get_code_object(
+                    module, function.function_ordinal, &code_object,
+                    &code_symbol);
+  }
   loomc_host_size_t owned_root_count = 0;
   for (; iree_status_is_ok(status) && owned_root_count < root_count;
        ++owned_root_count) {
     status = iree_status_from_loomc(loomc_string_view_clone(
-        roots[owned_root_count], allocator, &owned_roots[owned_root_count]));
+        is_extern ? code_symbol : roots[owned_root_count], allocator,
+        &owned_roots[owned_root_count]));
   }
   iree_allocator_free(product->host_allocator, roots);
   roots = NULL;
@@ -627,21 +674,27 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
       .config = compilation->config,
       .emit_options = &emit_options,
   };
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && !is_extern) {
     status = iree_status_from_loomc(loomc_compile_artifact(
         compilation->compiler, product->request_workspace,
         provider_options->pass_program, module, &compile_options, allocator,
         &result));
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && !is_extern) {
     status = loom_run_hal_command_scenario_observe_result(
         product, result, IREE_SV("kernel request compilation failed"));
   }
 
   const loomc_artifact_t* executable_artifact = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && !is_extern) {
     status = loom_run_hal_command_scenario_select_executable_artifact(
         result, &executable_artifact);
+  }
+  iree_byte_sequence_t* code_object_sequence = NULL;
+  if (iree_status_is_ok(status) && is_extern) {
+    status = loom_run_hal_command_scenario_read_code_object(
+        provider_options->code_object_base_directory, code_object,
+        product->host_allocator, &code_object_sequence);
   }
   iree_hal_executable_t* executable = NULL;
   if (iree_status_is_ok(status)) {
@@ -652,13 +705,15 @@ static iree_status_t loom_run_hal_command_scenario_compile_request(
   if (iree_status_is_ok(status)) {
     const loom_device_artifact_t device_artifact = {
         .executable_target = product->executable_target,
-        .contents =
-            iree_byte_sequence_from_loomc(executable_artifact->contents),
+        .contents = is_extern ? code_object_sequence
+                              : iree_byte_sequence_from_loomc(
+                                    executable_artifact->contents),
     };
     status = loom_run_hal_artifact_prepare(
         &provider_options->context->runtime, &device_artifact,
         product->host_allocator, &executable);
   }
+  iree_byte_sequence_release(code_object_sequence);
 
   iree_hal_executable_function_t* functions = NULL;
   if (iree_status_is_ok(status)) {

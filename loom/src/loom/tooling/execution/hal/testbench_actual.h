@@ -221,6 +221,9 @@ typedef struct loom_run_hal_testbench_actual_provider_options_t {
   loomc_artifact_manifest_options_t artifact_manifest;
   // Target-side artifact classes requested by the caller.
   loomc_emit_artifact_flags_t emit_artifact_flags;
+  // Directory the code objects of external kernels resolve against, usually
+  // the module's own. Empty requires absolute locators.
+  iree_string_view_t code_object_base_directory;
 } loom_run_hal_testbench_actual_provider_options_t;
 
 typedef struct loom_run_hal_testbench_compile_artifacts_t {

@@ -268,6 +268,7 @@ loom_cc_library(
         "//loom/src/loom/ops/view:builders",
         "//loom/src/loom/runtime/command:hal_command_buffer",
         "//loom/src/loom/runtime/command:program",
+        "//loom/src/loom/runtime/program:sources",
         "//loom/src/loom/tooling/execution:benchmark",
         "//loom/src/loom/tooling/testbench/scenario:executor",
         "//runtime/src/iree/base",

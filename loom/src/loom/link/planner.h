@@ -205,6 +205,10 @@ const loom_link_module_index_t* loom_link_plan_index(
 // Returns the mode that selected |plan|.
 loom_link_plan_mode_t loom_link_plan_mode(const loom_link_plan_t* plan);
 
+// Returns how references in |plan| select the facets of their dependencies.
+loom_link_plan_dependency_policy_t loom_link_plan_dependency_policy(
+    const loom_link_plan_t* plan);
+
 // Returns the number of live symbol selections.
 iree_host_size_t loom_link_plan_symbol_count(const loom_link_plan_t* plan);
 
