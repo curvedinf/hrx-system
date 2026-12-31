@@ -35,6 +35,10 @@ untouched placeholders:
   arena). The thermally settled single-pass AB was rejected by the unchanged
   strict gate on all three decode measures despite +15.7%/+13.3% prefill
   (`../tools/mi100/results/2026-12-31-phase-select-ep4r46p.{json,csv}`);
+  a recheck on the exact qualified `ep4loop` package also matched digests
+  and improved prefill (+2.4%/+1.9%) but still failed two decode metrics
+  (0.9919/1.0034/0.9934;
+  `../tools/mi100/results/2026-12-31-phase-select-ep4loop.{json,csv}`);
   rank telemetry now reports per-phase clock/power skew and PCIe topology,
   but automatic
   clock/power topology balancing remains disabled because the placed default
