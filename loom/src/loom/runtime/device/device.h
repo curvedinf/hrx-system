@@ -69,6 +69,9 @@ typedef struct loom_runtime_device_options_t {
   uint32_t collective_stripe_bytes;
   // Repeat the coherent prefix across equal-sized slots. Zero means one.
   uint32_t collective_slots;
+  // Device ordinal whose local memory owns the first ordinary payload stripe.
+  // Zero keeps the first group device as owner.
+  uint32_t collective_owner_ordinal;
   // Keep a separate coherent arena for decode while the primary arena carries
   // the configured peer placement policy for prefill.
   bool collective_phase_select;

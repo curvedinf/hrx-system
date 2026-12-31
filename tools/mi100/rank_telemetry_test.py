@@ -43,8 +43,18 @@ class RankTelemetryTest(unittest.TestCase):
             self.assertEqual(
                 ranks,
                 [
-                    {"rank": 0, "device": "gpu0", "monitor": "aaaa"},
-                    {"rank": 1, "device": "gpu1", "monitor": "bbbb"},
+                    {
+                        "rank": 0,
+                        "ordinal": 0,
+                        "device": "gpu0",
+                        "monitor": "aaaa",
+                    },
+                    {
+                        "rank": 1,
+                        "ordinal": 1,
+                        "device": "gpu1",
+                        "monitor": "bbbb",
+                    },
                 ],
             )
             samples = root / "samples.jsonl"
@@ -95,6 +105,104 @@ class RankTelemetryTest(unittest.TestCase):
             self.assertEqual(balanced["phase"]["ranks"][0]["pci"], "0000:01:00.0")
             self.assertAlmostEqual(balanced["phase"]["core_mhz_ratio"], 1.0)
             self.assertTrue(balanced["phase"]["balanced"])
+
+    def test_plan_owner_uses_clock_then_power_topology_and_ordinal(self):
+        # Config order gives gpu1 ordinal 0 and gpu0 ordinal 1, while model
+        # rank order is the reverse. The planner must return the group ordinal,
+        # not the model rank, and ignore the idle warm-up phase.
+        ranks = [
+            {
+                "rank": 0,
+                "ordinal": 1,
+                "device": "gpu0",
+                "monitor": "aaaa",
+            },
+            {
+                "rank": 1,
+                "ordinal": 0,
+                "device": "gpu1",
+                "monitor": "bbbb",
+            },
+        ]
+        rows = {
+            "idle": [(300.0, 30.0, "pci0000:80/a/b"), (300.0, 35.0, "pci0000:00/c/d")],
+            "compute-a": [(900.0, 80.0, "pci0000:80/a/b"), (950.0, 84.0, "pci0000:00/c/d")],
+            "compute-b": [(1000.0, 90.0, "pci0000:80/a/b"), (990.0, 88.0, "pci0000:00/c/d")],
+        }
+        balance = {}
+        for tag, pair in rows.items():
+            balance[tag] = {
+                "ranks": [
+                    {
+                        **ranks[0],
+                        "path": pair[0][2],
+                        "core_mhz_mean": pair[0][0],
+                        "power_w_mean": pair[0][1],
+                        "cap_w": 100.0,
+                        "temperature_c_mean": 50.0,
+                    },
+                    {
+                        **ranks[1],
+                        "path": pair[1][2],
+                        "core_mhz_mean": pair[1][0],
+                        "power_w_mean": pair[1][1],
+                        "cap_w": 100.0,
+                        "temperature_c_mean": 49.0,
+                    },
+                ]
+            }
+        analysis = {"ranks": ranks, "balance": balance}
+        plan = rank_telemetry.plan_owner(analysis)
+        # Active mean clocks are 950 and 970 MHz, so gpu1 wins; the returned
+        # ordinal is gpu1's group ordinal (0), not its model rank (1).
+        self.assertEqual(plan["rank"], 1)
+        self.assertEqual(plan["owner_ordinal"], 0)
+        self.assertEqual(plan["phases"], ["compute-a", "compute-b"])
+        self.assertAlmostEqual(plan["core_mhz_mean"], 970.0)
+        self.assertAlmostEqual(plan["power_fraction_mean"], 0.86)
+        self.assertEqual(plan["root_complex"], "pci0000:00")
+
+        # Equal clocks tie on power fraction (gpu0 0.85 against gpu1 0.86).
+        balance["compute-b"]["ranks"][1]["core_mhz_mean"] = 950.0
+        plan = rank_telemetry.plan_owner(analysis)
+        self.assertEqual(plan["rank"], 0)
+        self.assertEqual(plan["owner_ordinal"], 1)
+        self.assertAlmostEqual(plan["power_fraction_mean"], 0.85)
+
+        # Equal clocks and power tie on root-complex sharing; give both the
+        # same active power, then make gpu0 share its root with other ranks by
+        # inserting a third rank in the analysis.
+        balance["compute-b"]["ranks"][1]["power_w_mean"] = 90.0
+        balance["compute-a"]["ranks"][1]["power_w_mean"] = 80.0
+        ranks3 = ranks + [
+            {"rank": 2, "ordinal": 2, "device": "gpu2", "monitor": "cccc"}
+        ]
+        for tag in balance:
+            balance[tag]["ranks"].append(
+                {
+                    "rank": 2,
+                    "ordinal": 2,
+                    "device": "gpu2",
+                    "monitor": "cccc",
+                    "path": "pci0000:80/x/y",
+                    "core_mhz_mean": 100.0,
+                    "power_w_mean": 30.0,
+                    "cap_w": 100.0,
+                    "temperature_c_mean": 49.0,
+                }
+            )
+        # Both gpu0 (rank0) and gpu1 (rank1) now average 950 MHz and 85 W.
+        # gpu0 shares its PCIe root with rank2 while gpu1's root is unique.
+        balance["compute-a"]["ranks"][0]["core_mhz_mean"] = 950.0
+        balance["compute-b"]["ranks"][0]["core_mhz_mean"] = 950.0
+        balance["compute-a"]["ranks"][1]["core_mhz_mean"] = 950.0
+        balance["compute-b"]["ranks"][1]["core_mhz_mean"] = 950.0
+        analysis = {"ranks": ranks3, "balance": balance}
+        plan = rank_telemetry.plan_owner(analysis)
+        self.assertEqual(plan["rank"], 1)
+        self.assertEqual(plan["root_peers"], 1)
+        plan_roots = {c["rank"]: c["root_peers"] for c in plan["candidates"]}
+        self.assertEqual(plan_roots[0], 2)
 
 
 if __name__ == "__main__":

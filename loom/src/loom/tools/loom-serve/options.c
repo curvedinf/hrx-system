@@ -33,6 +33,9 @@ IREE_FLAG(int32_t, collective_stripe_bytes, 0,
 IREE_FLAG(bool, collective_phase_select, false,
           "Keep a separate coherent collective arena for decode while the "
           "configured placement policy serves prefill.");
+IREE_FLAG(int32_t, collective_owner_ordinal, 0,
+          "Device ordinal that owns the collective payload when peer placement "
+          "is enabled. Zero keeps the first member device.");
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
 IREE_FLAG(string, devices, "",
@@ -287,6 +290,12 @@ iree_status_t loom_serve_device_group_allocate(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "collective_control_bytes must be nonnegative");
   }
+  if (FLAG_collective_owner_ordinal < 0 ||
+      (FLAG_collective_owner_ordinal && !FLAG_collective_control_bytes)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "collective owner requires a control prefix and a nonnegative ordinal");
+  }
   loom_runtime_device_options_t* options = configuration->options;
   for (iree_host_size_t i = 0;
        i < configuration->count && iree_status_is_ok(status); ++i) {
@@ -321,6 +330,7 @@ iree_status_t loom_serve_device_group_allocate(
         (uint32_t)FLAG_collective_control_bytes;
     options[i].collective_slots = (uint32_t)FLAG_collective_slots;
     options[i].collective_stripe_bytes = (uint32_t)FLAG_collective_stripe_bytes;
+    options[i].collective_owner_ordinal = (uint32_t)FLAG_collective_owner_ordinal;
     options[i].collective_phase_select = FLAG_collective_phase_select;
   }
   if (iree_status_is_ok(status)) {

@@ -144,12 +144,14 @@ def stop(process):
             process.wait()
 
 
-def placement_flags(control_bytes, stripe_bytes=0, slots=0, phase_select=False):
-    for value in (control_bytes, stripe_bytes, slots):
+def placement_flags(
+    control_bytes, stripe_bytes=0, slots=0, phase_select=False, owner_ordinal=0
+):
+    for value in (control_bytes, stripe_bytes, slots, owner_ordinal):
         if type(value) is not int or not 0 <= value < 2**31:
-            raise ValueError("invalid collective memory size")
-    if (stripe_bytes or slots) and not control_bytes:
-        raise ValueError("striping or slots require a control prefix")
+            raise ValueError("invalid collective memory policy")
+    if (stripe_bytes or slots or owner_ordinal) and not control_bytes:
+        raise ValueError("placement options require a control prefix")
     if phase_select and not control_bytes:
         raise ValueError("phase-selective placement requires a control prefix")
     if slots > 64:
@@ -161,6 +163,8 @@ def placement_flags(control_bytes, stripe_bytes=0, slots=0, phase_select=False):
     ]
     if slots:
         flags.append(f"--collective_slots={slots}")
+    if owner_ordinal:
+        flags.append(f"--collective_owner_ordinal={owner_ordinal}")
     if phase_select:
         flags.append("--collective_phase_select")
     return flags
@@ -187,6 +191,7 @@ def run(
     stripe_bytes=0,
     slots=0,
     phase_select=False,
+    owner_ordinal=0,
 ):
     directory.mkdir()
     settle = getattr(args, "settle_temperature_c", None)
@@ -208,7 +213,11 @@ def run(
     cmd = [str(server_path), f"--devices={args.devices}", f"--listen={address}"]
     if mode != "legacy":
         cmd.append("--launch_fusion=" + mode)
-    cmd.extend(placement_flags(control_bytes, stripe_bytes, slots, phase_select))
+    cmd.extend(
+        placement_flags(
+            control_bytes, stripe_bytes, slots, phase_select, owner_ordinal
+        )
+    )
     cmd.extend("--model=" + str(path) for path in models)
     report = {
         "mode": mode,
@@ -335,8 +344,14 @@ def experiment(args):
         "A": bool(getattr(args, "baseline_phase_select", False)),
         "B": bool(getattr(args, "candidate_phase_select", False)),
     }
+    owners = {
+        "A": int(getattr(args, "baseline_owner_ordinal", 0)),
+        "B": int(getattr(args, "candidate_owner_ordinal", 0)),
+    }
     for arm in variants:
-        placement_flags(control[arm], stripes[arm], slots[arm], phase_select[arm])
+        placement_flags(
+            control[arm], stripes[arm], slots[arm], phase_select[arm], owners[arm]
+        )
     order = experiment_order(args.blocks, args.single_pass)
     hashes = input_hashes(
         args.devices, models, [v[0] for v in variants.values()], args.probe
@@ -354,6 +369,7 @@ def experiment(args):
                         "control_bytes": control[arm],
                         "stripe_bytes": stripes[arm],
                         "slots": slots[arm],
+                        "owner_ordinal": owners[arm],
                         "phase_select": phase_select[arm],
                     }
                     for arm, (server, mode) in variants.items()
@@ -374,6 +390,8 @@ def experiment(args):
             kwargs["stripe_bytes"] = stripes[label]
         if slots[label]:
             kwargs["slots"] = slots[label]
+        if owners[label]:
+            kwargs["owner_ordinal"] = owners[label]
         if phase_select[label]:
             kwargs["phase_select"] = True
         report = run(
@@ -407,6 +425,8 @@ def main():
     ap.add_argument("--candidate-slots", type=int, default=0)
     ap.add_argument("--baseline-phase-select", action="store_true")
     ap.add_argument("--candidate-phase-select", action="store_true")
+    ap.add_argument("--baseline-owner-ordinal", type=int, default=0)
+    ap.add_argument("--candidate-owner-ordinal", type=int, default=0)
     ap.add_argument(
         "--package", required=True, help="rank directory prefix, e.g. ep4r40"
     )

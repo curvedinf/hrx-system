@@ -215,6 +215,12 @@ an arbitrary program accesses atomically. The two-slot experiment keeps
 small messages coherent as well as protecting the control area. An optional
 `--collective_stripe_bytes` distributes payload pages round-robin across
 participating devices. Zero selects the first device.
+`--collective_owner_ordinal=N` selects the group device ordinal whose local
+memory owns the first ordinary payload stripe (and the single owner when no
+stripe width is set); it defaults to zero and requires a control prefix.
+`python3 -m tools.mi100.rank_telemetry <run-directory> --plan-owner` turns
+the measured per-phase rank clocks, power headroom and PCIe roots into a
+recommended owner ordinal.
 
 `--launch_fusion=overlap` groups independently proven neighboring dispatches
 with fusion off. `both-overlap` also enables both kinds of fusion. The
@@ -1432,6 +1438,34 @@ clock-power coupling above makes a placed default fail the strict gate, so
 phase selection remains opt-in and coherent storage remains the qualified
 default. The `--settle-temperature-c` option is retained for reproducible
 thermal starts.
+
+### Rank clock/power topology balancing (opt-in, rejected)
+
+The runtime accepts `--collective_owner_ordinal=N` to place the first payload
+stripe (and the single owner when `--collective_stripe_bytes=0`) on a chosen
+group device rather than ordinal zero. `rank_telemetry.plan_owner` chooses
+that ordinal from active-phase measurements: highest mean core clock first,
+then lower mean power fraction, a PCIe root complex shared by fewer ranks,
+temperature and rank order; `rank_telemetry_test` covers the mapping from
+model rank to group device ordinal and the tie breaks. `served_experiment`
+and `served_gate` record `owner_ordinal` in their manifests and placement
+flags.
+
+Two thermally settled single-pass `AB` gates on `ep4loop` compared the
+default owner (0) with a telemetry-selected owner while both arms used
+`--collective_control_bytes=131072 --collective_slots=2`. The first policy
+chose the lowest power-pressure rank (owner 3); it produced the slowest
+device in six of seven active phases as the owner picked up peer traffic,
+and every metric regressed (ratios 0.9871/0.9939/0.9959/0.9944/0.9933;
+[record](results/2026-12-31-rank-owner-lowest-power-ep4loop.json)). The
+revised highest-clock policy chose owner 2; it matched all digests and
+improved four metrics (1.0026/1.0120/1.0048/1.0166) but the unchanged strict
+gate rejected it on shared-prefix decode (0.9912;
+[table](results/2026-12-31-rank-owner-balance-ep4loop.csv),
+[report](results/2026-12-31-rank-owner-balance-ep4loop.json)). Owner-device
+memory/power contention is therefore measured but not removed, so owner
+selection remains opt-in and owner 0 with coherent storage remains the
+qualified default.
 
 ### Bitwise-qualified GFX908 package at f786bfa
 

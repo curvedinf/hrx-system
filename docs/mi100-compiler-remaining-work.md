@@ -39,10 +39,18 @@ untouched placeholders:
   and improved prefill (+2.4%/+1.9%) but still failed two decode metrics
   (0.9919/1.0034/0.9934;
   `../tools/mi100/results/2026-12-31-phase-select-ep4loop.{json,csv}`);
-  rank telemetry now reports per-phase clock/power skew and PCIe topology,
-  but automatic
-  clock/power topology balancing remains disabled because the placed default
-  is slower on the gate.
+  rank telemetry now reports per-phase clock/power skew and PCIe topology.
+  Rank clock/power topology balancing is implemented as an explicit opt-in
+  `--collective_owner_ordinal=N` runtime option with a telemetry-driven
+  `rank_telemetry.plan_owner` selector (highest mean core clock, then power
+  headroom, PCIe-root sharing, temperature and rank) and manifest/gate
+  coverage. The thermally settled single-pass AB of owner 2 against owner 0
+  on `ep4loop` matched digests and improved four metrics but failed
+  shared-prefix decode at 0.9912, so the strict gate rejected it and coherent
+  storage plus owner 0 remain the qualified default
+  (`../tools/mi100/results/2026-12-31-rank-owner-balance-ep4loop.{json,csv}`);
+  the earlier lowest-power owner 3 policy regressed all five metrics
+  (`../tools/mi100/results/2026-12-31-rank-owner-lowest-power-ep4loop.json`).
 - **Packed Q8_0->GS128 and int8-G128 consumer/fused providers** are
   implemented and tested as opt-in providers with checked-in code objects
   (`tools/mi100/aiter_packed_projection.loom`,
@@ -2174,6 +2182,10 @@ strict gate on decode (ratios 0.9977, 0.9980 and 0.9740); rank telemetry
 links the shared-prefix decode loss to lower clocks after the placed
 prefill. Phase selection therefore remains opt-in and coherent storage is
 the default (`tools/mi100/results/2026-12-31-phase-select-ep4r46p.{csv,json}`).
+The per-rank collective payload owner is selectable with
+`--collective_owner_ordinal=N`; the telemetry planner and the rejected owner-2
+strict gate on `ep4loop` are recorded in
+`tools/mi100/results/2026-12-31-rank-owner-balance-ep4loop.{csv,json}`.
 Decode remained 1,226
 serial dispatches per step in 12.603 ms with no entry above 11.7%
 (all-reduce 1.388 ms); the Q8 projection and head, Mistral5

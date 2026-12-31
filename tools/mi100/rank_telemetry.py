@@ -33,12 +33,13 @@ def phase_windows(results):
 
 
 def rank_devices(devices_path, model_paths):
-    """Map model rank order to monitor key and metric device name."""
+    """Map model rank order to monitor key and group device ordinal."""
     config = json.loads(devices_path.read_text())["devices"]
     by_name = {
         name: entry["uri"].removeprefix("amdgpu://GPU-")
         for name, entry in config.items()
     }
+    ordinals = {name: ordinal for ordinal, name in enumerate(config)}
     ranks = []
     for index, path in enumerate(model_paths):
         model = json.loads(path.read_text())
@@ -46,9 +47,18 @@ def rank_devices(devices_path, model_paths):
         if device not in by_name:
             raise ValueError(f"model {path} uses unknown device {device}")
         rank = model.get("definition", {}).get("options", {}).get("loom_rank", index)
-        ranks.append({"rank": rank, "device": device, "monitor": by_name[device]})
+        ranks.append(
+            {
+                "rank": rank,
+                "ordinal": ordinals[device],
+                "device": device,
+                "monitor": by_name[device],
+            }
+        )
     if len({row["rank"] for row in ranks}) != len(ranks):
         raise ValueError("duplicate rank in model configuration")
+    if len({row["ordinal"] for row in ranks}) != len(ranks):
+        raise ValueError("duplicate device ordinal in model configuration")
     return sorted(ranks, key=lambda row: row["rank"])
 
 
@@ -142,6 +152,90 @@ def balance(phases, ranks, topology_by_monitor):
     return out
 
 
+def plan_owner(analysis, min_active_mhz=500.0):
+    """Choose the collective payload owner from active-phase rank telemetry.
+
+    The collective waits on the slowest member and the owner device also
+    carries peer memory traffic, so prefer the rank with the highest mean core
+    clock across compute phases. Ties prefer lower mean power fraction, a PCIe
+    root complex shared by fewer ranks, lower temperature and lower rank order.
+    The returned ordinal is the group device ordinal used by
+    ``--collective_owner_ordinal`` rather than the model rank.
+    """
+    phases = analysis["balance"]
+    ranks = analysis["ranks"]
+    if not phases or len(ranks) < 2:
+        raise ValueError("owner planning requires at least two ranks and a phase")
+    rows = {
+        p["rank"]: p for phase in phases.values() for p in phase["ranks"]
+    }
+    if len(rows) != len(ranks):
+        raise ValueError("telemetry phases do not cover every rank")
+    active = []
+    for tag, phase in phases.items():
+        if max(p["core_mhz_mean"] for p in phase["ranks"]) >= min_active_mhz:
+            active.append(tag)
+    if not active:
+        raise ValueError("no active telemetry phase for owner planning")
+    topology_by_rank = {r["rank"]: rows[r["rank"]].get("path") or "" for r in ranks}
+    # Use the PCIe root complex prefix (domain and first PCIe path segment).
+    roots = {
+        rank: (path.split("/")[0] if path else f"rank{rank}")
+        for rank, path in topology_by_rank.items()
+    }
+    root_members = {}
+    for root in roots.values():
+        root_members[root] = root_members.get(root, 0) + 1
+    candidates = []
+    for rank in ranks:
+        values = [phases[tag]["ranks"][rank["rank"]] for tag in active]
+        cap = max(value["cap_w"] for value in values) or 1.0
+        pressure = statistics.mean(value["power_w_mean"] / cap for value in values)
+        clock = statistics.mean(value["core_mhz_mean"] for value in values)
+        temperature = statistics.mean(
+            value["temperature_c_mean"] for value in values
+        )
+        root = roots[rank["rank"]]
+        path = topology_by_rank[rank["rank"]]
+        candidates.append(
+            {
+                "rank": rank["rank"],
+                "ordinal": rank.get("ordinal", rank["rank"]),
+                "device": rank["device"],
+                "pci": path.rsplit("/", 1)[-1] if path else None,
+                "root_complex": root,
+                "root_peers": root_members[root],
+                "power_fraction_mean": pressure,
+                "core_mhz_mean": clock,
+                "temperature_c_mean": temperature,
+            }
+        )
+    selected = min(
+        candidates,
+        key=lambda row: (
+            -round(row["core_mhz_mean"], 1),
+            round(row["power_fraction_mean"], 3),
+            row["root_peers"],
+            round(row["temperature_c_mean"], 2),
+            row["rank"],
+        ),
+    )
+    return {
+        "policy": "highest_clock_with_power_topology_tiebreak",
+        "phases": active,
+        "owner_ordinal": selected["ordinal"],
+        "rank": selected["rank"],
+        "device": selected["device"],
+        "pci": selected["pci"],
+        "root_complex": selected["root_complex"],
+        "root_peers": selected["root_peers"],
+        "power_fraction_mean": selected["power_fraction_mean"],
+        "core_mhz_mean": selected["core_mhz_mean"],
+        "temperature_c_mean": selected["temperature_c_mean"],
+        "candidates": sorted(candidates, key=lambda row: row["rank"]),
+    }
+
+
 def analyze(run_directory, drm=Path("/sys/class/drm")):
     run = run_directory / "run.json"
     report = json.loads(run.read_text())
@@ -172,8 +266,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_directory", type=Path)
     parser.add_argument("--drm", type=Path, default=Path("/sys/class/drm"))
+    parser.add_argument(
+        "--plan-owner",
+        action="store_true",
+        help="print only the telemetry-driven collective owner plan",
+    )
     args = parser.parse_args()
-    print(json.dumps(analyze(args.run_directory, args.drm), indent=2))
+    analysis = analyze(args.run_directory, args.drm)
+    output = plan_owner(analysis) if args.plan_owner else analysis
+    print(json.dumps(output, indent=2))
 
 
 if __name__ == "__main__":

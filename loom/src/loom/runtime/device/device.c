@@ -94,6 +94,7 @@ struct loom_runtime_device_group_t {
   uint32_t collective_control_bytes;
   uint32_t collective_stripe_bytes;
   uint32_t collective_slots;
+  uint32_t collective_owner_ordinal;
   bool collective_phase_select;
   // Owned peer-visible collective arena, lazily created for the group.
   loom_runtime_shared_arena_t* shared_arena;
@@ -159,6 +160,10 @@ static iree_status_t loom_runtime_device_open(
 static iree_status_t loom_runtime_device_group_initialize(
     loom_runtime_device_group_t* group,
     const loom_runtime_device_options_t* options) {
+  if (options[0].collective_owner_ordinal >= group->device_count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "collective owner ordinal exceeds device count");
+  }
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < group->device_count && iree_status_is_ok(status); ++i) {
@@ -168,6 +173,8 @@ static iree_status_t loom_runtime_device_group_initialize(
         options[i].collective_slots != options[0].collective_slots ||
         options[i].collective_stripe_bytes !=
             options[0].collective_stripe_bytes ||
+        options[i].collective_owner_ordinal !=
+            options[0].collective_owner_ordinal ||
         options[i].collective_phase_select !=
             options[0].collective_phase_select) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -176,6 +183,7 @@ static iree_status_t loom_runtime_device_group_initialize(
     group->collective_control_bytes = options[0].collective_control_bytes;
     group->collective_stripe_bytes = options[0].collective_stripe_bytes;
     group->collective_slots = options[0].collective_slots;
+    group->collective_owner_ordinal = options[0].collective_owner_ordinal;
     group->collective_phase_select = options[0].collective_phase_select;
     status = loom_runtime_device_open(device, &options[i]);
     if (!iree_status_is_ok(status)) {
@@ -579,7 +587,9 @@ static iree_status_t loom_runtime_shared_arena_map(
                              << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
     memset(&families[i].atomics, 0, sizeof(families[i].atomics));
   }
-  for (iree_host_size_t ordinal = 0; ordinal < group->device_count; ++ordinal) {
+  for (iree_host_size_t offset = 0; offset < group->device_count; ++offset) {
+    const iree_host_size_t ordinal =
+        (group->collective_owner_ordinal + offset) % group->device_count;
     if (!(arena->device_mask & (UINT64_C(1) << ordinal))) {
       continue;
     }

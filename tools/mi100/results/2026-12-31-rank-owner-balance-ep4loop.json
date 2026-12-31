@@ -1,0 +1,158 @@
+{
+  "date": "2026-12-31",
+  "order": "AB",
+  "package": "ep4loop",
+  "server_sha256": "2af77504a7f9a9bcc1192c3000889585e1a555c16ff0b2e4b74f197195970f6f",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "control_bytes": 131072,
+      "slots": 2,
+      "owner_ordinal": 0
+    },
+    "B": {
+      "control_bytes": 131072,
+      "slots": 2,
+      "owner_ordinal": 2
+    }
+  },
+  "owner_plan": {
+    "policy": "highest_clock_with_power_topology_tiebreak",
+    "phases": [
+      "w5-cold-0",
+      "w5-cold-1",
+      "w5-cold-2",
+      "w1-warm-prefix",
+      "w1-warmed-0",
+      "w1-warmed-1",
+      "w1-warmed-2"
+    ],
+    "owner_ordinal": 2,
+    "rank": 2,
+    "device": "gpu2",
+    "pci": "0000:83:00.0",
+    "root_complex": "pci0000:80",
+    "root_peers": 2,
+    "power_fraction_mean": 0.9355008294804213,
+    "core_mhz_mean": 1024.1192486085342,
+    "temperature_c_mean": 53.291352298495156,
+    "candidates": [
+      {
+        "rank": 0,
+        "ordinal": 0,
+        "device": "gpu0",
+        "pci": "0000:c3:00.0",
+        "root_complex": "pci0000:c0",
+        "root_peers": 1,
+        "power_fraction_mean": 0.9451157591463714,
+        "core_mhz_mean": 980.4020691609977,
+        "temperature_c_mean": 53.96508709544424
+      },
+      {
+        "rank": 1,
+        "ordinal": 1,
+        "device": "gpu1",
+        "pci": "0000:86:00.0",
+        "root_complex": "pci0000:80",
+        "root_peers": 2,
+        "power_fraction_mean": 0.9362706020359082,
+        "core_mhz_mean": 984.1446170892599,
+        "temperature_c_mean": 52.18150123685838
+      },
+      {
+        "rank": 2,
+        "ordinal": 2,
+        "device": "gpu2",
+        "pci": "0000:83:00.0",
+        "root_complex": "pci0000:80",
+        "root_peers": 2,
+        "power_fraction_mean": 0.9355008294804213,
+        "core_mhz_mean": 1024.1192486085342,
+        "temperature_c_mean": 53.291352298495156
+      },
+      {
+        "rank": 3,
+        "ordinal": 3,
+        "device": "gpu3",
+        "pci": "0000:03:00.0",
+        "root_complex": "pci0000:00",
+        "root_peers": 1,
+        "power_fraction_mean": 0.9100141355243396,
+        "core_mhz_mean": 1000.180223149866,
+        "temperature_c_mean": 53.95695217480932
+      }
+    ]
+  },
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.01470445375473,
+      "w5_prefill_tok_s": 1740.4838046543673,
+      "w1_warmed_decode_tok_s": 68.46833794689508,
+      "shared_prefix_prefill_tok_s": 1572.1213542040186,
+      "shared_prefix_decode_tok_s": 67.96894650058897
+    },
+    "001-B": {
+      "w5_decode_tok_s": 72.20032781101703,
+      "w5_prefill_tok_s": 1761.3749267647975,
+      "w1_warmed_decode_tok_s": 68.79509499947292,
+      "shared_prefix_prefill_tok_s": 1598.2956863436834,
+      "shared_prefix_decode_tok_s": 67.36773714603187
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0025775757697026,
+      "w5_prefill_tok_s": 1.0120030545843424,
+      "w1_warmed_decode_tok_s": 1.0047723818391983,
+      "shared_prefix_prefill_tok_s": 1.016649053248766,
+      "shared_prefix_decode_tok_s": 0.9911546465627228
+    },
+    "failures": [
+      [
+        "shared_prefix_decode_tok_s",
+        67.36773714603187,
+        67.96894650058897,
+        0.9911546465627228
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 9.210811926051974,
+    "001-B": 9.246689117047936
+  },
+  "owner_plan_source": "rank telemetry of ep4loop placed-prefill phase-selection run 001-B"
+}

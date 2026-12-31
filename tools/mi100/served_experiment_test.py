@@ -43,6 +43,20 @@ class ExperimentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             placement_flags(0, 0, 0, True)
 
+    def test_owner_ordinal_requires_a_placed_arena(self):
+        self.assertEqual(
+            placement_flags(131072, 0, 2, False, 3),
+            [
+                "--collective_control_bytes=131072",
+                "--collective_slots=2",
+                "--collective_owner_ordinal=3",
+            ],
+        )
+        with self.assertRaises(ValueError):
+            placement_flags(0, 0, 0, False, 1)
+        with self.assertRaises(ValueError):
+            placement_flags(131072, 0, 0, False, -1)
+
     def test_devices_match_configuration_order_not_card_numbers(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

@@ -172,6 +172,7 @@ def _read_arms(directory, key):
             spec.get("stripe_bytes", 0),
             spec.get("slots", 0),
             spec.get("phase_select", False),
+            spec.get("owner_ordinal", 0),
         )
         identity, row = tune_fusion.read_observation(
             directory / f"{i:03d}-{arm}",
@@ -235,6 +236,7 @@ def select_placement(directories, key, min_gain=0.005):
                 b.get("stripe_bytes", 0),
                 b.get("slots", 0),
                 b.get("phase_select", False),
+                b.get("owner_ordinal", 0),
             )
         )
         # Each consecutive ABBA or BAAB block has a local baseline. Pooling
