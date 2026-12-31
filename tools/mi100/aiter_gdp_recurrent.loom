@@ -1,0 +1,20 @@
+// The int8-aiter gfx908 single-span GDN decode recurrence provider.
+// It fits the mistral5 decode shape (six heads, 128 keys, 64 values, three
+// updates) for token spans shorter than the chunk boundary and runs one
+// 64-lane wave per (head, value column, span). The code object owns the
+// decay, delta update and query read in registers and publishes state once.
+
+template.decl @llm.mistral5.gdp.recurrent_launch(%chunk_target: i1, %span: index, %spans: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer)
+
+kernel.extern code_object("aiter_gdp_recurrent_gfx908.co") code_symbol("aiter_gdp_recurrent_gfx908") @aiter_gdp_recurrent_gfx908(%spans: index) {
+  %one = index.constant 1 : index
+  %heads = index.constant 6 : index
+  %vd = index.constant 64 : index
+  kernel.launch.config workgroups(%heads, %vd, %spans) workgroup_size(%vd, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer, %layer: i64)
+
+template.def<@llm.mistral5.gdp.recurrent_launch> priority(20) @aiter_gdp_recurrent(%chunk_target: i1, %span: index, %spans: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) where [eq(%chunk_target, 1), range(%span, 1, 63), eq(%heads, 6), eq(%kd, 128), eq(%vd, 64), eq(%updates, 3)] {
+  %layer_i64 = index.cast %layer : offset to i64
+  kernel.launch @aiter_gdp_recurrent_gfx908[%spans](%epoch, %rows, %query, %key, %value, %decays, %betas, %state, %output, %layer_i64) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i64)
+  template.return
+}

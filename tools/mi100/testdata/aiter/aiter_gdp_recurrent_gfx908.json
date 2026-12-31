@@ -1,0 +1,95 @@
+{
+  "recipe": "aiter_gdp_recurrent_gfx908",
+  "source": "aiter/ops/flydsl/kernels/gfx908_gdp_recurrent.py",
+  "source_sha256": "4a1da8a4c9758c7747892d4c0563284273af79309c33f17fb0432175b8a06353",
+  "fork_revision": "8249e07316037453d3520db61566d302a58ee639",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "kernels": [
+    {
+      "kernel": "aiter_gdp_recurrent_gfx908",
+      "code_object": "aiter_gdp_recurrent_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "epoch"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "rows"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "query"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "key"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "value"
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40,
+          "name": "decays"
+        },
+        {
+          "index": 6,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 48,
+          "name": "betas"
+        },
+        {
+          "index": 7,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 56,
+          "name": "state"
+        },
+        {
+          "index": 8,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 64,
+          "name": "output"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 72,
+          "name": "layer"
+        }
+      ],
+      "workgroup_size": [
+        64,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 0,
+      "group_segment_fixed_size": 0,
+      "wavefront_size": 64,
+      "sha256": "d80cf153ada6eab1d2280d840b6ae246e2cd166ca392eeb4c0cec9d1159be5ca"
+    }
+  ]
+}

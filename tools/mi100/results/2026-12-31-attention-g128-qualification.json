@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-31",
+  "fork": "/home/curved/int8-aiter",
+  "fork_revision": "8249e07316037453d3520db61566d302a58ee639",
+  "command": "/tmp/r38_work/r40/gpu env ... /home/curved/int8-vllm/.venv/bin/python -m pytest tests/models/qwen4_exp/test_mi100_g128.py::test_g128_sparse_attention tests/models/qwen4_exp/test_mi100_g128.py::test_interleaved_draft_pages -q",
+  "result": "4 passed, 23 warnings in 11.01s",
+  "tests": [
+    "test_g128_sparse_attention[rows=1,17,513]",
+    "test_interleaved_draft_pages"
+  ],
+  "kv_writer_differential": {
+    "test": "op_tests/flydsl_tests/test_gfx908_kv_cache_g128.py",
+    "result": "2 passed in 6.28s",
+    "cross_check_against": "vllm.v1.attention.ops.triton_reshape_and_cache_flash.reshape_and_cache_g8(group=128)",
+    "cross_check_result": "cache equal True, diff count 0"
+  },
+  "fork_revision_at_test": "8249e07316037453d3520db61566d302a58ee639",
+  "fork_revision_after_kv_commit": "598f5584da"
+}

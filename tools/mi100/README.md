@@ -2134,3 +2134,48 @@ was close to the two striped observations of 13.094 and 13.067 ms.
 These are profiled device spans with rank waits included. They cannot
 establish a serving throughput gain. The slot-relative mapping was
 removed after the experiment.
+
+### GDN decode recurrence provider
+
+`tools/mi100/aiter_gdp_recurrent.loom` registers the int8-aiter gfx908 GDN
+decode recurrence kernel for the mistral5 short-span shape (spans 1..63,
+six heads, key width 128, value width 64, three updates). The code object is
+`aiter_gdp_recurrent_gfx908.co` with provenance record
+`aiter_gdp_recurrent_gfx908.json`; the source is
+`aiter/ops/flydsl/kernels/gfx908_gdp_recurrent.py` in the fork at
+`8249e07316`. The provider is exercised by
+`aiter_gdp_recurrent.loom-test` and the code-object test. On the device, an
+isolated 32-launch graph measures 4.541 µs per call for the external kernel
+against 4.829 µs for the generated `recurrent_register` kernel.
+
+The rebuilt package `ep4gdp` selected the external kernel for all 32 decode
+recurrence launches. A single-pass strict-gate A/B against `ep4q8` matched
+every output digest bitwise but rejected the provider on three decode
+metrics: cold decode 69.3808 against 70.0579 tok/s (0.9903), warmed decode
+66.0957 against 66.5760 (0.9928), and shared-prefix decode 65.0412 against
+66.0430 (0.9848); prefill was 1.0026 and 1.0008. The record is
+[`results/2026-12-31-gdp-ab.json`](results/2026-12-31-gdp-ab.json). The
+provider is therefore bitwise-qualified but not a qualified default; the
+served package keeps the generated recurrence.
+
+### Attention int8 G128 KV-cache writer and differential qualification
+
+`aiter/ops/flydsl/kernels/gfx908_kv_cache_g128.py` in the fork at
+`598f5584da` writes K/V rows into the packed int8 G128 paged cache
+(`[blocks, heads, block, 2*half]`, scale per 128-channel group) using
+half-away-from-zero rounding and the fp16-rounded scale. Its unit test
+`op_tests/flydsl_tests/test_gfx908_kv_cache_g128.py` passes two shape cases
+bitwise against an independent reference, and a direct check against
+`vllm.v1.attention.ops.triton_reshape_and_cache_flash.reshape_and_cache_g8`
+with `group=128` produced identical cache bytes (zero differences) for a
+17-token mixed slot/padding batch.
+
+The int8-vllm G128 differentials were run on the node under the GPU lease:
+`tests/models/qwen4_exp/test_mi100_g128.py::test_g128_sparse_attention`
+(rows 1, 17, 513) and `::test_interleaved_draft_pages` passed, 4 passed in
+11.01 s. The record is
+[`results/2026-12-31-attention-g128-qualification.json`](results/2026-12-31-attention-g128-qualification.json).
+The writer and these differentials qualify the cache write path and the
+int8 G128 sparse/unified attention kernels numerically; the served
+NemoChonk graph still uses the BF16 cache and is not switched by this
+change because its output digests would change.

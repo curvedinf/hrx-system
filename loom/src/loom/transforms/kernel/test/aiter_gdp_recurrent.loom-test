@@ -1,0 +1,69 @@
+// The int8-aiter gfx908 single-span GDN decode recurrence provider replaces a
+// matching applied recurrent_launch site (six heads, 128 keys, 64 values,
+// three updates, short span) with the external 64-lane wave code object.
+// RUN: with-checks emit command-program @decode,@other report
+
+amdgpu.target<gfx908> @gdp_target {subgroup_size = 64}
+
+template.decl @llm.mistral5.gdp.recurrent_launch(%chunk_target: i1, %span: index, %spans: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer)
+
+kernel.extern code_object("aiter_gdp_recurrent_gfx908.co") code_symbol("aiter_gdp_recurrent_gfx908") @aiter_gdp_recurrent_gfx908(%spans: index) {
+  %one = index.constant 1 : index
+  %heads = index.constant 6 : index
+  %vd = index.constant 64 : index
+  kernel.launch.config workgroups(%heads, %vd, %spans) workgroup_size(%vd, %one, %one) : index
+} launch(%epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer, %layer: i64)
+
+kernel.def target(@gdp_target) @fallback_recurrent(%spans: index) {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %spans) workgroup_size(%one, %one, %one) : index
+} launch(%span: index, %spans_arg: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) {
+  kernel.return
+}
+
+template.def<@llm.mistral5.gdp.recurrent_launch> priority(1) @fallback_provider(%chunk_target: i1, %span: index, %spans: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) {
+  kernel.launch @fallback_recurrent[%spans](%span, %spans, %heads, %kd, %vd, %updates, %layer, %epoch, %rows, %query, %key, %value, %decays, %betas, %state, %output) : [index](index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  template.return
+}
+
+template.def<@llm.mistral5.gdp.recurrent_launch> priority(20) @aiter_gdp_recurrent(%chunk_target: i1, %span: index, %spans: index, %heads: index, %kd: index, %vd: index, %updates: index, %layer: offset, %epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) where [eq(%chunk_target, 1), range(%span, 1, 63), eq(%heads, 6), eq(%kd, 128), eq(%vd, 64), eq(%updates, 3)] {
+  %layer_i64 = index.cast %layer : offset to i64
+  kernel.launch @aiter_gdp_recurrent_gfx908[%spans](%epoch, %rows, %query, %key, %value, %decays, %betas, %state, %output, %layer_i64) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i64)
+  template.return
+}
+
+command.def public target(@gdp_target) @decode() launch(%epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) {
+  %yes = scalar.constant true : i1
+  %one = index.constant 1 : index
+  %six = index.constant 6 : index
+  %kd = index.constant 128 : index
+  %vd = index.constant 64 : index
+  %updates = index.constant 3 : index
+  %layer = index.constant 0 : offset
+  template.apply<@llm.mistral5.gdp.recurrent_launch>(%yes, %one, %one, %six, %kd, %vd, %updates, %layer, %epoch, %rows, %query, %key, %value, %decays, %betas, %state, %output) : (i1, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public target(@gdp_target) @other() launch(%epoch: buffer, %rows: buffer, %query: buffer, %key: buffer, %value: buffer, %decays: buffer, %betas: buffer, %state: buffer, %output: buffer) {
+  %yes = scalar.constant true : i1
+  %span = index.constant 64 : index
+  %one = index.constant 1 : index
+  %six = index.constant 6 : index
+  %kd = index.constant 128 : index
+  %vd = index.constant 64 : index
+  %updates = index.constant 3 : index
+  %layer = index.constant 0 : offset
+  template.apply<@llm.mistral5.gdp.recurrent_launch>(%yes, %span, %one, %six, %kd, %vd, %updates, %layer, %epoch, %rows, %query, %key, %value, %decays, %betas, %state, %output) : (i1, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// ----
+// The decode shape selects the external recurrence with six by sixty-four by
+// one workgroups; the long-span site falls back to the generated provider.
+// CHECK: *COMPILE-REPORT: summary artifact=target-artifact status=OK*
+// CHECK: *command_program[0]: @decode*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @aiter_gdp_recurrent_gfx908 arguments=10 workgroups=[6, 64, 1]*
+// CHECK: *command_program[1]: @other*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @fallback_recurrent arguments=16 workgroups=[1, 1, 1]*

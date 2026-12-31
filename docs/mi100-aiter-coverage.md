@@ -187,9 +187,21 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   int8-vllm names a GDN attention backend; none has a gfx908 op test, and
   the fork's own README suspects its GDN modules are unused by the serving
   stack, which runs the recurrence through FLA Triton kernels. The
-  recurrence is the third largest prefill cost. Verdict: qualify the
-  fork's kernels on the node against the Loom recurrence, and treat the FLA
-  kernels the serving stack runs as the algorithmic oracle either way.
+  recurrence is the third largest prefill cost. A new FlyDSL gfx908 decode
+  recurrence kernel (`gfx908_gdp_recurrent.py`, fork `8249e07316`) is
+  integrated as a bitwise-matching provider (`aiter_gdp_recurrent.loom`)
+  and is faster in an isolated 32-launch graph (4.541 against 4.829 µs per
+  call), but the unchanged strict served gate rejects it on all three
+  decode metrics (0.9903, 0.9928, 0.9848) while prefill is neutral and all
+  digests match. It is therefore not a qualified default. The 39 ms prefill
+  chunk remains Loom's exact f32 `recurrent_chunk`; the fork's BF16/f16
+  chunk path still changes numerics and has not replaced it. Verdict:
+  decode kernel implemented and bitwise-verified but rejected on served
+  performance; prefill replacement remains blocked on exactness.
+  Separately, the new int8 G128 KV-cache writer (`gfx908_kv_cache_g128.py`,
+  fork `598f5584da`) matches the Triton G128 writer byte for byte, and the
+  int8-vllm unified/QSA G128 differential tests pass 4/4 on the node
+  (`results/2026-12-31-attention-g128-qualification.json`).
 
 **Stays with Loom.** The fused products — the glue around every adopted
 kernel — and the LM head at decode's M, where the projection crossover
