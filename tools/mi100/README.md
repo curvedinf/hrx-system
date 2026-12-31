@@ -2295,3 +2295,46 @@ decode. The 512-token prefill busy time rose from 287.960 to 292.159 ms and
 decode busy time from 11.660 to 11.734 ms in that capture; job digests
 matched the baseline. The hoist is therefore reverted from `model.loom`;
 whole-region planning and persistent execution remain unimplemented.
+
+### Mistral5 int8-G128 fused provider and consumer graph wiring (opt-in, rejected)
+
+The model-source branch `int8-fused` at commit `bfa45d6` wires the fused
+all-reduce/RMSNorm/G128-quant provider and the INT8 G128 projection consumer
+into the actual Mistral5 graph instead of leaving them as standalone
+fixtures. The adapter (`lib/programs/mistral5/wide_residual.loom`, mirrored
+as `tools/mi100/aiter_mistral5_fused_g128.loom`) runs the existing
+three-stream `wide_residual` mode 2 to update the hyperconnection streams
+and obtain the combined pre-normalized vector. A small
+`@llm.mistral5.fused_input_prepare` kernel scales that vector by `1/world`
+and zeroes a residual partner, so the existing fused kernel's world-4
+all-reduce plus zero residual reproduces the pre-normalized vector before
+its RMSNorm and fp16-scaled G128 quantization. The returned INT8 codes and
+scales feed the packed Q8_0->GS128 consumer in the dense and shared-MoE FFN
+projections. The adapter predicate drops `world` and `arena_bytes` constraints
+because those are late-bound serving configuration values during template
+selection; the model package sets `loom_collective_bytes=67108864` so the
+fused staging area fits the 64 MiB peak row working set.
+
+The checked-in `aiter_mistral5_fused_g128.loom-test` fixture (1 passed)
+verifies the composed command program: the stub wide-residual provider,
+`fused_input_prepare`, `aiter_fused_ar_norm_int8_g128_f32_w4`, the scale
+derivation/cast kernels, and `aiter_packed_gemm_mt2` declarations from three
+provider files. The provider predicate in `tools/mi100/aiter_fused_collective.loom`
+was relaxed to the statically decidable shape constraints in the same change.
+
+The opt-in package `ep4int8` booted and served the full four-rank probe, so
+the graph was genuinely wired. The thermally settled single-pass `AB` gate
+against `ep4q8` is recorded in
+[`results/2026-12-31-int8-mistral5-ab.json`](results/2026-12-31-int8-mistral5-ab.json):
+all output digests changed and all five throughput metrics regressed
+(ratios `0.5422` decode, `0.6474` prefill, `0.5437` warmed decode, `0.6714`
+shared-prefix prefill, `0.5453` shared-prefix decode). The strict gate
+rejected the candidate. A dispatch profile
+([`results/2026-12-31-int8-mistral5-profile.json`](results/2026-12-31-int8-mistral5-profile.json))
+confirms the new path executed: 32 calls per submission each of the fused
+kernel, `fused_input_prepare`, scale derivation and scale cast, plus both
+`packed_all<1,1>` and `packed_all<2,1>` kernels. The adapter's extra
+world-4 bridge alone cost 100.733 ms in the 512-token prefill graph and
+0.808 ms in decode per rank submission; the numeric change and double
+collective synchronization keep this opt-in path out of the default until
+it is made bitwise-exact or an owner accepts its numerics.

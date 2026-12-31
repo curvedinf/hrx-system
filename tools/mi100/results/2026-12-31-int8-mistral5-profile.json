@@ -1,0 +1,194 @@
+{
+  "date": "2026-12-31",
+  "package": "ep4int8",
+  "qualification_package": "ep4q8",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "capture_jobs": [
+    "warm",
+    "prefill_small",
+    "prefill_long",
+    "decode"
+  ],
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "73475cb40a56",
+    "decode": "6b49c7b7da77"
+  },
+  "graphs": [
+    {
+      "dispatches": 2502,
+      "rank_submissions": 32,
+      "mean_busy_ms": 456.335,
+      "kernels": {
+        "aiter_fused_ar_norm_int8_g128_f32_w4": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 100.733,
+          "mean_call_us": 3147.92
+        },
+        "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 83.362,
+          "mean_call_us": 2605.06
+        },
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 42.843,
+          "mean_call_us": 765.06
+        },
+        "aiter_q8_gemm_gfx908": {
+          "calls_per_submission": 272,
+          "mean_total_ms": 24.623,
+          "mean_call_us": 90.52
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 2.747,
+          "mean_call_us": 85.85
+        },
+        "aiter_q8_reduce_gfx908": {
+          "calls_per_submission": 140,
+          "mean_total_ms": 1.781,
+          "mean_call_us": 12.72
+        },
+        "llm.mistral5.fused_input_prepare": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.764,
+          "mean_call_us": 23.88
+        },
+        "aiter_g128_scale_cast_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.396,
+          "mean_call_us": 12.37
+        }
+      }
+    },
+    {
+      "dispatches": 2166,
+      "rank_submissions": 4,
+      "mean_busy_ms": 242.36,
+      "kernels": {
+        "aiter_fused_ar_norm_int8_g128_f32_w4": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 51.696,
+          "mean_call_us": 1615.49
+        },
+        "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 44.051,
+          "mean_call_us": 1376.58
+        },
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 27.963,
+          "mean_call_us": 499.33
+        },
+        "aiter_q8_gemm_gfx908": {
+          "calls_per_submission": 272,
+          "mean_total_ms": 15.395,
+          "mean_call_us": 56.6
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 2.534,
+          "mean_call_us": 79.18
+        },
+        "aiter_q8_reduce_gfx908": {
+          "calls_per_submission": 204,
+          "mean_total_ms": 1.123,
+          "mean_call_us": 5.51
+        },
+        "llm.mistral5.fused_input_prepare": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.441,
+          "mean_call_us": 13.77
+        },
+        "aiter_g128_scale_cast_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.16,
+          "mean_call_us": 4.99
+        }
+      }
+    },
+    {
+      "dispatches": 1522,
+      "rank_submissions": 4,
+      "mean_busy_ms": 4201.456,
+      "kernels": {
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 16.653,
+          "mean_call_us": 297.38
+        },
+        "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 13.282,
+          "mean_call_us": 415.07
+        },
+        "aiter_fused_ar_norm_int8_g128_f32_w4": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 9.356,
+          "mean_call_us": 292.38
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 2.414,
+          "mean_call_us": 75.45
+        },
+        "llm.mistral5.fused_input_prepare": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.193,
+          "mean_call_us": 6.03
+        },
+        "aiter_g128_scale_cast_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.149,
+          "mean_call_us": 4.66
+        }
+      }
+    },
+    {
+      "dispatches": 1258,
+      "rank_submissions": 72,
+      "mean_busy_ms": 23.534,
+      "kernels": {
+        "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 8.974,
+          "mean_call_us": 280.44
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 2.477,
+          "mean_call_us": 77.4
+        },
+        "aiter_q8_tiled_gfx908": {
+          "calls_per_submission": 68,
+          "mean_total_ms": 1.058,
+          "mean_call_us": 15.56
+        },
+        "aiter_fused_ar_norm_int8_g128_f32_w4": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.808,
+          "mean_call_us": 25.26
+        },
+        "llm.mistral5.fused_input_prepare": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.254,
+          "mean_call_us": 7.95
+        },
+        "aiter_q8_k384_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.173,
+          "mean_call_us": 5.42
+        },
+        "aiter_g128_scale_cast_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.153,
+          "mean_call_us": 4.78
+        }
+      }
+    }
+  ],
+  "note": "Confirmed in the served command programs: 32 launches per submission each of aiter_fused_ar_norm_int8_g128_f32_w4, llm.mistral5.fused_input_prepare, aiter_q8_g128_scales_gfx908 and aiter_g128_scale_cast_gfx908, plus 2304 packed_all<1,1> and 1280 packed_all<2,1> captures across the profile. The fused world-4 bridge alone took 100.7 ms of the 512-token prefill graph and 0.81 ms of decode per rank submission."
+}

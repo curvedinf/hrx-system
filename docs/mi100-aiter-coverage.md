@@ -218,6 +218,12 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   numerics relative to the bitwise-qualified defaults, and the NemoChonk
   graph has no matching int8-G128 consumer sites because it uses the
   three-stream FP32 `wide_residual` hyperconnection, so neither is defaulted.
+  An opt-in Mistral5 branch (`int8-fused` at `bfa45d6`) now wires the fused
+  provider and consumer through a `wide_residual` mode-2 adapter and
+  `fused_input_prepare` bridge, and `ep4int8` was gated: it booted and
+  executed 32 fused/scale/cast calls per submission, but all five metrics
+  regressed (0.5422--0.6714) and all output digests changed, so the strict
+  gate rejects it as a default.
 
 **Stays with Loom.** The fused products — the glue around every adopted
 kernel — and the LM head at decode's M, where the projection crossover

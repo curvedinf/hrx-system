@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-31",
+  "order": "AB",
+  "baseline_package": "ep4q8",
+  "candidate_package": "ep4int8",
+  "server_sha256": "cb0f4ac3af67d242687affcf58c0afa3bf77fbe87989874394e76e07f0ce97f5",
+  "settle_temperature_c": 48,
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 71.16454439064702,
+      "w5_prefill_tok_s": 1673.9917536304781,
+      "w1_warmed_decode_tok_s": 67.63417136648778,
+      "shared_prefix_prefill_tok_s": 1528.9656584837774,
+      "shared_prefix_decode_tok_s": 67.52917939039239
+    },
+    "001-B": {
+      "w5_decode_tok_s": 38.58574606542218,
+      "w5_prefill_tok_s": 1083.7178818128443,
+      "w1_warmed_decode_tok_s": 36.77146985004522,
+      "shared_prefix_prefill_tok_s": 1026.5727001941323,
+      "shared_prefix_decode_tok_s": 36.82601442344141
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.5422046385010427,
+      "w5_prefill_tok_s": 0.6473854363156364,
+      "w1_warmed_decode_tok_s": 0.5436818269095437,
+      "shared_prefix_prefill_tok_s": 0.6714164536645965,
+      "shared_prefix_decode_tok_s": 0.5453348427432656
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        38.58574606542218,
+        71.16454439064702,
+        0.5422046385010427
+      ],
+      [
+        "w5_prefill_tok_s",
+        1083.7178818128443,
+        1673.9917536304781,
+        0.6473854363156364
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        36.77146985004522,
+        67.63417136648778,
+        0.5436818269095437
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1026.5727001941323,
+        1528.9656584837774,
+        0.6714164536645965
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        36.82601442344141,
+        67.52917939039239,
+        0.5453348427432656
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": false,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "00be10392a93bc92c0ae06e745744cc1bd11f95ec2614a4fdd9e101223d79362",
+        "3b320195f6592f0936616d0ba281f1b37fec6d6123c2e2c0281b3fb49436dc04",
+        "95c526ebdfe8185807f8b08071fde77986f5941eb0b7817f28fb896d23930dd3"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "3653fa1c8343d89415301705fcc90454040b67433f325cdd34a80f549c478c88",
+        "1d0f59024888751d7022db29cbc7865750d845aebd4e6dd80d0c5bd2b55150d6",
+        "0cb01cb3edc49883f07d5a773cefcbc5d64a4e22f2fff4e66a1b434562fe4b9c"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 35.07032510219142,
+    "001-B": 33.89444343466312
+  },
+  "strict_passed": false,
+  "wiring_source": {
+    "repo": "/home/curved/hrx-system/.tmp/loom",
+    "branch": "int8-fused",
+    "commit": "bfa45d6",
+    "remote": "https://github.com/curvedinf/loom.git"
+  },
+  "rejected_reason": "all five throughput metrics regressed (ratios 0.5422, 0.6474, 0.5437, 0.6714, 0.5453) and output digests changed; the int8 G128 quantization and the world-4 fused collective bridge are not bit-preserving against the exact FP32 graph"
+}

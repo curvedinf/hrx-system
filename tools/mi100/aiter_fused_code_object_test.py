@@ -23,6 +23,11 @@ class AiterFusedCodeObjectTest(unittest.TestCase):
         )
         self.source = (top / self.record["source"]).read_bytes()
         self.provider = (top / "aiter_fused_collective.loom").read_text()
+        self.adapter = (
+            (top / "aiter_mistral5_fused_int8_g128.loom").read_text()
+            if False
+            else (top / "aiter_mistral5_fused_g128.loom").read_text()
+        )
 
     def test_record_matches_source_and_object(self) -> None:
         self.assertEqual(
@@ -48,6 +53,17 @@ class AiterFusedCodeObjectTest(unittest.TestCase):
             [a["size"] for a in kernel["arguments"]],
             [8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 8],
         )
+
+    def test_mistral5_wide_residual_adapter(self) -> None:
+        self.assertIn(
+            "template.decl @mistral5.wide_residual_fused_int8_g128", self.adapter
+        )
+        self.assertIn(
+            "template.def<@mistral5.wide_residual_fused_int8_g128>", self.adapter
+        )
+        self.assertIn("@collective.allreduce_residual_rms_int8_g128", self.adapter)
+        self.assertIn("@llm.mistral5.wide_residual", self.adapter)
+        self.assertIn("@llm.mistral5.fused_input_prepare", self.adapter)
 
 
 if __name__ == "__main__":

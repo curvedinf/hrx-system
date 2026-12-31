@@ -44,9 +44,12 @@ untouched placeholders:
   (`tools/mi100/aiter_packed_projection.loom`,
   `tools/mi100/aiter_g128_projection.loom`,
   `tools/mi100/aiter_fused_collective.loom`). The fork prep kernels and
-  bitwise helper tests are at `ca05fd1dc4` (formatted at `cd656082a8`); the
-  model graph blocker is the three-stream FP32 `wide_residual`
-  hyperconnection.
+  bitwise helper tests are at `ca05fd1dc4` (formatted at `cd656082a8`). An
+  opt-in Mistral5 graph branch (`int8-fused` at `bfa45d6`) wires both
+  providers via a `wide_residual` mode-2 adapter and a fused-input bridge;
+  its `ep4int8` package was gated and rejected on all five metrics
+  (0.5422/0.6474/0.5437/0.6714/0.5453) and changed digests, so it is not
+  defaulted.
 - **Attention and recurrence**: the int8 G128 KV writer matches the Triton
   writer byte-for-byte, unified/QSA differentials pass 4/4 on the node, and
   the three QSA FlyDSL targets are registered as automatic providers with

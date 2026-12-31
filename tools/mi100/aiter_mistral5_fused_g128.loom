@@ -1,0 +1,56 @@
+// Copyright 2026 AMD ROCm(TM) Software
+// SPDX-License-Identifier: MIT
+// Mistral5 three-stream wide-residual adapter for the int8-aiter fused
+// all-reduce/RMSNorm/G128-quant provider and its INT8 G128 projection consumer.
+
+kernel.def @llm.mistral5.fused_input_prepare(%rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%rows: index, %width: index, %world: index, %pre: buffer, %scaled: buffer, %zero: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %step = index.constant 256 : index
+  %origin = index.constant 0 : offset
+  %row_safe = index.assume %row [lt(%row, %rows)] : index
+  %world32 = index.cast %world : index to i32
+  %world_f = scalar.uitofp %world32 : i32 to f32
+  %one_f = scalar.constant 1.0 : f32
+  %inv = scalar.divf %one_f, %world_f : f32
+  %zero_f = scalar.constant 0.0 : f32
+  %pre_view = buffer.view %pre[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %scaled_view = buffer.view %scaled[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  %zero_view = buffer.view %zero[%origin] : buffer -> view<[%rows]x[%width]xf32>
+  scf.for %column = [%lane to %width step %step] {
+    %value = view.load %pre_view[%row_safe, %column] : view<[%rows]x[%width]xf32> -> f32
+    %product = scalar.mulf %value, %inv : f32
+    view.store %product, %scaled_view[%row_safe, %column] : f32, view<[%rows]x[%width]xf32>
+    view.store %zero_f, %zero_view[%row_safe, %column] : f32, view<[%rows]x[%width]xf32>
+  }
+  kernel.return
+}
+
+template.decl @mistral5.wide_residual_fused_int8_g128(%rows: index, %width: index, %encoding: index, %baked_read: i1, %epsilon: f32, %count: buffer, %update: buffer, %read_weights: buffer, %write_weights: buffer, %retention: buffer, %gamma: buffer, %state: buffer, %rank: index, %world: index, %collective_base: i64, %collective_bytes: offset) -> (buffer, buffer)
+
+template.def<@mistral5.wide_residual_fused_int8_g128> priority(20) @mistral5_wide_residual_fused_int8_g128(%rows: index, %width: index, %encoding: index, %baked_read: i1, %epsilon: f32, %count: buffer, %update: buffer, %read_weights: buffer, %write_weights: buffer, %retention: buffer, %gamma: buffer, %state: buffer, %rank: index, %world: index, %collective_base: i64, %collective_bytes: offset) -> (buffer, buffer) where [range(%rows, 1, 512), range(%width, 1, 8192)] {
+  %two = index.constant 2 : index
+  %four = index.constant 4 : offset
+  %two_bytes = index.constant 2 : offset
+  %zero_offset = index.constant 0 : offset
+  %hidden = index.constant 3072 : index
+  %group = index.constant 128 : index
+  %elements = index.mul %rows, %width : index
+  %bytes = index.scale %elements, %four : index, offset -> offset
+  %groups = index.div %width, %group : index
+  %scale_elements = index.mul %rows, %groups : index
+  %scale_bytes = index.scale %scale_elements, %two_bytes : index, offset -> offset
+  %pre = buffer.alloca<global> align(256) %bytes : buffer
+  %scaled = buffer.alloca<global> align(256) %bytes : buffer
+  %zero = buffer.alloca<global> align(256) %bytes : buffer
+  %codes = buffer.alloca<global> align(256) %bytes : buffer
+  %scales = buffer.alloca<global> align(16) %scale_bytes : buffer
+  template.apply<@llm.mistral5.wide_residual>(%rows, %width, %two, %encoding, %baked_read, %epsilon, %count, %update, %read_weights, %write_weights, %retention, %gamma, %state, %pre) : (index, index, index, index, i1, f32, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @llm.mistral5.fused_input_prepare[%rows](%rows, %width, %world, %pre, %scaled, %zero) : [index](index, index, index, buffer, buffer, buffer)
+  template.apply<@collective.allreduce_residual_rms_int8_g128>(%rows, %hidden, %group, %rank, %world, %epsilon, %scaled, %zero, %pre, %gamma, %codes, %scales, %collective_base, %collective_bytes, %zero_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, buffer, buffer, i64, offset, offset)
+  template.return %codes, %scales : buffer, buffer
+}

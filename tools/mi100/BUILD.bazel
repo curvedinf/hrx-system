@@ -689,6 +689,7 @@ iree_py_test(
     data = [
         "aiter_fused_ar_norm_quant_gfx908.hip",
         "aiter_fused_collective.loom",
+        "aiter_mistral5_fused_g128.loom",
         "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4.co",
         "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4.json",
     ],

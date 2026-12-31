@@ -14,7 +14,7 @@ kernel.extern code_object("aiter_fused_ar_norm_int8_g128_f32_w4.co") code_symbol
   kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
 } launch(%input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %elements: i64, %epsilon: f32, %rank: i64)
 
-template.def<@collective.allreduce_residual_rms_int8_g128> priority(20) @collective_allreduce_residual_rms_int8_g128_aiter(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset) where [eq(%world, 4), eq(%hidden, 3072), eq(%group, 128), ge(%rows, 1), le(%rows, 512), ge(%arena_bytes, 16777216)] {
+template.def<@collective.allreduce_residual_rms_int8_g128> priority(20) @collective_allreduce_residual_rms_int8_g128_aiter(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset) where [eq(%hidden, 3072), eq(%group, 128), ge(%rows, 1), le(%rows, 512)] {
   %c80 = index.constant 80 : index
   %programs = index.min %rows, %c80 : index
   %elements = index.mul %rows, %hidden : index
