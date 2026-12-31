@@ -15,6 +15,7 @@ from tools.mi100.served_experiment import (
     experiment_order,
     input_hashes,
     orders,
+    placement_flags,
     snapshot,
     stop,
 )
@@ -29,6 +30,18 @@ class ExperimentTest(unittest.TestCase):
     def test_single_pass_runs_each_arm_once(self):
         self.assertEqual(experiment_order(1, single_pass=True), "AB")
         self.assertEqual(experiment_order(2, single_pass=False), "ABBABAAB")
+
+    def test_phase_select_requires_a_placed_arena(self):
+        self.assertEqual(
+            placement_flags(131072, 0, 2, True),
+            [
+                "--collective_control_bytes=131072",
+                "--collective_slots=2",
+                "--collective_phase_select",
+            ],
+        )
+        with self.assertRaises(ValueError):
+            placement_flags(0, 0, 0, True)
 
     def test_devices_match_configuration_order_not_card_numbers(self):
         with TemporaryDirectory() as temp:

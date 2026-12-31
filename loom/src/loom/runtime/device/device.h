@@ -69,6 +69,9 @@ typedef struct loom_runtime_device_options_t {
   uint32_t collective_stripe_bytes;
   // Repeat the coherent prefix across equal-sized slots. Zero means one.
   uint32_t collective_slots;
+  // Keep a separate coherent arena for decode while the primary arena carries
+  // the configured peer placement policy for prefill.
+  bool collective_phase_select;
 } loom_runtime_device_options_t;
 
 // Creates every requested HAL device from its application-selected driver,
@@ -156,6 +159,16 @@ uint64_t loom_runtime_shared_arena_device_address(
 // Allocated byte extent of the shared arena.
 iree_device_size_t loom_runtime_shared_arena_byte_length(
     const loom_runtime_shared_arena_t* arena);
+
+// Whether the group carries a separate coherent arena for decode.
+bool loom_runtime_device_group_collective_phase_select(
+    const loom_runtime_device_group_t* group);
+
+// Ensures the group's coherent decode arena exists and returns it. Requires a
+// phase-selecting group with one or more member devices.
+iree_status_t loom_runtime_device_group_ensure_decode_arena(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena);
 
 // Application pool inventory; immutable after setup. Indices are resolved by
 // the caller and are independent of execution device indices.

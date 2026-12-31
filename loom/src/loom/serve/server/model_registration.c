@@ -818,7 +818,20 @@ static iree_status_t loom_serve_text_collective_options(
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "shared collective arena has no device address");
   }
-  // Insert the field before the closing brace of the options object.
+  uint64_t decode_address = 0;
+  if (loom_runtime_device_group_collective_phase_select(group)) {
+    loom_runtime_shared_arena_t* decode_arena = NULL;
+    IREE_RETURN_IF_ERROR(loom_runtime_device_group_ensure_decode_arena(
+        group, device_mask, (iree_device_size_t)collective_bytes,
+        &decode_arena));
+    decode_address = loom_runtime_shared_arena_device_address(decode_arena);
+    if (!decode_address || decode_address == address) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "phase-selected decode collective arena has no distinct address");
+    }
+  }
+  // Insert the fields before the closing brace of the options object.
   iree_host_size_t end = options.size;
   while (end && (options.data[end - 1] == ' ' || options.data[end - 1] == '\n' ||
                  options.data[end - 1] == '\r' || options.data[end - 1] == '\t')) {
@@ -829,13 +842,23 @@ static iree_status_t loom_serve_text_collective_options(
                             "loom_collective options must be a JSON object");
   }
   const iree_host_size_t closing = end - 1;
-  char field[96];
-  const int field_length = snprintf(field, sizeof(field),
-                                    ",\"loom_collective_base\":%" PRIu64,
-                                    address);
+  char field[192];
+  int field_length = snprintf(field, sizeof(field),
+                              ",\"loom_collective_base\":%" PRIu64, address);
   if (field_length <= 0 || (iree_host_size_t)field_length >= sizeof(field)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "collective arena option field is too large");
+  }
+  if (decode_address) {
+    const int extra = snprintf(
+        field + field_length, sizeof(field) - (iree_host_size_t)field_length,
+        ",\"loom_collective_decode_base\":%" PRIu64, decode_address);
+    if (extra <= 0 ||
+        (iree_host_size_t)(field_length + extra) >= sizeof(field)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "collective decode option field is too large");
+    }
+    field_length += extra;
   }
   const iree_host_size_t new_length =
       options.size + (iree_host_size_t)field_length;

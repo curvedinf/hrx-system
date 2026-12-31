@@ -94,8 +94,11 @@ struct loom_runtime_device_group_t {
   uint32_t collective_control_bytes;
   uint32_t collective_stripe_bytes;
   uint32_t collective_slots;
+  bool collective_phase_select;
   // Owned peer-visible collective arena, lazily created for the group.
   loom_runtime_shared_arena_t* shared_arena;
+  // Optional coherent decode arena when phase selection is enabled.
+  loom_runtime_shared_arena_t* shared_decode_arena;
   // Owned execution records, borrowed by model owners.
   loom_runtime_device_t devices[];
 };
@@ -164,13 +167,16 @@ static iree_status_t loom_runtime_device_group_initialize(
             options[0].collective_control_bytes ||
         options[i].collective_slots != options[0].collective_slots ||
         options[i].collective_stripe_bytes !=
-            options[0].collective_stripe_bytes) {
+            options[0].collective_stripe_bytes ||
+        options[i].collective_phase_select !=
+            options[0].collective_phase_select) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "device collective memory policies differ");
     }
     group->collective_control_bytes = options[0].collective_control_bytes;
     group->collective_stripe_bytes = options[0].collective_stripe_bytes;
     group->collective_slots = options[0].collective_slots;
+    group->collective_phase_select = options[0].collective_phase_select;
     status = loom_runtime_device_open(device, &options[i]);
     if (!iree_status_is_ok(status)) {
       status = iree_status_annotate_f(
@@ -352,9 +358,14 @@ iree_status_t loom_runtime_device_group_free(
           "serving pool %" PRIhsz " still has live consumers", i);
     }
   }
-  if (group->shared_arena) {
-    for (iree_host_size_t i = 0; i < group->shared_arena->pool_count; ++i) {
-      if (!loom_runtime_pool_prepare_release(group->shared_arena->pools[i])) {
+  loom_runtime_shared_arena_t* arenas[] = {group->shared_arena,
+                                           group->shared_decode_arena};
+  for (iree_host_size_t a = 0; a < IREE_ARRAYSIZE(arenas); ++a) {
+    if (!arenas[a]) {
+      continue;
+    }
+    for (iree_host_size_t i = 0; i < arenas[a]->pool_count; ++i) {
+      if (!loom_runtime_pool_prepare_release(arenas[a]->pools[i])) {
         return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                 "shared collective arena still has consumers");
       }
@@ -372,6 +383,11 @@ iree_status_t loom_runtime_device_group_free(
   }
   if (!iree_status_is_ok(status)) {
     return status;
+  }
+  if (group->shared_decode_arena) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_shared_arena_free(group, group->shared_decode_arena));
+    group->shared_decode_arena = NULL;
   }
   if (group->shared_arena) {
     IREE_RETURN_IF_ERROR(
@@ -526,7 +542,8 @@ static iree_status_t loom_runtime_device_group_fill_arena_families(
 static iree_status_t loom_runtime_shared_arena_map(
     loom_runtime_device_group_t* group, loom_runtime_shared_arena_t* arena,
     iree_hal_pool_family_access_t* families, iree_host_size_t family_count,
-    iree_hal_queue_t* queue, loom_runtime_device_t* owner) {
+    iree_hal_queue_t* queue, loom_runtime_device_t* owner,
+    uint32_t control_bytes, uint32_t stripe_bytes, uint32_t slots) {
   const iree_hal_pool_scope_t scope = {
       .families = families,
       .family_count = family_count,
@@ -576,7 +593,7 @@ static iree_status_t loom_runtime_shared_arena_map(
         &arena->pools[index]));
     sources[index] = loom_runtime_pool_storage(arena->pools[index]);
     ++arena->pool_count;
-    if (!group->collective_stripe_bytes) {
+    if (!stripe_bytes) {
       break;
     }
   }
@@ -598,9 +615,8 @@ static iree_status_t loom_runtime_shared_arena_map(
   }
   loom_runtime_collective_layout_t layout;
   IREE_RETURN_IF_ERROR(loom_runtime_collective_layout_plan(
-      arena->byte_length, group->collective_control_bytes, unit,
-      arena->pool_count - 1, group->collective_stripe_bytes,
-      group->collective_slots, &layout));
+      arena->byte_length, control_bytes, unit, arena->pool_count - 1,
+      stripe_bytes, slots, &layout));
   // Append a coherent signal tail after the requested extent. External
   // collective kernels locate it at align_up(arena_bytes, 4096); keep the
   // tail at that exact offset and fail if the platform granularity makes it
@@ -675,23 +691,26 @@ static iree_status_t loom_runtime_shared_arena_map(
   return status;
 }
 
-iree_status_t loom_runtime_device_group_ensure_shared_arena(
-    loom_runtime_device_group_t* group, uint64_t device_mask,
-    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena) {
+static iree_status_t loom_runtime_device_group_ensure_arena(
+    loom_runtime_device_group_t* group,
+    loom_runtime_shared_arena_t** slot, uint64_t device_mask,
+    iree_device_size_t byte_length, uint32_t control_bytes,
+    uint32_t stripe_bytes, uint32_t slots,
+    loom_runtime_shared_arena_t** out_arena) {
   *out_arena = NULL;
   if (!group || !device_mask || (device_mask >> group->device_count) ||
       !byte_length) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "shared arena requires group devices and bytes");
   }
-  if (group->shared_arena) {
-    if (group->shared_arena->device_mask != device_mask ||
-        group->shared_arena->byte_length < byte_length) {
+  if (*slot) {
+    if ((*slot)->device_mask != device_mask ||
+        (*slot)->byte_length < byte_length) {
       return iree_make_status(
           IREE_STATUS_ALREADY_EXISTS,
           "group shared arena membership or extent cannot change");
     }
-    *out_arena = group->shared_arena;
+    *out_arena = *slot;
     return iree_ok_status();
   }
   iree_hal_pool_family_access_t
@@ -714,11 +733,11 @@ iree_status_t loom_runtime_device_group_ensure_shared_arena(
   arena->byte_length = byte_length;
   arena->device_mask = device_mask;
   iree_status_t status = iree_ok_status();
-  if (group->collective_control_bytes && owner &&
-      group->collective_control_bytes < byte_length &&
+  if (control_bytes && owner && control_bytes < byte_length &&
       (device_mask & (device_mask - 1))) {
-    status = loom_runtime_shared_arena_map(group, arena, families, family_count,
-                                           allocation_queue, owner);
+    status = loom_runtime_shared_arena_map(
+        group, arena, families, family_count, allocation_queue, owner,
+        control_bytes, stripe_bytes, slots);
   } else {
     const iree_hal_pool_scope_t scope = {
         .families = families,
@@ -763,15 +782,15 @@ iree_status_t loom_runtime_device_group_ensure_shared_arena(
         group->handle, (iree_hal_memory_site_t){IREE_HAL_MEMORY_SITE_QUEUE,
                                                 family},
         &memory_scope);
-    iree_hal_buffer_native_binding_slot_t slot = {0};
+    iree_hal_buffer_native_binding_slot_t binding_slot = {0};
     if (iree_status_is_ok(status)) {
       status = iree_hal_buffer_resolve_binding(
           buffer, memory_scope, IREE_HAL_BUFFER_INTERFACE_DEVICE_ADDRESS,
-          &slot);
+          &binding_slot);
     }
     if (iree_status_is_ok(status)) {
       const uint64_t address =
-          iree_hal_buffer_native_binding(buffer, slot).device_address;
+          iree_hal_buffer_native_binding(buffer, binding_slot).device_address;
       if (!address || (device_address && address != device_address)) {
         status = iree_make_status(
             IREE_STATUS_FAILED_PRECONDITION,
@@ -810,11 +829,43 @@ iree_status_t loom_runtime_device_group_ensure_shared_arena(
   }
   if (iree_status_is_ok(status)) {
     arena->device_address = device_address;
-    group->shared_arena = arena;
+    *slot = arena;
     *out_arena = arena;
     return iree_ok_status();
   }
   return iree_status_join(status, loom_runtime_shared_arena_free(group, arena));
+}
+
+iree_status_t loom_runtime_device_group_ensure_shared_arena(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena) {
+  if (!group) {
+    *out_arena = NULL;
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shared arena requires group devices and bytes");
+  }
+  return loom_runtime_device_group_ensure_arena(
+      group, &group->shared_arena, device_mask, byte_length,
+      group->collective_control_bytes, group->collective_stripe_bytes,
+      group->collective_slots, out_arena);
+}
+
+bool loom_runtime_device_group_collective_phase_select(
+    const loom_runtime_device_group_t* group) {
+  return group && group->collective_phase_select;
+}
+
+iree_status_t loom_runtime_device_group_ensure_decode_arena(
+    loom_runtime_device_group_t* group, uint64_t device_mask,
+    iree_device_size_t byte_length, loom_runtime_shared_arena_t** out_arena) {
+  *out_arena = NULL;
+  if (!group || !group->collective_phase_select) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "collective decode arena requires phase selection");
+  }
+  return loom_runtime_device_group_ensure_arena(
+      group, &group->shared_decode_arena, device_mask, byte_length, 0, 0, 0,
+      out_arena);
 }
 
 uint64_t loom_runtime_shared_arena_device_address(

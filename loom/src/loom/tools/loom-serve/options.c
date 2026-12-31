@@ -30,6 +30,9 @@ IREE_FLAG(int32_t, collective_slots, 0,
 IREE_FLAG(int32_t, collective_stripe_bytes, 0,
           "Stripe ordinary peer payloads across rank devices at this page "
           "multiple in bytes. Zero selects a single owner.");
+IREE_FLAG(bool, collective_phase_select, false,
+          "Keep a separate coherent collective arena for decode while the "
+          "configured placement policy serves prefill.");
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
 IREE_FLAG(string, devices, "",
@@ -318,6 +321,7 @@ iree_status_t loom_serve_device_group_allocate(
         (uint32_t)FLAG_collective_control_bytes;
     options[i].collective_slots = (uint32_t)FLAG_collective_slots;
     options[i].collective_stripe_bytes = (uint32_t)FLAG_collective_stripe_bytes;
+    options[i].collective_phase_select = FLAG_collective_phase_select;
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_device_group_allocate(

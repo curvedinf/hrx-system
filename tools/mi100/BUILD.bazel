@@ -118,6 +118,25 @@ iree_py_test(
 )
 
 iree_py_library(
+    name = "rank_telemetry",
+    srcs = ["rank_telemetry.py"],
+)
+
+iree_py_binary(
+    name = "rank_telemetry_tool",
+    srcs = ["rank_telemetry.py"],
+    main = "rank_telemetry.py",
+    deps = [":rank_telemetry"],
+)
+
+iree_py_test(
+    name = "rank_telemetry_test",
+    srcs = ["rank_telemetry_test.py"],
+    main = "rank_telemetry_test.py",
+    deps = [":rank_telemetry"],
+)
+
+iree_py_library(
     name = "dispatch_delta",
     srcs = ["dispatch_delta.py"],
 )
@@ -586,6 +605,7 @@ test_suite(
         ":memory_hierarchy_test",
         ":execution_frequency_test",
         ":calibration_test",
+        ":rank_telemetry_test",
         ":served_experiment_test",
         ":track_qualification_test",
         ":tune_fusion_test",
