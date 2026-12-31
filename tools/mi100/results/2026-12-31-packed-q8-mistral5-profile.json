@@ -1,0 +1,166 @@
+{
+  "date": "2026-12-31",
+  "package": "ep4pack",
+  "qualification_package": "ep4q8",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "capture_jobs": [
+    "warm",
+    "prefill_small",
+    "prefill_long",
+    "decode"
+  ],
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "graphs": [
+    {
+      "dispatches": 2558,
+      "rank_submissions": 32,
+      "mean_busy_ms": 299.947,
+      "kernels": {
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 46.21,
+          "mean_call_us": 825.18
+        },
+        "aiter_q8_gemm_gfx908": {
+          "calls_per_submission": 304,
+          "mean_total_ms": 38.198,
+          "mean_call_us": 125.65
+        },
+        "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 7.219,
+          "mean_call_us": 300.81
+        },
+        "llm.portable.projection.stage_f32_f16": {
+          "calls_per_submission": 328,
+          "mean_total_ms": 4.798,
+          "mean_call_us": 14.63
+        },
+        "aiter_q8_reduce_gfx908": {
+          "calls_per_submission": 140,
+          "mean_total_ms": 1.907,
+          "mean_call_us": 13.62
+        },
+        "aiter_act_quant_g128_gfx908": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 0.226,
+          "mean_call_us": 9.43
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 0.2,
+          "mean_call_us": 8.34
+        }
+      }
+    },
+    {
+      "dispatches": 2158,
+      "rank_submissions": 4,
+      "mean_busy_ms": 161.662,
+      "kernels": {
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 29.683,
+          "mean_call_us": 530.05
+        },
+        "aiter_q8_gemm_gfx908": {
+          "calls_per_submission": 304,
+          "mean_total_ms": 21.267,
+          "mean_call_us": 69.96
+        },
+        "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 7.498,
+          "mean_call_us": 312.4
+        },
+        "llm.portable.projection.stage_f32_f16": {
+          "calls_per_submission": 328,
+          "mean_total_ms": 2.156,
+          "mean_call_us": 6.57
+        },
+        "aiter_q8_reduce_gfx908": {
+          "calls_per_submission": 204,
+          "mean_total_ms": 1.17,
+          "mean_call_us": 5.73
+        },
+        "aiter_act_quant_g128_gfx908": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 0.16,
+          "mean_call_us": 6.67
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 24,
+          "mean_total_ms": 0.151,
+          "mean_call_us": 6.29
+        }
+      }
+    },
+    {
+      "dispatches": 1730,
+      "rank_submissions": 4,
+      "mean_busy_ms": 2484.374,
+      "kernels": {
+        "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 120,
+          "mean_total_ms": 47.334,
+          "mean_call_us": 394.45
+        },
+        "aiter_mxfp4_experts_gfx908": {
+          "calls_per_submission": 56,
+          "mean_total_ms": 15.575,
+          "mean_call_us": 278.12
+        },
+        "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 8.678,
+          "mean_call_us": 271.2
+        },
+        "aiter_q8_g128_scales_gfx908": {
+          "calls_per_submission": 152,
+          "mean_total_ms": 5.613,
+          "mean_call_us": 36.93
+        },
+        "aiter_act_quant_g128_gfx908": {
+          "calls_per_submission": 152,
+          "mean_total_ms": 0.691,
+          "mean_call_us": 4.55
+        },
+        "llm.portable.projection.stage_f32_f16": {
+          "calls_per_submission": 144,
+          "mean_total_ms": 0.665,
+          "mean_call_us": 4.62
+        }
+      }
+    },
+    {
+      "dispatches": 1130,
+      "rank_submissions": 72,
+      "mean_busy_ms": 11.631,
+      "kernels": {
+        "aiter_q8_tiled_gfx908": {
+          "calls_per_submission": 68,
+          "mean_total_ms": 1.073,
+          "mean_call_us": 15.78
+        },
+        "aiter_q8_k384_gfx908": {
+          "calls_per_submission": 32,
+          "mean_total_ms": 0.177,
+          "mean_call_us": 5.53
+        }
+      }
+    }
+  ],
+  "captured_packed_launches": {
+    "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": 992,
+    "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi": 480,
+    "aiter_act_quant_g128_gfx908": 1472,
+    "aiter_q8_g128_scales_gfx908": 1472,
+    "llm.portable.projection.stage_f32_f16": 12384
+  },
+  "note": "Confirmed the packed Q8_0->GS128 provider ran in the served prefill graphs: packed_all<1,1> and packed_all<2,1> launches with aiter_act_quant_g128_gfx908, aiter_q8_g128_scales_gfx908 and stage_f32_f16. The 3207-token prefill graph executed 120 packed_all<2,1> and 32 packed_all<1,1> calls per rank submission; packed GEMM time was 47.334 ms and 8.678 ms respectively, with 5.613 ms of scale derivation. Decode row-1 graphs stayed on the exact q8_tiled/q8_k384 providers."
+}

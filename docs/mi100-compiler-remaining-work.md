@@ -49,7 +49,11 @@ untouched placeholders:
   providers via a `wide_residual` mode-2 adapter and a fused-input bridge;
   its `ep4int8` package was gated and rejected on all five metrics
   (0.5422/0.6474/0.5437/0.6714/0.5453) and changed digests, so it is not
-  defaulted.
+  defaulted. The packed provider alone was also wired on an opt-in branch
+  (`packed-q8` at `856eb6a`) and gated as `ep4pack`: it ran 120 MT=2 and 32
+  MT=1 packed GEMMs per long-prefill submission but changed w5/w1 digests
+  and regressed four of five metrics (0.9931/0.9720/0.9929/0.9759/1.0024),
+  so it remains non-default.
 - **Attention and recurrence**: the int8 G128 KV writer matches the Triton
   writer byte-for-byte, unified/QSA differentials pass 4/4 on the node, and
   the three QSA FlyDSL targets are registered as automatic providers with

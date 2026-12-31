@@ -4,6 +4,8 @@
 // Q8_0 weight blocks and runs the packed INT8 MFMA kernel. The exact FlyDSL
 // dense/decode Q8 providers keep priority over this numeric-changing path.
 
+kernel.decl @llm.portable.projection.stage_f32_f16(%M: index, %K: index) launch(%M_arg: index, %K_arg: index, %input: buffer, %staged: buffer)
+
 template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
 
 kernel.extern code_object("aiter_act_quant_g128_gfx908.co") code_symbol("aiter_act_quant_g128_gfx908") @aiter_act_quant_g128_gfx908(%rows: index, %tiles: index) {

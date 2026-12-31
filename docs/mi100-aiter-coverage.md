@@ -224,6 +224,12 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   executed 32 fused/scale/cast calls per submission, but all five metrics
   regressed (0.5422--0.6714) and all output digests changed, so the strict
   gate rejects it as a default.
+  A second opt-in branch (`packed-q8` at `856eb6a`) links the packed
+  Q8_0->GS128 provider into the dense composition; its `ep4pack` package
+  executed 120 `packed_all<2,1>` and 32 `packed_all<1,1>` calls per
+  submission in the long-prefill graph, but four of five metrics regressed
+  (0.9720--1.0024) and the w5/w1 digests changed, so the strict gate rejects
+  it as a default too.
 
 **Stays with Loom.** The fused products — the glue around every adopted
 kernel — and the LM head at decode's M, where the projection crossover

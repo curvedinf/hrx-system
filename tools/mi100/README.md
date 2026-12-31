@@ -2338,3 +2338,33 @@ world-4 bridge alone cost 100.733 ms in the 512-token prefill graph and
 0.808 ms in decode per rank submission; the numeric change and double
 collective synchronization keep this opt-in path out of the default until
 it is made bitwise-exact or an owner accepts its numerics.
+
+### Mistral5 packed Q8_0->GS128 projection graph wiring (opt-in, rejected)
+
+The opt-in model-source branch `packed-q8` at commit `856eb6a` links the
+fork's packed Q8_0->GS128 projection provider into the dense composition
+(`lib/platforms/portable/projection/BUILD.bazel`) and removes the GDN
+provider from the default recurrent composition so the package registers
+only declared code objects. It also carries the
+`@llm.portable.projection.stage_f32_f16` declaration with the provider; the
+main-repo source `tools/mi100/aiter_packed_projection.loom` now mirrors that
+declaration.
+
+The resulting `ep4pack` package boots and serves the full four-rank probe.
+A dispatch profile
+([`results/2026-12-31-packed-q8-mistral5-profile.json`](results/2026-12-31-packed-q8-mistral5-profile.json))
+confirms the provider is active in the served prefill graphs: the 3207-token
+prefill graph executes 120 `packed_all<2,1>` and 32 `packed_all<1,1>` calls
+per rank submission, with 152 launches each of activation quantization and
+scale derivation (0.691 ms and 5.613 ms total), 144 staging launches and
+56.012 ms of packed GEMM time. Row-1 decode graphs remain on the exact
+`aiter_q8_tiled` and `aiter_q8_k384` providers.
+
+The strict single-pass `AB` gate against `ep4q8` is recorded in
+[`results/2026-12-31-packed-q8-mistral5-ab.json`](results/2026-12-31-packed-q8-mistral5-ab.json):
+all w5 and w1 output digests changed, four of five metrics regressed
+(ratios `0.9931` decode, `0.9720` prefill, `0.9929` warmed decode, `0.9759`
+shared-prefix prefill; shared-prefix decode `1.0024`), and the strict gate
+rejected the candidate. The provider therefore remains opt-in and is not
+defaulted; its FP16 activation staging plus G128 quantization changes
+numerics relative to the exact Q8 path.
