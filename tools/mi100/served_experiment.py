@@ -189,6 +189,18 @@ def run(
     phase_select=False,
 ):
     directory.mkdir()
+    settle = getattr(args, "settle_temperature_c", None)
+    if settle is not None:
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            hottest = max(
+                value["temperature_mc"] / 1000 for value in snapshot(monitors).values()
+            )
+            if hottest <= settle:
+                break
+            time.sleep(2)
+        else:
+            raise TimeoutError("GPUs did not settle below requested temperature")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         address = "127.0.0.1:" + str(s.getsockname()[1])
@@ -198,7 +210,12 @@ def run(
         cmd.append("--launch_fusion=" + mode)
     cmd.extend(placement_flags(control_bytes, stripe_bytes, slots, phase_select))
     cmd.extend("--model=" + str(path) for path in models)
-    report = {"mode": mode, "server_sha256": digest(server_path), "command": cmd}
+    report = {
+        "mode": mode,
+        "server_sha256": digest(server_path),
+        "command": cmd,
+        "settle_temperature_c": settle,
+    }
     with (directory / "serve.log").open("wb") as log:
         server = subprocess.Popen(
             cmd, stdout=log, stderr=subprocess.STDOUT, cwd=args.devices.parent
@@ -319,9 +336,7 @@ def experiment(args):
         "B": bool(getattr(args, "candidate_phase_select", False)),
     }
     for arm in variants:
-        placement_flags(
-            control[arm], stripes[arm], slots[arm], phase_select[arm]
-        )
+        placement_flags(control[arm], stripes[arm], slots[arm], phase_select[arm])
     order = experiment_order(args.blocks, args.single_pass)
     hashes = input_hashes(
         args.devices, models, [v[0] for v in variants.values()], args.probe
@@ -345,6 +360,7 @@ def experiment(args):
                 },
                 "sha256": hashes,
                 "kind": "c1" if args.probe else "smoke",
+                "settle_temperature_c": getattr(args, "settle_temperature_c", None),
             },
             indent=2,
         )
@@ -404,6 +420,11 @@ def main():
         help="run arm A once then arm B once instead of balanced blocks",
     )
     ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument(
+        "--settle-temperature-c",
+        type=float,
+        help="wait for every GPU to cool to this temperature before each arm",
+    )
     args = ap.parse_args()
     experiment(args)
 

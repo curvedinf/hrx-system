@@ -1392,6 +1392,41 @@ Mistral5 attention/recurrence, 24.4% experts/routing/FFN, 11.7%
 collectives and 7.2% fused kernels. Placement removes most of the
 large-collective cost but not the target gap.
 
+### Phase-selective placement qualification
+
+Because prefill and decode share one allocation lifetime, the runtime now has
+an explicit `--collective_phase_select` option (`phase_select` in
+`served_experiment`) that allocates a second coherent arena for single-token
+decode stages and binds `loom_collective_decode_base` from `prepare.loom`.
+Prefill and shape-bucket stages continue to use the placed arena. The strict
+gate is unchanged.
+
+The package `ep4r46p` combines the exact `ep4r46` numerics with the
+two-phase `prepare.loom`. A single-pass A/B comparison on the same server
+binary (sha256 `cb0f4ac3...`) first settled every GPU below 48 °C before each
+arm (`--settle-temperature-c 48`). The [run table](results/2026-12-31-phase-select-ep4r46p.csv)
+and [gate report](results/2026-12-31-phase-select-ep4r46p.json) record the
+result. A was coherent (`control_bytes=0`, `slots=0`); B used
+`--collective_control_bytes=131072 --collective_slots=2 --collective_phase_select`.
+
+| Metric | A coherent | B phase-select | B/A |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 66.796 | 66.644 | 0.9977 |
+| Cold prefill (tok/s) | 1,421.03 | 1,644.48 | 1.1572 |
+| Warm decode (tok/s) | 63.679 | 63.554 | 0.9980 |
+| Shared-prefix prefill (tok/s) | 1,305.50 | 1,479.34 | 1.1332 |
+| Shared-prefix decode (tok/s) | 63.519 | 61.867 | 0.9740 |
+
+All output digests matched. The prefill gains survived the thermal reset,
+but three decode measures fell, including shared-prefix decode by 2.6%, so
+the **unchanged strict gate rejected phase-selective placement**. Rank
+telemetry over the matched request phases shows the placed prefill phases
+running at lower core clocks (rank 0 834 to 927 MHz) than coherent (972 to
+1,023 MHz); in the shared-prefix request the post-prefill decode step in B
+inherits that clock deficit. Phase selection remains opt-in and coherent
+storage remains the qualified default. The `--settle-temperature-c` option
+is retained for reproducible thermal starts.
+
 ### Best-configuration profile at 2ac99c7249
 
 A fresh pair of captures profiled the two best `ep4r46` configurations at

@@ -2109,9 +2109,17 @@ placement selector rejects the layout and retains coherent storage, so
 placement is not yet a qualified blanket default. A single-pass `AB`
 recheck at `0f2507b9dc87` reproduced the split: cold prefill +15.8% and
 shared-prefix prefill +13.4%, against decode ratios 0.9945, 0.9946 and
-0.9982, so the strict gate again rejected placement. Because decode and
-prefill share one allocation-lifetime arena, phase-selective placement is
-not available without a runtime switch. Decode remains 1,226
+0.9982, so the strict gate again rejected placement. The runtime now
+supports two-phase arenas: `--collective_phase_select` binds coherent
+storage to single-token decode stages while prefill and shape stages keep
+the placed arena (`prepare.loom` configures both bases). A thermally
+settled single-pass `AB` qualification of `ep4r46p` at `48` °C preserved
+prefill gains (+15.7% cold, +13.3% shared prefix) but failed the unchanged
+strict gate on decode (ratios 0.9977, 0.9980 and 0.9740); rank telemetry
+links the shared-prefix decode loss to lower clocks after the placed
+prefill. Phase selection therefore remains opt-in and coherent storage is
+the default (`tools/mi100/results/2026-12-31-phase-select-ep4r46p.{csv,json}`).
+Decode remains 1,226
 serial dispatches per step in 12.603 ms with no entry above 11.7%
 (all-reduce 1.388 ms); the Q8 projection and head, Mistral5
 attention/recurrence, and experts/routing/FFN groups take 3.58, 3.31 and

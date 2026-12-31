@@ -1,0 +1,11 @@
+arm,control_bytes,slots,phase_select,metric,tok_s,ratio_to_A
+A,0,0,False,w5_decode_tok_s,66.795924,1.000000
+A,0,0,False,w5_prefill_tok_s,1421.032584,1.000000
+A,0,0,False,w1_warmed_decode_tok_s,63.679029,1.000000
+A,0,0,False,shared_prefix_prefill_tok_s,1305.495103,1.000000
+A,0,0,False,shared_prefix_decode_tok_s,63.518708,1.000000
+B,131072,2,True,w5_decode_tok_s,66.644274,0.997730
+B,131072,2,True,w5_prefill_tok_s,1644.478021,1.157242
+B,131072,2,True,w1_warmed_decode_tok_s,63.554461,0.998044
+B,131072,2,True,shared_prefix_prefill_tok_s,1479.340667,1.133164
+B,131072,2,True,shared_prefix_decode_tok_s,61.866843,0.973994
