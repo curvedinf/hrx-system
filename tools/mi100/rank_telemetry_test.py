@@ -76,10 +76,25 @@ class RankTelemetryTest(unittest.TestCase):
             for row in rows:
                 row["gpus"]["bbbb"] = dict(row["gpus"]["aaaa"])
             samples.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
-            result = rank_telemetry.summarize(samples, [("phase", 0.0, 1.0)], ["aaaa"])
+            result = rank_telemetry.summarize(
+                samples, [("phase", 0.0, 1.0)], ["aaaa", "bbbb"]
+            )
             self.assertEqual(result["phase"]["aaaa"]["samples"], 2)
             self.assertAlmostEqual(result["phase"]["aaaa"]["core_mhz_mean"], 850)
             self.assertAlmostEqual(result["phase"]["aaaa"]["power_w_mean"], 50)
+            ranks = [
+                {"rank": 0, "device": "gpu0", "monitor": "aaaa"},
+                {"rank": 1, "device": "gpu1", "monitor": "bbbb"},
+            ]
+            balanced = rank_telemetry.balance(
+                result,
+                ranks,
+                {"aaaa": {"pci": "0000:01:00.0", "path": "pci/01"}},
+            )
+            self.assertEqual(balanced["phase"]["slowest_rank"], 0)
+            self.assertEqual(balanced["phase"]["ranks"][0]["pci"], "0000:01:00.0")
+            self.assertAlmostEqual(balanced["phase"]["core_mhz_ratio"], 1.0)
+            self.assertTrue(balanced["phase"]["balanced"])
 
 
 if __name__ == "__main__":

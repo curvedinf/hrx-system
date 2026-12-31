@@ -1,0 +1,175 @@
+// The fused all-reduce/residual/RMSNorm/INT8-G128 provider feeds its INT8
+// codes and fp16 scales into the packed Q8_0 -> GS128 activation consumer.
+// RUN: with-checks emit command-program @fused_consumer report
+
+amdgpu.target<gfx908> @g128_target {subgroup_size = 64}
+
+// The int8-aiter gfx908 TP4 fused all-reduce, residual add, RMSNorm and
+// per-group INT8 quantization provider (group 128). It is body-blind across
+// the native boundary: a site applies the family with FP32 rows of 3,072
+// elements, and the provider supplies the external kernel's operands and grid.
+// The kernel stages its rank slice at 2 MiB and its partials after the staged
+// slices or at 10 MiB, and locates its signals in the coherent tail at
+// align_up(arena_bytes, 4096).
+
+template.decl @collective.allreduce_residual_rms_int8_g128(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset)
+
+kernel.extern code_object("aiter_fused_ar_norm_int8_g128_f32_w4.co") code_symbol("aiter_fused_ar_norm_int8_g128_f32_w4") workgroup_storage_bytes(128) @aiter_fused_ar_norm_int8_g128_f32_w4(%programs: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 768 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %elements: i64, %epsilon: f32, %rank: i64)
+
+template.def<@collective.allreduce_residual_rms_int8_g128> priority(20) @collective_allreduce_residual_rms_int8_g128_aiter(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset) where [eq(%world, 4), eq(%hidden, 3072), eq(%group, 128), ge(%rows, 1), le(%rows, 512), ge(%arena_bytes, 16777216)] {
+  %c80 = index.constant 80 : index
+  %programs = index.min %rows, %c80 : index
+  %elements = index.mul %rows, %hidden : index
+  %elements_i64 = index.cast %elements : index to i64
+  %arena_bytes_i64 = index.cast %arena_bytes : offset to i64
+  %input_offset_i64 = index.cast %input_offset : offset to i64
+  %rank_i64 = index.cast %rank : index to i64
+  kernel.launch @aiter_fused_ar_norm_int8_g128_f32_w4[%programs](%input, %residual_in, %residual_out, %gamma, %quantized, %scales, %arena_base, %arena_bytes_i64, %input_offset_i64, %elements_i64, %epsilon, %rank_i64) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i64, i64, i64, i64, f32, i64)
+  template.return
+}
+
+// The int8-aiter gfx908 INT8-G128 activation consumer provider.
+// It consumes the int8 codes, fp16 activation group scales and busy-wait-free
+// projection weights produced by the fused all-reduce/norm/quant path. The
+// weight Q8_0 block scales are reduced to GS128 scales once per projection;
+// the fp16 activation scales are widened to fp32; the packed Q8_0 -> GS128
+// GEMM writes FP32 output.
+
+template.decl @llm.projection.matrix_int8_g128(%rows: index, %K: index, %N: index, %weight_bytes: index, %input_codes: buffer, %input_scales: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_g128_scales_gfx908.co") code_symbol("aiter_q8_g128_scales_gfx908") @aiter_q8_g128_scales_gfx908(%grid_x: index, %rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %scales: buffer, %rows: i32, %blocks: i32, %groups: i32)
+
+kernel.extern code_object("aiter_g128_scale_cast_gfx908.co") code_symbol("aiter_g128_scale_cast_gfx908") @aiter_g128_scale_cast_gfx908(%grid_x: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%source: buffer, %target: buffer, %count: i32)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt1(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt2(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+template.def<@llm.projection.matrix_int8_g128> priority(30) @aiter_packed_gemm_gfx908(%rows: index, %K: index, %N: index, %weight_bytes: index, %input_codes: buffer, %input_scales: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [ge(%rows, 1), le(%rows, 512), range(%K, 128, 16384), multiple_of(%K, 128), range(%N, 1, 65536), multiple_of(%N, 4), multiple_of(%weight_bytes, 34)] {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : offset
+  %two = index.constant 2 : offset
+  %c32 = index.constant 32 : index
+  %c16 = index.constant 16 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c255 = index.constant 255 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c15 = index.constant 15 : index
+  %c31 = index.constant 31 : index
+  %c127 = index.constant 127 : index
+  %c512 = index.constant 512 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %groups = index.div %K, %c128 : index
+  %blocks = index.mul %groups, %c4 : index
+  %blocks32 = index.cast %blocks : index to i32
+  %weight_blocks = index.mul %N, %groups : index
+  %weight_scale_bytes0 = index.scale %weight_blocks, %four : index, offset -> offset
+  %weight_scales = buffer.alloca<global> align(16) %weight_scale_bytes0 : buffer
+  %act_scale_count = index.mul %rows, %groups : index
+  %act_scale_bytes0 = index.scale %act_scale_count, %four : index, offset -> offset
+  %act_scales = buffer.alloca<global> align(16) %act_scale_bytes0 : buffer
+  %scale_grid_raw = index.add %groups, %c3 : index
+  %scale_grid = index.div %scale_grid_raw, %c4 : index
+  %N32 = index.cast %N : index to i32
+  %groups32 = index.cast %groups : index to i32
+  %K32 = index.cast %K : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %act_count32 = index.cast %act_scale_count : index to i32
+  %cast_grid_raw = index.add %act_scale_count, %c255 : index
+  %cast_grid = index.div %cast_grid_raw, %c256 : index
+  kernel.launch @aiter_q8_g128_scales_gfx908[%scale_grid, %N](%weight, %weight_scales, %N32, %blocks32, %groups32) : [index, index](view<[%weight_bytes]xi8>, buffer, i32, i32, i32)
+  kernel.launch @aiter_g128_scale_cast_gfx908[%cast_grid](%input_scales, %act_scales, %act_count32) : [index](buffer, buffer, i32)
+  %use_mt1 = index.cmp ule, %rows, %c16 : index
+  %narrow_n = index.cmp ule, %N, %c512 : index
+  %padded_rows = index.add %rows, %c15 : index
+  %grid_x1 = index.div %padded_rows, %c16 : index
+  %padded_rows2 = index.add %rows, %c31 : index
+  %grid_x2 = index.div %padded_rows2, %c32 : index
+  %padded_n = index.add %N, %c127 : index
+  %grid_y = index.div %padded_n, %c128 : index
+  scf.if %use_mt1 {
+    kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+  } else {
+    scf.if %narrow_n {
+      kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    } else {
+      kernel.launch @aiter_packed_gemm_mt2[%grid_x2, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    }
+  }
+  template.return
+}
+
+config.def @g128.rows = 2 : index
+
+config.def @g128.K = 3072 : index
+
+config.def @g128.N = 3072 : index
+
+config.def @g128.B = 10027008 : index
+
+config.def @g128.hidden = 3072 : index
+
+config.def @g128.group = 128 : index
+
+config.def @g128.rank = 0 : index
+
+config.def @g128.world = 4 : index
+
+config.def @g128.epsilon = 9.9999997473787516e-06 : f32
+
+config.def @g128.arena_base = 0 : i64
+
+config.def @g128.arena_bytes = 16777216 : offset
+
+config.def @g128.input_offset = 0 : offset
+
+command.def public target(@g128_target) @fused_consumer() launch(%input: buffer, %residual_in: buffer, %residual_out: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %weight: buffer, %output: buffer) {
+  %rows = config.get @g128.rows : index
+  %K = config.get @g128.K : index
+  %N = config.get @g128.N : index
+  %B = config.get @g128.B : index
+  %hidden = config.get @g128.hidden : index
+  %group = config.get @g128.group : index
+  %rank = config.get @g128.rank : index
+  %world = config.get @g128.world : index
+  %epsilon = config.get @g128.epsilon : f32
+  %base = config.get @g128.arena_base : i64
+  %bytes = config.get @g128.arena_bytes : offset
+  %input_offset = config.get @g128.input_offset : offset
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@collective.allreduce_residual_rms_int8_g128>(%rows, %hidden, %group, %rank, %world, %epsilon, %input, %residual_in, %residual_out, %gamma, %quantized, %scales, %base, %bytes, %input_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, buffer, buffer, i64, offset, offset)
+  template.apply<@llm.projection.matrix_int8_g128>(%rows, %K, %N, %B, %quantized, %scales, %weight_view, %output) : (index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+// ----
+// CHECK: *command_program[0]: @fused_consumer*
+// CHECK: *commands: 4*
+// CHECK: *command[0]: dispatch_direct @aiter_fused_ar_norm_int8_g128_f32_w4 arguments=12 workgroups=[2, 1, 1]*
+// CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_q8_g128_scales_gfx908 arguments=5 workgroups=[6, 3072, 1]*
+// CHECK: *command[2]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_g128_scale_cast_gfx908 arguments=3 workgroups=[1, 1, 1]*
+// CHECK: *command[3]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_packed_gemm_mt1 arguments=16 workgroups=[1, 24, 1]*

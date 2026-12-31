@@ -1,0 +1,89 @@
+// The int8-aiter gfx908 INT8-G128 activation consumer provider.
+// It consumes the int8 codes, fp16 activation group scales and busy-wait-free
+// projection weights produced by the fused all-reduce/norm/quant path. The
+// weight Q8_0 block scales are reduced to GS128 scales once per projection;
+// the fp16 activation scales are widened to fp32; the packed Q8_0 -> GS128
+// GEMM writes FP32 output.
+
+template.decl @llm.projection.matrix_int8_g128(%rows: index, %K: index, %N: index, %weight_bytes: index, %input_codes: buffer, %input_scales: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_g128_scales_gfx908.co") code_symbol("aiter_q8_g128_scales_gfx908") @aiter_q8_g128_scales_gfx908(%grid_x: index, %rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %scales: buffer, %rows: i32, %blocks: i32, %groups: i32)
+
+kernel.extern code_object("aiter_g128_scale_cast_gfx908.co") code_symbol("aiter_g128_scale_cast_gfx908") @aiter_g128_scale_cast_gfx908(%grid_x: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%source: buffer, %target: buffer, %count: i32)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt1(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt2(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+template.def<@llm.projection.matrix_int8_g128> priority(30) @aiter_packed_gemm_gfx908(%rows: index, %K: index, %N: index, %weight_bytes: index, %input_codes: buffer, %input_scales: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [ge(%rows, 1), le(%rows, 512), range(%K, 128, 16384), multiple_of(%K, 128), range(%N, 1, 65536), multiple_of(%N, 4), multiple_of(%weight_bytes, 34)] {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : offset
+  %two = index.constant 2 : offset
+  %c32 = index.constant 32 : index
+  %c16 = index.constant 16 : index
+  %c128 = index.constant 128 : index
+  %c256 = index.constant 256 : index
+  %c255 = index.constant 255 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c15 = index.constant 15 : index
+  %c31 = index.constant 31 : index
+  %c127 = index.constant 127 : index
+  %c512 = index.constant 512 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %groups = index.div %K, %c128 : index
+  %blocks = index.mul %groups, %c4 : index
+  %blocks32 = index.cast %blocks : index to i32
+  %weight_blocks = index.mul %N, %groups : index
+  %weight_scale_bytes0 = index.scale %weight_blocks, %four : index, offset -> offset
+  %weight_scales = buffer.alloca<global> align(16) %weight_scale_bytes0 : buffer
+  %act_scale_count = index.mul %rows, %groups : index
+  %act_scale_bytes0 = index.scale %act_scale_count, %four : index, offset -> offset
+  %act_scales = buffer.alloca<global> align(16) %act_scale_bytes0 : buffer
+  %scale_grid_raw = index.add %groups, %c3 : index
+  %scale_grid = index.div %scale_grid_raw, %c4 : index
+  %N32 = index.cast %N : index to i32
+  %groups32 = index.cast %groups : index to i32
+  %K32 = index.cast %K : index to i32
+  %rows32 = index.cast %rows : index to i32
+  %act_count32 = index.cast %act_scale_count : index to i32
+  %cast_grid_raw = index.add %act_scale_count, %c255 : index
+  %cast_grid = index.div %cast_grid_raw, %c256 : index
+  kernel.launch @aiter_q8_g128_scales_gfx908[%scale_grid, %N](%weight, %weight_scales, %N32, %blocks32, %groups32) : [index, index](view<[%weight_bytes]xi8>, buffer, i32, i32, i32)
+  kernel.launch @aiter_g128_scale_cast_gfx908[%cast_grid](%input_scales, %act_scales, %act_count32) : [index](buffer, buffer, i32)
+  %use_mt1 = index.cmp ule, %rows, %c16 : index
+  %narrow_n = index.cmp ule, %N, %c512 : index
+  %padded_rows = index.add %rows, %c15 : index
+  %grid_x1 = index.div %padded_rows, %c16 : index
+  %padded_rows2 = index.add %rows, %c31 : index
+  %grid_x2 = index.div %padded_rows2, %c32 : index
+  %padded_n = index.add %N, %c127 : index
+  %grid_y = index.div %padded_n, %c128 : index
+  scf.if %use_mt1 {
+    kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+  } else {
+    scf.if %narrow_n {
+      kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    } else {
+      kernel.launch @aiter_packed_gemm_mt2[%grid_x2, %grid_y](%input_codes, %act_scales, %weight, %input_codes, %input_codes, %weight_scales, %input_codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %input_codes) : [index, index](buffer, buffer, view<[%weight_bytes]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    }
+  }
+  template.return
+}

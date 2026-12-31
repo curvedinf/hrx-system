@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-31",
+  "order": "AB",
+  "baseline_package": "ep4q8",
+  "candidate_package": "ep4span",
+  "server_sha256": "cb0f4ac3af67d242687affcf58c0afa3bf77fbe87989874394e76e07f0ce97f5",
+  "settle_temperature_c": 48,
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 70.20072177161168,
+      "w5_prefill_tok_s": 1677.9516691914084,
+      "w1_warmed_decode_tok_s": 66.7433520735866,
+      "shared_prefix_prefill_tok_s": 1476.0664426326196,
+      "shared_prefix_decode_tok_s": 66.67615585603454
+    },
+    "001-B": {
+      "w5_decode_tok_s": 71.15430427276073,
+      "w5_prefill_tok_s": 1672.5111424279646,
+      "w1_warmed_decode_tok_s": 67.5598811542275,
+      "shared_prefix_prefill_tok_s": 1521.2777549037758,
+      "shared_prefix_decode_tok_s": 66.98307927968867
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0135836566503034,
+      "w5_prefill_tok_s": 0.9967576379800822,
+      "w1_warmed_decode_tok_s": 1.0122338638272264,
+      "shared_prefix_prefill_tok_s": 1.0306295915721246,
+      "shared_prefix_decode_tok_s": 1.004603196145813
+    },
+    "failures": [
+      [
+        "w5_prefill_tok_s",
+        1672.5111424279646,
+        1677.9516691914084,
+        0.9967576379800822
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": false,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "0397151935365391837fa02dabc21a97873226a54857bd2a585002d701038e41",
+        "4cccbf265a871cd964ae924e0e1c801a45c9db80b8b5290dce8a1f8c5a2940bf",
+        "1655208766780effc12248489e82af7c86ddc775999f69d61993c4c1f690ec9e"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "5772978da863f8e6eb9eab8fb020399e62043528efa99bbed5d8950c1613fbc0",
+        "7b9d7aa8c9ebe1c90da92a0fcaf455d2e2f034df7957c1743ff70a215300621d",
+        "fa47a4696d96c5c581357c58d227b5deca156b4e61603cd89be1d4e9ec44894d"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 34.92260087886825,
+    "001-B": 35.041427094023675
+  },
+  "strict_passed": false,
+  "rejected_reason": "digest mismatch between ep4q8 and dispatch-only ep4span; w5_prefill ratio 0.9968 also below 1"
+}

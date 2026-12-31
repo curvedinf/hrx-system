@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-31",
+  "candidate": "ep4span (shared recurrent span count hoist)",
+  "status": "rejected: strict gate digest mismatch and w5_prefill ratio 0.9968; reverted from model.loom",
+  "strict_gate_record": "2026-12-31-dispatch-span-ab.json",
+  "combined_gdn_record": "2026-12-31-dispatch-gdp-ab.json",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "baseline_ep4q8_graphs": [
+    {
+      "dispatches": 2526,
+      "rank_submissions": 32,
+      "mean_busy_ms": 287.96,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 131
+    },
+    {
+      "dispatches": 2110,
+      "rank_submissions": 4,
+      "mean_busy_ms": 154.284,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 131
+    },
+    {
+      "dispatches": 1402,
+      "rank_submissions": 4,
+      "mean_busy_ms": 4217.451,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 137
+    },
+    {
+      "dispatches": 1130,
+      "rank_submissions": 72,
+      "mean_busy_ms": 11.66,
+      "launch_count_calls_per_submission": 60,
+      "kernel_entries": 101
+    }
+  ],
+  "candidate_ep4span_graphs": [
+    {
+      "dispatches": 2523,
+      "rank_submissions": 32,
+      "mean_busy_ms": 292.159,
+      "launch_count_calls_per_submission": 85,
+      "kernel_entries": 128
+    },
+    {
+      "dispatches": 2107,
+      "rank_submissions": 4,
+      "mean_busy_ms": 156.11,
+      "launch_count_calls_per_submission": 85,
+      "kernel_entries": 128
+    },
+    {
+      "dispatches": 1399,
+      "rank_submissions": 4,
+      "mean_busy_ms": 5353.935,
+      "launch_count_calls_per_submission": 85,
+      "kernel_entries": 134
+    },
+    {
+      "dispatches": 1127,
+      "rank_submissions": 72,
+      "mean_busy_ms": 11.734,
+      "launch_count_calls_per_submission": 57,
+      "kernel_entries": 98
+    }
+  ],
+  "delta": {
+    "prefill_dispatches": -3,
+    "prefill_busy_ms": 4.199,
+    "decode_dispatches": -3,
+    "decode_busy_ms": 0.074
+  },
+  "summary": "The hoist removed three launch-count dispatches per submission (prefill 2526->2523, decode 1130->1127) but changed served outputs and did not improve prefill busy time; the model change was reverted."
+}

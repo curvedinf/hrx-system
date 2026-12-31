@@ -1,0 +1,104 @@
+{
+  "date": "2026-12-31",
+  "fork": "/home/curved/int8-aiter",
+  "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+  "status": "opt-in; not wired into the served NemoChonk graph and not defaulted because the int8 activation/GS128 path changes numerics",
+  "code_objects": {
+    "aiter_packed_gemm_gfx908.json": {
+      "recipe": "aiter_packed_gemm_gfx908",
+      "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+      "source": "aiter_packed_gemm_gfx908.hip",
+      "kernels": [
+        {
+          "kernel": "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi",
+          "code_object": "aiter_packed_gemm_gfx908.co",
+          "bytes": 22148,
+          "sha256": "6e93a59eee61f73a6aa2853bb4853bed176fbbb0158cad9e7514f144b1681027",
+          "workgroup_size": [
+            512,
+            1,
+            1
+          ],
+          "arguments": 16
+        },
+        {
+          "kernel": "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi",
+          "code_object": "aiter_packed_gemm_gfx908.co",
+          "bytes": 22148,
+          "sha256": "6e93a59eee61f73a6aa2853bb4853bed176fbbb0158cad9e7514f144b1681027",
+          "workgroup_size": [
+            512,
+            1,
+            1
+          ],
+          "arguments": 16
+        }
+      ]
+    },
+    "aiter_g128_consumer_prep_gfx908.json": {
+      "recipe": "aiter_g128_consumer_prep_gfx908",
+      "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+      "source": "aiter/ops/flydsl/kernels/gfx908_g128_consumer_prep.py",
+      "kernels": [
+        {
+          "kernel": "aiter_q8_g128_scales_gfx908",
+          "code_object": "aiter_q8_g128_scales_gfx908.co",
+          "bytes": 4548,
+          "sha256": "e99c5615404443d176bf9e454e709aee0db865b5cb72efcb057d7d2ba68f810c",
+          "workgroup_size": [
+            256,
+            1,
+            1
+          ],
+          "arguments": 5
+        },
+        {
+          "kernel": "aiter_g128_scale_cast_gfx908",
+          "code_object": "aiter_g128_scale_cast_gfx908.co",
+          "bytes": 4032,
+          "sha256": "4cce6eb0591c08a9bcf1881eb4bfb6a3e5c900925b047bd90c9cd6063f981a37",
+          "workgroup_size": [
+            256,
+            1,
+            1
+          ],
+          "arguments": 3
+        }
+      ]
+    },
+    "aiter_act_quant_gfx908.json": {
+      "recipe": "aiter_act_quant_gfx908",
+      "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+      "source": "aiter/ops/flydsl/kernels/gfx908_act_quant.py",
+      "kernels": [
+        {
+          "kernel": "aiter_act_quant_g128_gfx908",
+          "code_object": "aiter_act_quant_g128_gfx908.co",
+          "bytes": 4960,
+          "sha256": "f726b91f33779c98c7877d52fdd1fa1bf6b08b8f81d7e2934212e0d902f99115",
+          "workgroup_size": [
+            256,
+            1,
+            1
+          ],
+          "arguments": 5
+        }
+      ]
+    }
+  },
+  "tests": {
+    "fork_g128_consumer_prep": "2 passed in 5.68s (bitwise weight group scales and FP16->FP32 scale cast)",
+    "fork_act_quant_named_kernel_check": "scales exact True, codes exact True",
+    "packed_projection_fixture": "loom-check .../aiter_packed_projection.loom-test: 1 passed (1 total)",
+    "g128_projection_fixture": "loom-check .../aiter_g128_projection.loom-test: 1 passed (1 total)",
+    "fused_consumer_fixture": "loom-check .../aiter_g128_consumer.loom-test: 1 passed (1 total)",
+    "code_object_tests": "python3 -m unittest tools.mi100.aiter_g128_consumer_prep_code_object_test tools.mi100.aiter_act_quant_code_object_test tools.mi100.aiter_g128_projection_code_object_test tools.mi100.aiter_qsa_code_object_test: 10 tests OK",
+    "fork_packed_dense_q8_0": "pytest -q op_tests/test_packed_dense_cache_gfx908.py -k q8_0: 4 passed, 14 deselected in 10.11s"
+  },
+  "providers": {
+    "packed": "tools/mi100/aiter_packed_projection.loom",
+    "consumer": "tools/mi100/aiter_g128_projection.loom",
+    "fused": "tools/mi100/aiter_fused_collective.loom"
+  },
+  "served_graph_blocker": "Mistral5 uses a three-stream FP32 wide_residual hyperconnection and has no @llm.projection.matrix_int8_g128 or @collective.allreduce_residual_rms_int8_g128 application site."
+}

@@ -1,0 +1,131 @@
+// The int8-aiter gfx908 packed Q8_0 -> GS128 projection provider replaces
+// an applied tag-8 @llm.projection.matrix site from M=16 upward with staged
+// FP16 input, activation quantization, weight-scale derivation and the
+// packed INT8 MFMA kernel.
+// RUN: with-checks emit command-program @packed16 report
+
+amdgpu.target<gfx908> @packed_target {subgroup_size = 64}
+
+// The int8-aiter gfx908 dense Q8_0 -> GS128 packed projection provider.
+// It fits tag-8 dense projections from M=16 upward, stages FP32 activations
+// to FP16, quantizes them to G128 INT8, derives GS128 scales from the native
+// Q8_0 weight blocks and runs the packed INT8 MFMA kernel. The exact FlyDSL
+// dense/decode Q8 providers keep priority over this numeric-changing path.
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+
+kernel.extern code_object("aiter_act_quant_g128_gfx908.co") code_symbol("aiter_act_quant_g128_gfx908") @aiter_act_quant_g128_gfx908(%rows: index, %tiles: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %tiles, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %q: buffer, %s: buffer, %sums: buffer, %k: i32)
+
+kernel.extern code_object("aiter_q8_g128_scales_gfx908.co") code_symbol("aiter_q8_g128_scales_gfx908") @aiter_q8_g128_scales_gfx908(%grid_x: index, %rows: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%grid_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %scales: buffer, %rows: i32, %blocks: i32, %groups: i32)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt1(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+kernel.extern code_object("aiter_packed_gemm_gfx908.co") code_symbol("_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi") @aiter_packed_gemm_mt2(%grid_x: index, %grid_y: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 512 : index
+  kernel.launch.config workgroups(%grid_x, %grid_y, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%x: buffer, %xs: buffer, %weight: buffer, %ws: buffer, %wg: buffer, %gs: buffer, %grid: buffer, %y: buffer, %M: i32, %N: i32, %K: i32, %start: i32, %length: i32, %per_row: i32, %split: i32, %sums: buffer)
+
+template.def<@llm.projection.matrix> priority(41) @aiter_packed_gemm_projection(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 8), ge(%rows, 16), le(%rows, 512), range(%K, 128, 16384), multiple_of(%K, 128), range(%N, 1, 65536), multiple_of(%N, 4)] {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : offset
+  %two = index.constant 2 : offset
+  %c15 = index.constant 15 : index
+  %c16 = index.constant 16 : index
+  %c31 = index.constant 31 : index
+  %c32 = index.constant 32 : index
+  %c127 = index.constant 127 : index
+  %c128 = index.constant 128 : index
+  %c512 = index.constant 512 : index
+  %c2047 = index.constant 2047 : index
+  %c2048 = index.constant 2048 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %groups = index.div %K, %c128 : index
+  %blocks = index.mul %groups, %c4 : index
+  %blocks32 = index.cast %blocks : index to i32
+  %staged_elements = index.mul %rows, %K : index
+  %staged_bytes = index.scale %staged_elements, %two : index, offset -> offset
+  %staged = buffer.alloca<global> align(16) %staged_bytes : buffer
+  %K_offset = index.cast %K : index to offset
+  %code_bytes = index.scale %rows, %K_offset : index, offset -> offset
+  %codes = buffer.alloca<global> align(16) %code_bytes : buffer
+  %scale_count = index.mul %rows, %groups : index
+  %scale_bytes = index.scale %scale_count, %four : index, offset -> offset
+  %scales = buffer.alloca<global> align(16) %scale_bytes : buffer
+  %weight_scale_count = index.mul %N, %groups : index
+  %weight_scale_bytes = index.scale %weight_scale_count, %four : index, offset -> offset
+  %weight_scales = buffer.alloca<global> align(16) %weight_scale_bytes : buffer
+  %tile_raw = index.add %K, %c2047 : index
+  %tiles = index.div %tile_raw, %c2048 : index
+  %scale_grid_raw = index.add %groups, %c3 : index
+  %scale_grid = index.div %scale_grid_raw, %c4 : index
+  %N32 = index.cast %N : index to i32
+  %groups32 = index.cast %groups : index to i32
+  %K32 = index.cast %K : index to i32
+  %rows32 = index.cast %rows : index to i32
+  kernel.launch @llm.portable.projection.stage_f32_f16[%rows, %K](%rows, %K, %input, %staged) : [index, index](index, index, buffer, buffer)
+  kernel.launch @aiter_q8_g128_scales_gfx908[%scale_grid, %N](%weight, %weight_scales, %N32, %blocks32, %groups32) : [index, index](view<[%B]xi8>, buffer, i32, i32, i32)
+  kernel.launch @aiter_act_quant_g128_gfx908[%rows, %tiles](%staged, %codes, %scales, %codes, %K32) : [index, index](buffer, buffer, buffer, buffer, i32)
+  %use_mt1 = index.cmp ule, %rows, %c16 : index
+  %narrow_n = index.cmp ule, %N, %c512 : index
+  %padded_rows = index.add %rows, %c15 : index
+  %grid_x1 = index.div %padded_rows, %c16 : index
+  %padded_rows2 = index.add %rows, %c31 : index
+  %grid_x2 = index.div %padded_rows2, %c32 : index
+  %padded_n = index.add %N, %c127 : index
+  %grid_y = index.div %padded_n, %c128 : index
+  scf.if %use_mt1 {
+    kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%codes, %scales, %weight, %codes, %codes, %weight_scales, %codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %codes) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+  } else {
+    scf.if %narrow_n {
+      kernel.launch @aiter_packed_gemm_mt1[%grid_x1, %grid_y](%codes, %scales, %weight, %codes, %codes, %weight_scales, %codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %codes) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    } else {
+      kernel.launch @aiter_packed_gemm_mt2[%grid_x2, %grid_y](%codes, %scales, %weight, %codes, %codes, %weight_scales, %codes, %output, %rows32, %N32, %K32, %zero32, %K32, %zero32, %one32, %codes) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, buffer)
+    }
+  }
+  template.return
+}
+
+kernel.def target(@packed_target) @llm.portable.projection.stage_f32_f16(%M: index, %K: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%M, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%M_arg: index, %K_arg: index, %input: buffer, %staged: buffer) {
+  kernel.return
+}
+
+command.def public target(@packed_target) @packed16() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 16 : index
+  %K = index.constant 128 : index
+  %N = index.constant 4 : index
+  %tag = index.constant 8 : index
+  %B = index.constant 544 : index
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %K, %N, %tag, %B, %count, %input, %weight_view, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+// ----
+// CHECK: *command_program[0]: @packed16*
+// CHECK: *commands: 4*
+// CHECK: *command[0]: dispatch_direct @llm.portable.projection.stage_f32_f16 arguments=4 workgroups=[16, 1, 1]*
+// CHECK: *command[1]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_q8_g128_scales_gfx908 arguments=5 workgroups=[1, 4, 1]*
+// CHECK: *command[2]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_act_quant_g128_gfx908 arguments=5 workgroups=[16, 1, 1]*
+// CHECK: *command[3]: dispatch_direct barrier_before(dispatch -> dispatch) @aiter_packed_gemm_mt1 arguments=16 workgroups=[1, 1, 1]*

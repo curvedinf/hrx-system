@@ -102,6 +102,46 @@ def topology(monitors, drm=Path("/sys/class/drm")):
     return out
 
 
+def balance(phases, ranks, topology_by_monitor):
+    """Summarize per-rank clock, power and topology skew for each phase."""
+    out = {}
+    for tag, monitors in phases.items():
+        rows = []
+        for rank in ranks:
+            values = monitors[rank["monitor"]]
+            topo = topology_by_monitor.get(rank["monitor"], {})
+            rows.append(
+                {
+                    **rank,
+                    "pci": topo.get("pci"),
+                    "path": topo.get("path"),
+                    "core_mhz_mean": values["core_mhz_mean"],
+                    "core_mhz_min": values["core_mhz_min"],
+                    "power_w_mean": values["power_w_mean"],
+                    "power_w_max": values["power_w_max"],
+                    "cap_w": values["cap_w"],
+                    "temperature_c_mean": values["temperature_c_mean"],
+                }
+            )
+        cores = [row["core_mhz_mean"] for row in rows]
+        powers = [row["power_w_mean"] for row in rows]
+        slowest = min(rows, key=lambda row: row["core_mhz_mean"])
+        hottest = max(rows, key=lambda row: row["temperature_c_mean"])
+        highest_power = max(rows, key=lambda row: row["power_w_mean"])
+        cap = max(row["cap_w"] for row in rows) or 1.0
+        out[tag] = {
+            "ranks": rows,
+            "core_mhz_ratio": min(cores) / max(cores) if max(cores) else 1.0,
+            "power_w_spread": max(powers) - min(powers),
+            "peak_power_fraction": max(powers) / cap,
+            "slowest_rank": slowest["rank"],
+            "hottest_rank": hottest["rank"],
+            "highest_power_rank": highest_power["rank"],
+            "balanced": min(cores) / max(cores) >= 0.95 if max(cores) else True,
+        }
+    return out
+
+
 def analyze(run_directory, drm=Path("/sys/class/drm")):
     run = run_directory / "run.json"
     report = json.loads(run.read_text())
@@ -117,10 +157,14 @@ def analyze(run_directory, drm=Path("/sys/class/drm")):
     results = json.loads((run_directory / "results.json").read_text())
     windows = phase_windows(results)
     phases = summarize(run_directory / "samples.jsonl", windows, monitors)
+    topology_by_monitor = topology(
+        {row["monitor"]: row["device"] for row in ranks}, drm
+    )
     return {
         "ranks": ranks,
-        "topology": topology({row["monitor"]: row["device"] for row in ranks}, drm),
+        "topology": topology_by_monitor,
         "phases": phases,
+        "balance": balance(phases, ranks, topology_by_monitor),
     }
 
 

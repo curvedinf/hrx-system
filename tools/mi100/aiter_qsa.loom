@@ -1,0 +1,94 @@
+// The int8-aiter gfx908 QSA target kernels: indexer scorer, union planner and
+// union attention. Each family exposes the kernel's exact buffer contract;
+// model graphs apply the family and the provider fits the kernels' specialized
+// four-head geometries and contiguous tensor layouts.
+
+template.decl @llm.attention.qsa_indexer_score(%rows: index, %heads: index, %dim: index, %columns: index, %num_pages: index, %num_requests: index, %table_width: index, %page_size: index, %ratio: index, %divisor: f32, %q: buffer, %k_cache: buffer, %page_table: buffer, %token_to_req: buffer, %positions: buffer, %seq_lens: buffer, %logits: buffer, %visible: buffer)
+
+template.decl @llm.attention.qsa_union_plan(%rows: index, %width: index, %pages_capacity: index, %table_width: index, %page_tokens: index, %num_pages: index, %indices: buffer, %pages: buffer, %masks: buffer, %counts: buffer, %token_to_req: buffer, %block_table: buffer)
+
+template.decl @llm.attention.qsa_union_attn(%rows: index, %heads: index, %dim: index, %page_tokens: index, %half: index, %cap: index, %scale_log2: f32, %q: buffer, %cache: buffer, %pages: buffer, %masks: buffer, %counts: buffer, %out: buffer)
+
+kernel.extern code_object("aiter_qsa_indexer_gfx908.co") code_symbol("aiter_qsa_indexer_score_gfx908") @aiter_qsa_indexer_score_gfx908(%row_blocks: index, %tile_groups: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%row_blocks, %tile_groups, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%q: buffer, %k_cache: buffer, %page_table: buffer, %token_to_req: buffer, %positions: buffer, %seq_lens: buffer, %logits: buffer, %visible: buffer, %stride_q_row: i64, %stride_q_head: i64, %stride_q_dim: i64, %stride_cache_block: i64, %stride_cache_token: i64, %stride_cache_dim: i64, %stride_table_req: i64, %stride_table_page: i64, %stride_logits_row: i64, %rows: i32, %columns: i32, %num_pages: i32, %num_requests: i32, %table_width: i32, %page_size: i32, %ratio: i32, %divisor: f32, %tile_groups: i32)
+
+template.def<@llm.attention.qsa_indexer_score> priority(20) @aiter_qsa_indexer_score(%rows: index, %heads: index, %dim: index, %columns: index, %num_pages: index, %num_requests: index, %table_width: index, %page_size: index, %ratio: index, %divisor: f32, %q: buffer, %k_cache: buffer, %page_table: buffer, %token_to_req: buffer, %positions: buffer, %seq_lens: buffer, %logits: buffer, %visible: buffer) where [eq(%heads, 4), eq(%dim, 128), ge(%rows, 1), le(%rows, 65536), ge(%columns, 1), le(%columns, 1048576), ge(%num_pages, 1), le(%num_pages, 1048576), ge(%num_requests, 1), le(%num_requests, 65536), ge(%table_width, 1), le(%table_width, 65536), ge(%page_size, 4), le(%page_size, 1024), multiple_of(%page_size, 4), ge(%ratio, 1), le(%ratio, 1024)] {
+  %one = index.constant 1 : index
+  %sixteen = index.constant 16 : index
+  %fifteen = index.constant 15 : index
+  %c2048 = index.constant 2048 : index
+  %c16 = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %padded_rows = index.add %rows, %fifteen : index
+  %row_blocks = index.div %padded_rows, %sixteen : index
+  %raw_groups = index.div %c2048, %row_blocks : index
+  %min_groups = index.max %raw_groups, %c16 : index
+  %tile_groups = index.min %min_groups, %c256 : index
+  %rows32 = index.cast %rows : index to i32
+  %columns32 = index.cast %columns : index to i32
+  %num_pages32 = index.cast %num_pages : index to i32
+  %num_requests32 = index.cast %num_requests : index to i32
+  %table_width32 = index.cast %table_width : index to i32
+  %page_size32 = index.cast %page_size : index to i32
+  %ratio32 = index.cast %ratio : index to i32
+  %tile_groups32 = index.cast %tile_groups : index to i32
+  %stride_q_row_i = index.mul %heads, %dim : index
+  %stride_q_row = index.cast %stride_q_row_i : index to i64
+  %stride_q_head = index.cast %dim : index to i64
+  %one_l = scalar.constant 1 : i64
+  %stride_cache_block_i = index.mul %page_size, %dim : index
+  %stride_cache_block = index.cast %stride_cache_block_i : index to i64
+  %stride_table_req = index.cast %table_width : index to i64
+  %stride_logits_row = index.cast %columns : index to i64
+  kernel.launch @aiter_qsa_indexer_score_gfx908[%row_blocks, %tile_groups](%q, %k_cache, %page_table, %token_to_req, %positions, %seq_lens, %logits, %visible, %stride_q_row, %stride_q_head, %one_l, %stride_cache_block, %stride_q_head, %one_l, %stride_table_req, %one_l, %stride_logits_row, %rows32, %columns32, %num_pages32, %num_requests32, %table_width32, %page_size32, %ratio32, %divisor, %tile_groups32) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, i64, i64, i64, i64, i64, i64, i64, i64, i64, i32, i32, i32, i32, i32, i32, i32, f32, i32)
+  template.return
+}
+
+kernel.extern code_object("aiter_qsa_plan_gfx908.co") code_symbol("aiter_qsa_union_plan_gfx908") @aiter_qsa_union_plan_gfx908(%groups: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%indices: buffer, %pages: buffer, %masks: buffer, %counts: buffer, %token_to_req: buffer, %block_table: buffer, %table_width: i32, %page_tokens: i32, %num_pages: i32, %rows: i32)
+
+template.def<@llm.attention.qsa_union_plan> priority(20) @aiter_qsa_union_plan(%rows: index, %width: index, %pages_capacity: index, %table_width: index, %page_tokens: index, %num_pages: index, %indices: buffer, %pages: buffer, %masks: buffer, %counts: buffer, %token_to_req: buffer, %block_table: buffer) where [eq(%width, 2048), eq(%pages_capacity, 4096), ge(%rows, 1), le(%rows, 65536), ge(%table_width, 1), le(%table_width, 65536), ge(%page_tokens, 4), le(%page_tokens, 1024), multiple_of(%page_tokens, 4), ge(%num_pages, 1), le(%num_pages, 1048576)] {
+  %sixteen = index.constant 16 : index
+  %fifteen = index.constant 15 : index
+  %padded = index.add %rows, %fifteen : index
+  %groups = index.div %padded, %sixteen : index
+  %table_width32 = index.cast %table_width : index to i32
+  %page_tokens32 = index.cast %page_tokens : index to i32
+  %num_pages32 = index.cast %num_pages : index to i32
+  %rows32 = index.cast %rows : index to i32
+  kernel.launch @aiter_qsa_union_plan_gfx908[%groups](%indices, %pages, %masks, %counts, %token_to_req, %block_table, %table_width32, %page_tokens32, %num_pages32, %rows32) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i32)
+  template.return
+}
+
+kernel.extern code_object("aiter_qsa_attn_gfx908.co") code_symbol("aiter_qsa_union_attn_gfx908") @aiter_qsa_union_attn_gfx908(%blocks: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%blocks, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%q: buffer, %q_row_stride: i64, %q_head_stride: i64, %cache: buffer, %cache_page_stride: i64, %cache_token_stride: i64, %page_tokens: i32, %half: i32, %pages: buffer, %masks: buffer, %counts: buffer, %cap: i32, %out: buffer, %o_row_stride: i64, %o_head_stride: i64, %num_rows: i32, %scale_log2: f32)
+
+template.def<@llm.attention.qsa_union_attn> priority(20) @aiter_qsa_union_attn(%rows: index, %heads: index, %dim: index, %page_tokens: index, %half: index, %cap: index, %scale_log2: f32, %q: buffer, %cache: buffer, %pages: buffer, %masks: buffer, %counts: buffer, %out: buffer) where [eq(%heads, 4), eq(%dim, 256), eq(%cap, 4096), ge(%rows, 1), le(%rows, 65536), ge(%page_tokens, 4), le(%page_tokens, 1024), multiple_of(%page_tokens, 4), ge(%half, 272), le(%half, 1024), multiple_of(%half, 16)] {
+  %sixteen = index.constant 16 : index
+  %fifteen = index.constant 15 : index
+  %padded = index.add %rows, %fifteen : index
+  %blocks = index.div %padded, %sixteen : index
+  %rows32 = index.cast %rows : index to i32
+  %page_tokens32 = index.cast %page_tokens : index to i32
+  %half32 = index.cast %half : index to i32
+  %cap32 = index.cast %cap : index to i32
+  %stride_row_i = index.mul %heads, %dim : index
+  %stride_row = index.cast %stride_row_i : index to i64
+  %stride_head = index.cast %dim : index to i64
+  %dims = index.constant 2 : index
+  %twice_half = index.mul %half, %dims : index
+  %cache_token_stride = index.cast %twice_half : index to i64
+  %cache_page_stride_i = index.mul %page_tokens, %twice_half : index
+  %cache_page_stride = index.cast %cache_page_stride_i : index to i64
+  kernel.launch @aiter_qsa_union_attn_gfx908[%blocks](%q, %stride_row, %stride_head, %cache, %cache_page_stride, %cache_token_stride, %page_tokens32, %half32, %pages, %masks, %counts, %cap32, %out, %stride_row, %stride_head, %rows32, %scale_log2) : [index](buffer, i64, i64, buffer, i64, i64, i32, i32, buffer, buffer, buffer, i32, buffer, i64, i64, i32, f32)
+  template.return
+}

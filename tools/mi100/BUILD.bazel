@@ -712,6 +712,78 @@ iree_py_test(
     main = "aiter_gdp_recurrent_code_object_test.py",
 )
 
+iree_py_binary(
+    name = "aiter_qsa_code_object",
+    srcs = ["aiter_qsa_code_object.py"],
+    main = "aiter_qsa_code_object.py",
+)
+
+iree_py_test(
+    name = "aiter_qsa_code_object_test",
+    srcs = ["aiter_qsa_code_object_test.py"],
+    data = [
+        "aiter_qsa.loom",
+        "//tools/mi100/testdata/aiter:aiter_qsa_attn_gfx908.co",
+        "//tools/mi100/testdata/aiter:aiter_qsa_gfx908.json",
+        "//tools/mi100/testdata/aiter:aiter_qsa_indexer_gfx908.co",
+        "//tools/mi100/testdata/aiter:aiter_qsa_plan_gfx908.co",
+    ],
+    main = "aiter_qsa_code_object_test.py",
+)
+
+iree_py_binary(
+    name = "aiter_act_quant_code_object",
+    srcs = ["aiter_act_quant_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_act_quant_code_object_test",
+    srcs = ["aiter_act_quant_code_object_test.py"],
+    data = [
+        "aiter_packed_projection.loom",
+        "//tools/mi100/testdata/aiter:aiter_act_quant_g128_gfx908.co",
+        "//tools/mi100/testdata/aiter:aiter_act_quant_gfx908.json",
+    ],
+    main = "aiter_act_quant_code_object_test.py",
+)
+
+iree_py_binary(
+    name = "aiter_packed_gemm_code_object",
+    srcs = ["aiter_packed_gemm_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_binary(
+    name = "aiter_g128_consumer_prep_code_object",
+    srcs = ["aiter_g128_consumer_prep_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_g128_projection_code_object_test",
+    srcs = ["aiter_g128_projection_code_object_test.py"],
+    data = [
+        "aiter_g128_projection.loom",
+        "aiter_packed_gemm_gfx908.hip",
+        "//tools/mi100/testdata/aiter:aiter_packed_gemm_gfx908.co",
+        "//tools/mi100/testdata/aiter:aiter_packed_gemm_gfx908.json",
+    ],
+    main = "aiter_g128_projection_code_object_test.py",
+)
+
+iree_py_test(
+    name = "aiter_g128_consumer_prep_code_object_test",
+    srcs = ["aiter_g128_consumer_prep_code_object_test.py"],
+    data = [
+        "aiter_g128_projection.loom",
+        "//tools/mi100/testdata/aiter:aiter_g128_consumer_prep_gfx908.json",
+        "//tools/mi100/testdata/aiter:aiter_g128_scale_cast_gfx908.co",
+        "//tools/mi100/testdata/aiter:aiter_q8_g128_scales_gfx908.co",
+    ],
+    main = "aiter_g128_consumer_prep_code_object_test.py",
+)
+
 iree_py_library(
     name = "aiter_mxfp4_experts_code_object",
     srcs = ["aiter_mxfp4_experts_code_object.py"],

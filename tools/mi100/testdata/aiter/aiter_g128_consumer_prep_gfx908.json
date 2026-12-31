@@ -1,0 +1,89 @@
+{
+  "recipe": "aiter_g128_consumer_prep_gfx908",
+  "source": "aiter/ops/flydsl/kernels/gfx908_g128_consumer_prep.py",
+  "source_sha256": "db4b218e6decd4d446349057094f982c9339b99a84ee9b1f74b2aec25e5bc8ec",
+  "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "kernels": [
+    {
+      "label": "scales",
+      "kernel": "aiter_q8_g128_scales_gfx908",
+      "code_object": "aiter_q8_g128_scales_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 20
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 24
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 0,
+      "wavefront_size": 64,
+      "sha256": "e99c5615404443d176bf9e454e709aee0db865b5cb72efcb057d7d2ba68f810c"
+    },
+    {
+      "label": "cast",
+      "kernel": "aiter_g128_scale_cast_gfx908",
+      "code_object": "aiter_g128_scale_cast_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 16
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 0,
+      "wavefront_size": 64,
+      "sha256": "4cce6eb0591c08a9bcf1881eb4bfb6a3e5c900925b047bd90c9cd6063f981a37"
+    }
+  ]
+}

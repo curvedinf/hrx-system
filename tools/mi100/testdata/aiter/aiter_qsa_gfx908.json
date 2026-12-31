@@ -1,0 +1,433 @@
+{
+  "recipe": "aiter_qsa_gfx908",
+  "fork_revision": "8f490dfec000d3d433c8c50be591de8a1617bd24",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "plan_width": 2048,
+  "kernels": [
+    {
+      "label": "plan",
+      "kernel": "aiter_qsa_union_plan_gfx908",
+      "code_object": "aiter_qsa_plan_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "source": "aiter/ops/flydsl/kernels/gfx908_qsa_union_plan.py",
+      "source_sha256": "3372147cb3c4fe7cac00a84f3265f76059b31651d4e760233d58a962fa5244ae",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "indices"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "pages"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "masks"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "counts"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "token_to_req"
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40,
+          "name": "block_table"
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 48,
+          "name": "table_width"
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 52,
+          "name": "page_tokens"
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 56,
+          "name": "num_pages"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 60,
+          "name": "rows"
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 50180,
+      "wavefront_size": 64,
+      "sha256": "2c8e81fa574d10631d3901576b904c11f89b4c6d104d4e64dc2e88adc4231e1e"
+    },
+    {
+      "label": "indexer",
+      "kernel": "aiter_qsa_indexer_score_gfx908",
+      "code_object": "aiter_qsa_indexer_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "source": "aiter/ops/flydsl/kernels/gfx908_qsa_indexer_score.py",
+      "source_sha256": "0dd4ec6f4fd923add39f8f9052b750e87d45e9fd03e03a023132305341da1b2f",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "q"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "k_cache"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "page_table"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "token_to_req"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "positions"
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40,
+          "name": "seq_lens"
+        },
+        {
+          "index": 6,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 48,
+          "name": "logits"
+        },
+        {
+          "index": 7,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 56,
+          "name": "visible_out"
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 64,
+          "name": "stride_q_row"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 72,
+          "name": "stride_q_head"
+        },
+        {
+          "index": 10,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 80,
+          "name": "stride_q_dim"
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 88,
+          "name": "stride_cache_block"
+        },
+        {
+          "index": 12,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 96,
+          "name": "stride_cache_token"
+        },
+        {
+          "index": 13,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 104,
+          "name": "stride_cache_dim"
+        },
+        {
+          "index": 14,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 112,
+          "name": "stride_table_req"
+        },
+        {
+          "index": 15,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 120,
+          "name": "stride_table_page"
+        },
+        {
+          "index": 16,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 128,
+          "name": "stride_logits_row"
+        },
+        {
+          "index": 17,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 136,
+          "name": "rows"
+        },
+        {
+          "index": 18,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 140,
+          "name": "columns"
+        },
+        {
+          "index": 19,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 144,
+          "name": "num_pages"
+        },
+        {
+          "index": 20,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 148,
+          "name": "num_requests"
+        },
+        {
+          "index": 21,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 152,
+          "name": "table_width"
+        },
+        {
+          "index": 22,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 156,
+          "name": "page_size"
+        },
+        {
+          "index": 23,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 160,
+          "name": "ratio"
+        },
+        {
+          "index": 24,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 164,
+          "name": "divisor"
+        },
+        {
+          "index": 25,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 168,
+          "name": "tile_groups"
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 17664,
+      "wavefront_size": 64,
+      "sha256": "3f45ccfe47b05424ecc5ea675701fc098a257e7d8aded125f98d91c265250698"
+    },
+    {
+      "label": "attn",
+      "kernel": "aiter_qsa_union_attn_gfx908",
+      "code_object": "aiter_qsa_attn_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "source": "aiter/ops/flydsl/kernels/gfx908_qsa_union_attn.py",
+      "source_sha256": "4f15e2e47b37b47804d5da2b22703ea18be6204d74088a636108072603c51b32",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "q"
+        },
+        {
+          "index": 1,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 8,
+          "name": "q_row_stride"
+        },
+        {
+          "index": 2,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 16,
+          "name": "q_head_stride"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "cache"
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 32,
+          "name": "cache_page_stride"
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 40,
+          "name": "cache_token_stride"
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 48,
+          "name": "page_tokens"
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 52,
+          "name": "half"
+        },
+        {
+          "index": 8,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 56,
+          "name": "pages"
+        },
+        {
+          "index": 9,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 64,
+          "name": "masks"
+        },
+        {
+          "index": 10,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 72,
+          "name": "counts"
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 80,
+          "name": "cap"
+        },
+        {
+          "index": 12,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 88,
+          "name": "out"
+        },
+        {
+          "index": 13,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 96,
+          "name": "o_row_stride"
+        },
+        {
+          "index": 14,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 104,
+          "name": "o_head_stride"
+        },
+        {
+          "index": 15,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 112,
+          "name": "num_rows"
+        },
+        {
+          "index": 16,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 116,
+          "name": "scale_log2"
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 40960,
+      "wavefront_size": 64,
+      "sha256": "53b2902a80932264362c867a44aa318edf7e5f48bb8ceadeb688e04831aa07fd"
+    }
+  ]
+}

@@ -1,0 +1,263 @@
+{
+  "recipe": "aiter_packed_gemm_gfx908",
+  "source": "aiter_packed_gemm_gfx908.hip",
+  "source_sha256": "27ddcbd531bbadd5def815ae2618c7bcb0fbfc000e2a20232e750fe03a017d56",
+  "fork_source": "csrc/kernels/gemm_packed_g128_gfx908.hip",
+  "fork_source_sha256": "cc7eef1d532887a8c63346e2f87a5816998632cd7a5f6407413704adb114aa39",
+  "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+  "compiler": "/opt/rocm/llvm/bin/clang",
+  "kernels": [
+    {
+      "kernel": "_Z10packed_allILi1ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi",
+      "code_object": "aiter_packed_gemm_gfx908.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "x"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "xs"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "weight"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "ws"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "wg"
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40,
+          "name": "gs"
+        },
+        {
+          "index": 6,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 48,
+          "name": "grid"
+        },
+        {
+          "index": 7,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 56,
+          "name": "y"
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 64,
+          "name": "M"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 68,
+          "name": "N"
+        },
+        {
+          "index": 10,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 72,
+          "name": "K"
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 76,
+          "name": "start"
+        },
+        {
+          "index": 12,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 80,
+          "name": "length"
+        },
+        {
+          "index": 13,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 84,
+          "name": "per_row"
+        },
+        {
+          "index": 14,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 88,
+          "name": "split"
+        },
+        {
+          "index": 15,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 96,
+          "name": "sums"
+        }
+      ],
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 0,
+      "sha256": "be7cd16e13734b5d6dbd8b1cb7a925e80becf9c23e0b3d1492e43aab7e04d6cb"
+    },
+    {
+      "kernel": "_Z10packed_allILi2ELi1EEvPKaPKfPKhS5_S3_S3_S5_PfiiiiiiiPKi",
+      "code_object": "aiter_packed_gemm_gfx908.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "x"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "xs"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "weight"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "ws"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "wg"
+        },
+        {
+          "index": 5,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 40,
+          "name": "gs"
+        },
+        {
+          "index": 6,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 48,
+          "name": "grid"
+        },
+        {
+          "index": 7,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 56,
+          "name": "y"
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 64,
+          "name": "M"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 68,
+          "name": "N"
+        },
+        {
+          "index": 10,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 72,
+          "name": "K"
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 76,
+          "name": "start"
+        },
+        {
+          "index": 12,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 80,
+          "name": "length"
+        },
+        {
+          "index": 13,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 84,
+          "name": "per_row"
+        },
+        {
+          "index": 14,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 88,
+          "name": "split"
+        },
+        {
+          "index": 15,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 96,
+          "name": "sums"
+        }
+      ],
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 0,
+      "sha256": "be7cd16e13734b5d6dbd8b1cb7a925e80becf9c23e0b3d1492e43aab7e04d6cb"
+    }
+  ]
+}

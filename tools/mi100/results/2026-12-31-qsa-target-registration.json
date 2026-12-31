@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-31",
+  "fork_revision": "8f490dfec000d3d433c8c50be591de8a1617bd24",
+  "kernels": [
+    "aiter_qsa_indexer_score_gfx908",
+    "aiter_qsa_union_plan_gfx908",
+    "aiter_qsa_union_attn_gfx908"
+  ],
+  "provider": "tools/mi100/aiter_qsa.loom",
+  "model_source_registration": ".tmp/loom/lib/kernels/attention/qsa/aiter_qsa.loom",
+  "fixture": "loom/src/loom/transforms/kernel/test/aiter_qsa.loom-test",
+  "fixture_result": "1 passed (1 total)",
+  "code_object_test": "python3 -m unittest tools.mi100.aiter_qsa_code_object_test (6 tests)",
+  "plan_width": 2048,
+  "workgroup_size": [256, 1, 1],
+  "fixed_shared_bytes": {
+    "indexer": 17664,
+    "plan": 50180,
+    "attn": 40960
+  }
+}

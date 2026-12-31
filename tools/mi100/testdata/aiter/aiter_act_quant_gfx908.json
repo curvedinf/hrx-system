@@ -1,0 +1,54 @@
+{
+  "recipe": "aiter_act_quant_gfx908",
+  "source": "aiter/ops/flydsl/kernels/gfx908_act_quant.py",
+  "source_sha256": "335874bd420b9fb1fe4cb967dca9717489d7bd7795279f1913f4b3f47599051c",
+  "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "kernels": [
+    {
+      "kernel": "aiter_act_quant_g128_gfx908",
+      "code_object": "aiter_act_quant_g128_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 32
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 0,
+      "wavefront_size": 64,
+      "sha256": "f726b91f33779c98c7877d52fdd1fa1bf6b08b8f81d7e2934212e0d902f99115"
+    }
+  ]
+}

@@ -1423,9 +1423,15 @@ the **unchanged strict gate rejected phase-selective placement**. Rank
 telemetry over the matched request phases shows the placed prefill phases
 running at lower core clocks (rank 0 834 to 927 MHz) than coherent (972 to
 1,023 MHz); in the shared-prefix request the post-prefill decode step in B
-inherits that clock deficit. Phase selection remains opt-in and coherent
-storage remains the qualified default. The `--settle-temperature-c` option
-is retained for reproducible thermal starts.
+inherits that clock deficit. `rank_telemetry.analyze` now also emits a
+per-phase `balance` summary with clock ratio, power spread, peak power
+fraction, slowest/hottest/highest-power rank and each rank's PCIe path; the
+CPU test `//tools/mi100:rank_telemetry_test` covers the mapping. No automatic
+runtime clock/power topology balancing is enabled: the measurable
+clock-power coupling above makes a placed default fail the strict gate, so
+phase selection remains opt-in and coherent storage remains the qualified
+default. The `--settle-temperature-c` option is retained for reproducible
+thermal starts.
 
 ### Bitwise-qualified GFX908 package at f786bfa
 
@@ -2179,3 +2185,113 @@ The writer and these differentials qualify the cache write path and the
 int8 G128 sparse/unified attention kernels numerically; the served
 NemoChonk graph still uses the BF16 cache and is not switched by this
 change because its output digests would change.
+
+### QSA target kernels registered for graph replacement
+
+The three int8-aiter gfx908 QSA FlyDSL kernels are checked in as code
+objects and registered as automatic template providers:
+
+- `aiter_qsa_indexer_score_gfx908` from
+  `aiter/ops/flydsl/kernels/gfx908_qsa_indexer_score.py`, 26-argument ABI,
+  256-lane workgroups and 17,664 bytes of fixed shared storage;
+- `aiter_qsa_union_plan_gfx908` from
+  `aiter/ops/flydsl/kernels/gfx908_qsa_union_plan.py`, compiled for the
+  production 2,048-selection width, 10 arguments, 50,180 bytes fixed shared;
+- `aiter_qsa_union_attn_gfx908` from
+  `aiter/ops/flydsl/kernels/gfx908_qsa_union_attn.py`, 17 arguments, 40,960
+  bytes fixed shared.
+
+The provider file `tools/mi100/aiter_qsa.loom` declares the
+`@llm.attention.qsa_indexer_score`, `@llm.attention.qsa_union_plan` and
+`@llm.attention.qsa_union_attn` families with shape predicates for the four-head
+128-dimensional indexer and four-head 256-dimensional union attention, plus
+the 2,048/4,096 planner capacity. An identical copy lives in the Loom model
+source at `lib/kernels/attention/qsa/aiter_qsa.loom`, where the QSA `sources`
+glob automatically links it into Qwen4Exp model builds for graph replacement.
+The Loom fixture `loom/src/loom/transforms/kernel/test/aiter_qsa.loom-test`
+selects all three targets and checks their exact argument counts and derived
+grids (1 passed); `python3 -m unittest tools.mi100.aiter_qsa_code_object_test`
+passes 6 tests checking provenance, code-object digests, ABIs and provider
+predicates. The registration record is
+[`results/2026-12-31-qsa-target-registration.json`](results/2026-12-31-qsa-target-registration.json).
+The served NemoChonk graph uses Mistral5 sparse attention rather than the
+Qwen4Exp QSA family, so this target registration does not alter its output.
+
+### Packed Q8_0 -> GS128 projection and int8 G128 consumer providers
+
+The int8-aiter fork's packed Q8_0 to GS128 GEMM is checked in as a stamped
+code object through the trimmed adapter `tools/mi100/aiter_packed_gemm_gfx908.hip`
+(the fork's `csrc/kernels/gemm_packed_g128_gfx908.hip` only, with explicit
+Q8_0 `CODEC=1` instantiations for `MT=1` and `MT=2`). The code object is
+22,148 bytes, targets gfx908, uses 512-lane workgroups and exports the two
+`packed_all<1,1>` / `packed_all<2,1>` symbols recorded in
+`testdata/aiter/aiter_packed_gemm_gfx908.json` (fork revision
+`cd656082a8a2eddf814429ef464b8d78d3bac589`).
+
+The provider `tools/mi100/aiter_packed_projection.loom` applies to tag-8
+`@llm.projection.matrix` sites with `16 <= rows <= 512` and K a multiple of
+128. It stages FP32 activations to FP16 with Loom's existing
+`stage_f32_f16`, quantizes them with the fork's
+`aiter_act_quant_g128_gfx908`, derives GS128 weight group scales from the
+native Q8_0 blocks with `aiter_q8_g128_scales_gfx908`, and launches the packed
+kernel with `MT=1` for `rows <= 16` or `N <= 512` and `MT=2` otherwise. The
+exact dense/decode Q8 providers keep priority 42/75 over this priority-41
+numeric-changing path. The Loom fixture
+`loom/src/loom/transforms/kernel/test/aiter_packed_projection.loom-test`
+checks the four-launch staged sequence and its grids (1 passed). The path is
+opt-in rather than a served default because FP16 activation staging and G128
+requantization are not bit-preserving against Loom's exact Q8 providers.
+
+The int8 activation consumer path has two parts. The fork commit
+`ca05fd1dc4` (formatted at `cd656082a8`) adds `gfx908_g128_consumer_prep.py` with
+`aiter_q8_g128_scales_gfx908` (Q8_0 block scales to per-group max/127 FP32
+scales) and `aiter_g128_scale_cast_gfx908` (FP16 to FP32 activation scales),
+and names the existing G128 activation quantization kernel
+`aiter_act_quant_g128_gfx908`. Its fork unit tests
+(`op_tests/flydsl_tests/test_gfx908_g128_consumer_prep.py`, 2 passed) check
+both helpers bitwise, and the named act-quant kernel was checked bitwise
+against its FP32 reference (scales and codes). The checked-in code-object
+records live in `testdata/aiter/aiter_g128_consumer_prep_gfx908.json`,
+`testdata/aiter/aiter_act_quant_gfx908.json` and
+`testdata/aiter/aiter_packed_gemm_gfx908.json`; the record unit tests pass
+(10 tests across the packed, prep, act-quant and QSA records).
+
+The provider `tools/mi100/aiter_g128_projection.loom` defines
+`@llm.projection.matrix_int8_g128` as one weight-scale derivation, one
+scale cast and the packed Q8_0 -> GS128 GEMM. Its fixture
+`aiter_g128_projection.loom-test` passes (1 test) for both the MT=2 and MT=1
+grid variants. The composition fixture
+`loom/src/loom/transforms/kernel/test/aiter_g128_consumer.loom-test` (1
+passed) joins the existing fused all-reduce/residual/RMSNorm/INT8-G128
+provider `aiter_fused_ar_norm_int8_g128_f32_w4` (768-lane workgroup, 128
+bytes fixed shared storage) to that consumer and checks the resulting
+four-dispatch program. The served NemoChonk graph still emits its three-stream
+FP32 `wide_residual` hyperconnection and has no
+`@collective.allreduce_residual_rms_int8_g128` or
+`@llm.projection.matrix_int8_g128` application site, so the fused/consumer
+providers remain opt-in; the strict digest gate also excludes their
+numeric-changing activation format from the default.
+
+### Shared-span decode dispatch candidate, rejected
+
+A shared-span hoist in `lib/architectures/mistral5/model.loom` moved the
+`@llm.epoch.recurrent_span_count` read out of each GDP layer into the trunk
+and threaded `%spans` through `block` and `gdp_mixer`. A thermally settled
+single-pass `AB` of the dispatch-only package `ep4span` (without the GDN
+provider) against `ep4q8` passed two decode ratios (1.0136, 1.0122), shared
+prefix prefill 1.0306 and shared prefix decode 1.0046, but failed the strict
+gate on `w5_prefill` at 0.9968 and failed bitwise digest equality on the
+generated w5/w1 outputs. The combined GDN+dispatch package `ep4disp` gave
+the same digest mismatch (its [record](results/2026-12-31-dispatch-gdp-ab.json)
+has only the performance pass). Both candidate records are
+[`results/2026-12-31-dispatch-span-ab.json`](results/2026-12-31-dispatch-span-ab.json)
+and [`results/2026-12-31-dispatch-gdp-ab.json`](results/2026-12-31-dispatch-gdp-ab.json).
+
+A dispatch profile of the rejected span candidate
+(`results/2026-12-31-dispatch-span-profile.json`) shows the hoist removed
+only three launch-count dispatches per submission: 512-token prefill
+2,526 to 2,523 and decode 1,130 to 1,127, with 60 to 57 launch-count calls in
+decode. The 512-token prefill busy time rose from 287.960 to 292.159 ms and
+decode busy time from 11.660 to 11.734 ms in that capture; job digests
+matched the baseline. The hoist is therefore reverted from `model.loom`;
+whole-region planning and persistent execution remain unimplemented.

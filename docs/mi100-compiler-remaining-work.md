@@ -25,6 +25,43 @@ decision follows the Loom agent guide, under which a reference
 implementation supplies the instruction mix, data-reuse policy and
 performance baseline a workstream starts from, never accuracy requirements
 of its own.
+
+**Revision 2026-12-31 — follow-up integration status.** The workstreams
+below now have concrete artifacts and qualified/rejected records rather than
+untouched placeholders:
+
+- **Phase-selective placement** is implemented as an explicit opt-in
+  (`--collective_phase_select`, coherent decode arena and placed prefill
+  arena). The thermally settled single-pass AB was rejected by the unchanged
+  strict gate on all three decode measures despite +15.7%/+13.3% prefill
+  (`../tools/mi100/results/2026-12-31-phase-select-ep4r46p.{json,csv}`);
+  rank telemetry now reports per-phase clock/power skew and PCIe topology,
+  but automatic
+  clock/power topology balancing remains disabled because the placed default
+  is slower on the gate.
+- **Packed Q8_0->GS128 and int8-G128 consumer/fused providers** are
+  implemented and tested as opt-in providers with checked-in code objects
+  (`tools/mi100/aiter_packed_projection.loom`,
+  `tools/mi100/aiter_g128_projection.loom`,
+  `tools/mi100/aiter_fused_collective.loom`). The fork prep kernels and
+  bitwise helper tests are at `ca05fd1dc4` (formatted at `cd656082a8`); the
+  model graph blocker is the three-stream FP32 `wide_residual`
+  hyperconnection.
+- **Attention and recurrence**: the int8 G128 KV writer matches the Triton
+  writer byte-for-byte, unified/QSA differentials pass 4/4 on the node, and
+  the three QSA FlyDSL targets are registered as automatic providers with
+  code objects, ABI tests and a selection fixture. The GDN decode recurrence
+  provider is registered and bitwise-validated but the served gate rejected
+  it on decode throughput; the exact 39 ms prefill chunk replacement remains
+  open (the fork chunk changes numerics).
+- **Decode dispatch**: a shared-span launch-count reduction candidate
+  removed three dispatch-count launches per submission (prefill 2,526 to
+  2,523, decode 1,130 to 1,127) but changed served digests and failed
+  `w5_prefill` (0.9968), so it was reverted; the combined GDN+dispatch
+  candidate had the same digest mismatch. The profile is
+  `../tools/mi100/results/2026-12-31-dispatch-span-profile.json`; whole-region
+  planning and persistent GPU execution remain open items below.
+
 ## Implementation progress (2026-12-28)
 
 The following work landed after the checklist above was written. Each

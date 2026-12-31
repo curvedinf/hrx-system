@@ -201,7 +201,23 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   Separately, the new int8 G128 KV-cache writer (`gfx908_kv_cache_g128.py`,
   fork `598f5584da`) matches the Triton G128 writer byte for byte, and the
   int8-vllm unified/QSA G128 differential tests pass 4/4 on the node
-  (`results/2026-12-31-attention-g128-qualification.json`).
+  (`results/2026-12-31-attention-g128-qualification.json`). The three QSA FlyDSL targets
+  (`aiter_qsa_indexer_score_gfx908`, `aiter_qsa_union_plan_gfx908`,
+  `aiter_qsa_union_attn_gfx908`) are now checked in with code-object records,
+  provider families and a selection fixture, and their provider source is
+  linked automatically into Qwen4Exp products (`lib/kernels/attention/qsa`);
+  the NemoChonk served graph is unaffected because it uses Mistral5 sparse
+  attention.
+  The fork's Q8_0->GS128 packed projection is integrated as an opt-in
+  provider (`aiter_packed_projection.loom`) with checked-in MT=1/MT=2 code
+  objects and selection fixtures; the int8 G128 activation consumer
+  (`aiter_g128_projection.loom`) and prep kernels (fork `ca05fd1dc4`,
+  formatted at `cd656082a8`) are checked in with bitwise helper tests and a
+  four-dispatch composition
+  fixture with `aiter_fused_ar_norm_int8_g128_f32_w4`. Both paths change
+  numerics relative to the bitwise-qualified defaults, and the NemoChonk
+  graph has no matching int8-G128 consumer sites because it uses the
+  three-stream FP32 `wide_residual` hyperconnection, so neither is defaulted.
 
 **Stays with Loom.** The fused products — the glue around every adopted
 kernel — and the LM head at decode's M, where the projection crossover
