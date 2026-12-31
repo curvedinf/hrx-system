@@ -1,0 +1,11 @@
+arm,package,metric,tok_s,ratio_to_A,digest_match
+000-A,ep4exact,w5_decode_tok_s,67.391673,1.000000,true
+000-A,ep4exact,w5_prefill_tok_s,1543.284209,1.000000,true
+000-A,ep4exact,w1_warmed_decode_tok_s,64.362783,1.000000,true
+000-A,ep4exact,shared_prefix_prefill_tok_s,1361.028344,1.000000,true
+000-A,ep4exact,shared_prefix_decode_tok_s,64.083307,1.000000,true
+001-B,ep4mxfp4,w5_decode_tok_s,67.860012,1.006950,true
+001-B,ep4mxfp4,w5_prefill_tok_s,1619.822841,1.049595,true
+001-B,ep4mxfp4,w1_warmed_decode_tok_s,64.631935,1.004182,true
+001-B,ep4mxfp4,shared_prefix_prefill_tok_s,1474.927458,1.083686,true
+001-B,ep4mxfp4,shared_prefix_decode_tok_s,64.214579,1.002048,true

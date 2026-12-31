@@ -1294,13 +1294,13 @@ qualification; and the fork's older paged decode kernel, which this project
 measured, produced nonfinite values in 50 of 168 configurations and is not
 to be adopted. A revision the same day read the fork's FlyDSL
 `gfx908_*` directory, eighteen model-specific kernels the first pass had
-missed, and settled two contracts. The experts: no MXFP4 kernel of the
-fork runs on MI100 — its MXFP4 path needs gfx950's FP4 convert
-instructions and traps elsewhere — and its MI100 experts are W4A8 affine
-against the model's MXFP4 weights and unquantized F16 activations, so
-adoption is an owner decision between converting the model's experts to
-that format and commissioning a W4A16 MXFP4 kernel on gfx908. The KV
-cache: Loom stores BF16 today and the fork's attention reads int8 G128,
+missed, and settled two contracts. The experts: the fork's existing MXFP4
+kernels need gfx950's FP4 convert instructions and trap on MI100, and its
+MI100 experts were W4A8 affine against the model's MXFP4 weights; a new
+W4A16 FlyDSL kernel, `aiter_mxfp4_experts_gfx908`, has since been
+commissioned for the model's MXFP4 weights and unquantized F16 activations
+and is now selected for the grouped large path (below). The KV cache:
+Loom stores BF16 today and the fork's attention reads int8 G128,
 so the unified attention's adoption includes quantizing the cache.
 
 #### Build and packaging
@@ -2149,6 +2149,51 @@ they remain documented candidates pending exact numerics or owner-approved
 accuracy acceptance
 (`tools/mi100/results/2026-12-31-best-exact-profile.{csv,json}`).
 
+### Bitwise-qualified grouped MXFP4 expert provider
+
+The int8-aiter fork adds a gfx908 W4A16 grouped MXFP4 expert projection at
+`fa4ad3960a` (source
+`aiter/ops/flydsl/kernels/gfx908_mxfp4_experts.py`, unit tests
+`op_tests/flydsl_tests/test_gfx908_mxfp4_experts.py`, five passing). The
+256-thread kernel owns one 64-row by 64-column tile: each 64-K stage decodes
+E2M1 weights once for four 16-row F16/F32 MFMA slices, and out-of-window
+E8M0 blocks replay in exact F32 order. Its checked-in code object and record
+are `tools/mi100/testdata/aiter/aiter_mxfp4_experts_gfx908.{co,json}`
+(sha256 `e6d6f285...`), built by
+`tools/mi100/aiter_mxfp4_experts_code_object.py` and covered by
+`//tools/mi100:aiter_mxfp4_experts_code_object_test`.
+
+`tools/mi100/aiter_mxfp4_experts.loom` registers the kernel as a priority-22
+provider of `@llm.ffn.grouped_generic.launch_large` for MXFP4 tag 39, kind 0
+or 5, and the up and down model shapes. The Loom model-source fork's
+`lib/platforms/portable/experts` (commit `57477b1e51`) includes it in the
+`cooperative_wave64` product, so a gfx908 package build selects it without a
+model or graph naming the kernel. The fixture
+`//loom/src/loom/transforms/kernel/test:aiter_mxfp4_experts` checks that both
+projection shapes select the 17-argument external dispatch. The rebuilt
+package `ep4mxfp4` embeds the provider-selected launch and declares the code
+object. A strict-gate single-pass A/B against `ep4exact` (server sha256
+`cb0f4ac3...`, both arms settled below 48 °C) matched every output digest
+bitwise and passed all five metrics:
+
+| Metric | ep4exact | ep4mxfp4 | ratio |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 67.392 | 67.860 | 1.0069 |
+| Cold prefill (tok/s) | 1,543.28 | 1,619.82 | 1.0496 |
+| Warm decode (tok/s) | 64.363 | 64.632 | 1.0042 |
+| Shared-prefix prefill (tok/s) | 1,361.03 | 1,474.93 | 1.0837 |
+| Shared-prefix decode (tok/s) | 64.083 | 64.215 | 1.0020 |
+
+The [run table](../tools/mi100/results/2026-12-31-mxfp4-ab.csv) and
+[report](../tools/mi100/results/2026-12-31-mxfp4-ab.json) carry the record.
+In a fresh profile capture of `ep4mxfp4` (profile server sha
+`815f39f9c5f8`), `aiter_mxfp4_experts_gfx908` ran 2,240 times at workgroup
+size 256×1×1 (1,662.86 ms summed over the capture), while
+`grouped_mxfp4_mma_wave64_rows16` was not dispatched; the decode GEMV path
+remains `grouped_mxfp4_gemv_wave64` (4,032 calls, 54.99 ms). The
+[profile summary](../tools/mi100/results/2026-12-31-mxfp4-profile.json)
+records it.
+
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:
 
@@ -2157,7 +2202,7 @@ candidates and these obstacles:
 | All-reduce, 1.425 ms | The custom all-reduce with fused norm and quantization, verified on four GPUs | Graph-capture-safe buffers in the decode path; Loom's opt-in peer placement is the baseline to beat |
 | Tiled Q8 GEMV, 0.921 ms | The verified INT8 W8A8 GEMM | The scale contract: per-channel against Q8_0 blocks of 32, and the crossover against Loom's GEMV at small M |
 | Grouped MXFP4 GEMV, 0.832 ms | The packed-expert path, verified on IQ2 weights | The weight format: MXFP4 against IQ2, and the adapters between them |
-| Prefill grouped MXFP4 matrix multiplication, 64.436 ms | The GEMM, and the attention prefill kernels once they qualify | The scale contract and the weight format |
+| Prefill grouped MXFP4 matrix multiplication, 64.436 ms | The new `aiter_mxfp4_experts_gfx908` grouped W4A16 kernel | Qualified: all output digests match and the strict gate passes all five metrics |
 | Prefill large all-reduce, 54.827 ms | The custom all-reduce | The same as decode |
 | Prefill chunked recurrence, 39.161 ms | None verified; the fork carries GDN modules untested on gfx908 | Stays with automatic generation |
 

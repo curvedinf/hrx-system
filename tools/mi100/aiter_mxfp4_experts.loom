@@ -1,0 +1,68 @@
+// The int8-aiter gfx908 grouped MXFP4 expert projection provider.
+// A site applies @llm.ffn.grouped_generic.launch_large with MXFP4 tag 39 and
+// kind 0 (plain) or 5 (relu2 token input). The code object owns a 64-row by
+// 64-column cooperative tile: one weight decode per K=128 stage feeds four
+// independent F16 MFMA slice accumulators, and out-of-window E8M0 blocks replay
+// in exact F32 order. The grid matches Loom's rows16 provider: ceil(N/64)
+// columns when the launch count selects the path and floor(dispatch_rows/64)
+// rows.
+
+template.decl @llm.ffn.grouped_generic.launch_large(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>, %activation_limit: f32)
+
+kernel.extern code_object("aiter_mxfp4_experts_gfx908.co") code_symbol("aiter_mxfp4_experts_gfx908") @aiter_mxfp4_experts_gfx908(%G: index, %N: index, %M: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %tile = index.constant 64 : index
+  %round = index.constant 63 : index
+  %rounded = index.add %N, %round : index
+  %columns = index.div %rounded, %tile : index
+  %active = view.load %selection_count[0] : view<3xi32> -> i32
+  %zero32 = scalar.constant 0 : i32
+  %unconditional = index.cmp eq, %minimum, %zero : index
+  %selected_raw = scf.if %unconditional -> (index) {
+    scf.yield %columns : index
+  } else {
+    %capacity32 = index.cast %M : index to i32
+    %minimum32 = index.cast %minimum : index to i32
+    %nonnegative = scalar.cmpi sge, %active, %zero32 : i32
+    %bounded = scalar.cmpi sle, %active, %capacity32 : i32
+    %enough = scalar.cmpi sge, %active, %minimum32 : i32
+    %valid = scalar.andi %nonnegative, %bounded : i1
+    %big = scalar.andi %valid, %enough : i1
+    %selected_x = scf.select %big, %columns, %zero : index
+    scf.yield %selected_x : index
+  }
+  %selected = index.assume %selected_raw [range(%selected_raw, 0, 65535)] : index
+  %selected_path = index.cmp ne, %selected, %zero : index
+  %read_occupied = scalar.andi %clip, %selected_path : i1
+  %used = scf.if %read_occupied -> (i32) {
+    %value = view.load %occupied[0] : view<1xi32> -> i32
+    scf.yield %value : i32
+  } else {
+    %full = scalar.constant -1 : i32
+    scf.yield %full : i32
+  }
+  %used_nonnegative = scalar.cmpi sge, %used, %zero32 : i32
+  %used_index = index.cast %used : i32 to index
+  %fits = index.cmp ule, %used_index, %G : index
+  %valid_live = scalar.andi %used_nonnegative, %fits : i1
+  %live = scf.select %valid_live, %used_index, %G : index
+  %row_tiles = index.div %live, %tile : index
+  %rows = index.assume %row_tiles [range(%row_tiles, 0, 65535)] : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%selected, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %occupied: buffer, %tiles: buffer, %map: buffer, %input: buffer, %factors: buffer, %weight: buffer, %output: buffer, %kind: i32, %G: i32, %M: i32, %K: i32, %N: i32, %X: i32, %T: i32, %minimum: i32, %clip: i32)
+
+template.def<@llm.ffn.grouped_generic.launch_large> priority(22) @aiter_mxfp4_experts(%G: index, %M: index, %K: index, %N: index, %X: index, %T: index, %Q: index, %R: index, %GB: index, %UB: index, %tag: index, %up_tag: index, %kind: index, %minimum: index, %selection_count: view<3xi32>, %clip: i1, %occupied: view<1xi32>, %tiles: view<[%Q]xi32>, %map: view<[%G]xi32>, %input: view<[%R]x[%K]xf16>, %factors: view<[%R]x2xf32>, %gate: view<[%GB]xi8>, %up: view<[%UB]xi8>, %output: view<[%G]x[%N]xf32>, %activation_limit: f32) where [eq(%tag, 39), eq(%up_tag, 39), range(%G, 64, 37376), multiple_of(%G, 64), range(%M, 17, 512), range(%K, 128, 4096), multiple_of(%K, 128), range(%N, 1, 16384), range(%X, 1, 512), range(%T, 1, 10), range(%kind, 0, 5), multiple_of(%kind, 5)] {
+  %kind32 = index.cast %kind : index to i32
+  %G32 = index.cast %G : index to i32
+  %M32 = index.cast %M : index to i32
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  %X32 = index.cast %X : index to i32
+  %T32 = index.cast %T : index to i32
+  %minimum32 = index.cast %minimum : index to i32
+  %clip32 = scalar.extui %clip : i1 to i32
+  kernel.launch @aiter_mxfp4_experts_gfx908[%G, %N, %M, %minimum, %selection_count, %clip, %occupied](%selection_count, %occupied, %tiles, %map, %input, %factors, %gate, %output, %kind32, %G32, %M32, %K32, %N32, %X32, %T32, %minimum32, %clip32) : [index, index, index, index, view<3xi32>, i1, view<1xi32>](view<3xi32>, view<1xi32>, view<[%Q]xi32>, view<[%G]xi32>, view<[%R]x[%K]xf16>, view<[%R]x2xf32>, view<[%GB]xi8>, view<[%G]x[%N]xf32>, i32, i32, i32, i32, i32, i32, i32, i32, i32)
+  template.return
+}

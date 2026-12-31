@@ -1684,6 +1684,52 @@ diagnostics: a site 256 wide dispatches the fork provider, a site 128 wide
 dispatches the reference, a loop body lifts too, and five verify cases hold
 the registration.
 
+### Grouped MXFP4 expert provider
+
+[`aiter_mxfp4_experts.loom`](aiter_mxfp4_experts.loom) registers the
+int8-aiter gfx908 FlyDSL grouped MXFP4 expert projection as a priority-22
+provider of `@llm.ffn.grouped_generic.launch_large`. It fits MXFP4 tag 39
+for up and down projections (kind 5 and 0) at the model's grouped shapes
+and launches the 17-argument code object with the same `ceil(N/64)` by
+`floor(live/64)` grid as the Loom rows16 kernel. The code object is
+`aiter_mxfp4_experts_gfx908.co` (sha256 `e6d6f285...`), built and stamped
+by [`aiter_mxfp4_experts_code_object.py`](aiter_mxfp4_experts_code_object.py)
+from the fork's `aiter/ops/flydsl/kernels/gfx908_mxfp4_experts.py`;
+[`aiter_mxfp4_experts_code_object_test.py`](aiter_mxfp4_experts_code_object_test.py)
+checks its digest and ABI record. The provider is part of the
+`cooperative_wave64` model-source product at commit `57477b1e51`, so a
+gfx908 package build registers it automatically.
+`//loom/src/loom/transforms/kernel/test:aiter_mxfp4_experts` checks that
+both model projection shapes select the external dispatch.
+
+The fork kernel uses a 256-thread workgroup per 64-row by 64-column tile:
+one weight decode per 64-K stage feeds four 16-row F16/F32 MFMA
+accumulators, and out-of-window E8M0 blocks replay in exact F32 order.
+Its standalone unittest coverage is
+`op_tests/flydsl_tests/test_gfx908_mxfp4_experts.py` (five tests, passing
+on the MI100).
+
+A rebuilt package `ep4mxfp4` declares the code object and is selected by
+the model's launch sites. A single-pass AB comparison against `ep4exact`
+with the unchanged strict gate matched every output digest bitwise and
+passed all five metrics:
+
+| Metric | ep4exact | ep4mxfp4 | ratio |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 67.392 | 67.860 | 1.0069 |
+| Cold prefill (tok/s) | 1,543.28 | 1,619.82 | 1.0496 |
+| Warm decode (tok/s) | 64.363 | 64.632 | 1.0042 |
+| Shared-prefix prefill (tok/s) | 1,361.03 | 1,474.93 | 1.0837 |
+| Shared-prefix decode (tok/s) | 64.083 | 64.215 | 1.0020 |
+
+The [run table](results/2026-12-31-mxfp4-ab.csv) and
+[report](results/2026-12-31-mxfp4-ab.json) carry the record. A fresh
+profile capture of `ep4mxfp4` recorded 2,240 dispatches of
+`aiter_mxfp4_experts_gfx908` at workgroup size 256×1×1 totaling 1,662.86
+ms across the capture and no `grouped_mxfp4_mma_wave64_rows16` dispatches;
+decode still dispatches `grouped_mxfp4_gemv_wave64` 4,032 times (54.99 ms)
+([profile summary](results/2026-12-31-mxfp4-profile.json)).
+
 ### The served package declares its code objects
 
 The serving JIT binds an external kernel through the package it is given. A
@@ -1711,8 +1757,9 @@ not carry fails the catalog as it is built. The host-only
 `//loom/src/loom/runtime/program:source_index_test` shows the declared bytes
 joining the identity and a missing or empty one failing the index;
 `served_experiment.input_hashes` hashes declared code objects as it hashes a
-package's programs. No served model names an external kernel yet, so `ep4r46`
-declares none.
+package's programs. No served model names an external kernel directly:
+`ep4r46` declares none, while `ep4mxfp4` declares the grouped MXFP4 code
+object selected by its provider.
 
 ### AITER custom all-reduce providers
 

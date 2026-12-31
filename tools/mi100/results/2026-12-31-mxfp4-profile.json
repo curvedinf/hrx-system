@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-31",
+  "package": "ep4mxfp4",
+  "model_source_commit": "57477b1e51d05a76a691a81efcbabdd43bfd89b0",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "capture_script_jobs": [
+    "warm",
+    "prefill_small",
+    "prefill_long",
+    "decode"
+  ],
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "dispatch_events": 173649,
+  "dispatches_total_ms": 28197.15664,
+  "entries": {
+    "aiter_mxfp4_experts_gfx908": {
+      "calls": 2240,
+      "duration_ms": 1662.8584,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.experts.grouped_mxfp4_mma_wave64_rows16": {
+      "calls": 0,
+      "duration_ms": 0.0,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.experts.grouped_mxfp4_gemv_wave64": {
+      "calls": 4032,
+      "duration_ms": 54.99152,
+      "workgroup_size": [
+        64,
+        1,
+        1
+      ]
+    }
+  }
+}

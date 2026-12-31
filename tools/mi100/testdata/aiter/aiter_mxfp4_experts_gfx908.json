@@ -1,0 +1,140 @@
+{
+  "recipe": "aiter_mxfp4_experts_gfx908",
+  "kernel": "aiter_mxfp4_experts_gfx908",
+  "code_object": "aiter_mxfp4_experts_gfx908.co",
+  "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+  "arguments": [
+    {
+      "index": 0,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 0,
+      "name": "count"
+    },
+    {
+      "index": 1,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 8,
+      "name": "occupied"
+    },
+    {
+      "index": 2,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 16,
+      "name": "tiles"
+    },
+    {
+      "index": 3,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 24,
+      "name": "map"
+    },
+    {
+      "index": 4,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 32,
+      "name": "input"
+    },
+    {
+      "index": 5,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 40,
+      "name": "factors"
+    },
+    {
+      "index": 6,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 48,
+      "name": "weight"
+    },
+    {
+      "index": 7,
+      "kind": "global_buffer",
+      "size": 8,
+      "offset": 56,
+      "name": "output"
+    },
+    {
+      "index": 8,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 64,
+      "name": "kind"
+    },
+    {
+      "index": 9,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 68,
+      "name": "G"
+    },
+    {
+      "index": 10,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 72,
+      "name": "M"
+    },
+    {
+      "index": 11,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 76,
+      "name": "K"
+    },
+    {
+      "index": 12,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 80,
+      "name": "N"
+    },
+    {
+      "index": 13,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 84,
+      "name": "X"
+    },
+    {
+      "index": 14,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 88,
+      "name": "T"
+    },
+    {
+      "index": 15,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 92,
+      "name": "minimum"
+    },
+    {
+      "index": 16,
+      "kind": "by_value",
+      "size": 4,
+      "offset": 96,
+      "name": "clip"
+    }
+  ],
+  "workgroup_size": [
+    256,
+    1,
+    1
+  ],
+  "workgroup_storage_bytes": 0,
+  "group_segment_fixed_size": 18176,
+  "wavefront_size": 64,
+  "source": "aiter/ops/flydsl/kernels/gfx908_mxfp4_experts.py",
+  "source_sha256": "16c542560058a4947e82a1fbbaa1f949f7575a9f8564397b3d52c9258961bb15",
+  "fork_revision": "4aec67fb595dca96171e7751c399a54da120b0e4",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "sha256": "e6d6f28516904d7ed3793a7781b2f29671ccb5174ac804aba5914b32482da097"
+}

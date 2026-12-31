@@ -17,4 +17,6 @@ exports_files([
     "aiter_allreduce_f32_w4.json",
     "aiter_fused_ar_norm_int8_g128_f32_w4.co",
     "aiter_fused_ar_norm_int8_g128_f32_w4.json",
+    "aiter_mxfp4_experts_gfx908.co",
+    "aiter_mxfp4_experts_gfx908.json",
 ])
