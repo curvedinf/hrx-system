@@ -195,9 +195,17 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   decode metrics (0.9903, 0.9928, 0.9848) while prefill is neutral and all
   digests match. It is therefore not a qualified default. The 39 ms prefill
   chunk remains Loom's exact f32 `recurrent_chunk`; the fork's BF16/f16
-  chunk path still changes numerics and has not replaced it. Verdict:
+  chunk path still changes numerics and has not replaced it. An opt-in
+  exact f32 split of the Loom chunk (`chunk-split` at `b4f7370`) computes
+  chunk-parallel T/inverse tiles in a prep kernel and runs the
+  state-dependent apply kernel with a chunk workspace, matched every served
+  output digest bitwise, and improved prefill by 1.2--1.3% in the strict
+  `AB` gate (`results/2026-12-31-gdn-chunk-split-ab.json`), but regressed
+  all three decode metrics (0.9891/0.9939/0.9879), so the strict gate
+  rejects it and the default remains the monolithic exact kernel. Verdict:
   decode kernel implemented and bitwise-verified but rejected on served
-  performance; prefill replacement remains blocked on exactness.
+  performance; exact split prefill candidate bitwise-verified but gate
+  rejected on decode metrics.
   Separately, the new int8 G128 KV-cache writer (`gfx908_kv_cache_g128.py`,
   fork `598f5584da`) matches the Triton G128 writer byte for byte, and the
   int8-vllm unified/QSA G128 differential tests pass 4/4 on the node

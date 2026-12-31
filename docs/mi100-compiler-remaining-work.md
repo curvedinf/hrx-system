@@ -60,7 +60,10 @@ untouched placeholders:
   code objects, ABI tests and a selection fixture. The GDN decode recurrence
   provider is registered and bitwise-validated but the served gate rejected
   it on decode throughput; the exact 39 ms prefill chunk replacement remains
-  open (the fork chunk changes numerics).
+  open as a default. An opt-in exact f32 chunk split (`chunk-split` at
+  `b4f7370`) matched all served digests bitwise and improved prefill by
+  1.2--1.3% in the strict gate, but regressed all three decode metrics
+  (0.9891/0.9939/0.9879), so it was rejected and is not defaulted.
 - **Decode dispatch**: a shared-span launch-count reduction candidate
   removed three dispatch-count launches per submission (prefill 2,526 to
   2,523, decode 1,130 to 1,127) but changed served digests and failed

@@ -1,0 +1,120 @@
+{
+  "date": "2026-12-31",
+  "order": "AB",
+  "baseline_package": "ep4q8",
+  "candidate_package": "ep4split",
+  "server_sha256": "cb0f4ac3af67d242687affcf58c0afa3bf77fbe87989874394e76e07f0ce97f5",
+  "settle_temperature_c": 48,
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 70.18136666475797,
+      "w5_prefill_tok_s": 1676.6912298396699,
+      "w1_warmed_decode_tok_s": 66.75820473162506,
+      "shared_prefix_prefill_tok_s": 1524.8022985359207,
+      "shared_prefix_decode_tok_s": 66.14533737982553
+    },
+    "001-B": {
+      "w5_decode_tok_s": 69.41407965983774,
+      "w5_prefill_tok_s": 1698.986401278246,
+      "w1_warmed_decode_tok_s": 66.3526342204604,
+      "shared_prefix_prefill_tok_s": 1542.4655695107192,
+      "shared_prefix_decode_tok_s": 65.34492205769604
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.9890670837376906,
+      "w5_prefill_tok_s": 1.0132971241465298,
+      "w1_warmed_decode_tok_s": 0.9939247840352344,
+      "shared_prefix_prefill_tok_s": 1.0115839745203417,
+      "shared_prefix_decode_tok_s": 0.987899142194509
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        69.41407965983774,
+        70.18136666475797,
+        0.9890670837376906
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        66.3526342204604,
+        66.75820473162506,
+        0.9939247840352344
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        65.34492205769604,
+        66.14533737982553,
+        0.987899142194509
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 34.929918725043535,
+    "001-B": 35.07894924888387
+  },
+  "strict_passed": false,
+  "wiring_source": {
+    "repo": "/home/curved/hrx-system/.tmp/loom",
+    "branch": "chunk-split",
+    "commit": "b4f7370",
+    "remote": "https://github.com/curvedinf/loom.git"
+  },
+  "rejected_reason": "bitwise output digests matched but all three decode throughput metrics regressed (0.9891 w5 decode, 0.9939 warmed decode, 0.9879 shared-prefix decode) below the strict 1.0 gate despite prefill ratios 1.0133 and 1.0116; candidate remains opt-in and is not defaulted",
+  "split_kernel_metrics": {
+    "prep": {
+      "artifact_bytes": 25608,
+      "instructions": 2561,
+      "vgpr": 139,
+      "agpr": 16,
+      "lds_bytes": 64640,
+      "mfma": 344,
+      "local_memory_ops": 813
+    },
+    "apply": {
+      "artifact_bytes": 25608,
+      "instructions": 2437,
+      "vgpr": 94,
+      "agpr": 8,
+      "lds_bytes": 64640,
+      "mfma": 284,
+      "local_memory_ops": 764
+    },
+    "note": "Standalone gfx908 compile with kd=128, updates=3, workgroup width=64; prep and apply MFMA counts sum to the baseline 628 while phase A scan/loads are repeated in apply."
+  }
+}

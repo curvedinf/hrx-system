@@ -2368,3 +2368,37 @@ shared-prefix prefill; shared-prefix decode `1.0024`), and the strict gate
 rejected the candidate. The provider therefore remains opt-in and is not
 defaulted; its FP16 activation staging plus G128 quantization changes
 numerics relative to the exact Q8 path.
+
+### Exact GDN prefill chunk split (opt-in, rejected on strict gate)
+
+The opt-in model-source branch `chunk-split` at commit `b4f7370` splits
+`@llm.mistral5.gdp.recurrent_chunk` into two exact f32 kernels. The prep
+kernel grids over `(heads, chunks, spans)` and computes Phase A key
+normalization/decay metadata, the triangular `T = K K^T` tiles and the
+diagonal 16x16 inverse doubling, then stores the lower-triangular T blocks
+and diagonal inverses as a 2560-float chunk slice in a workspace buffer.
+The apply kernel keeps the original `(heads, vd/16, spans)` grid and chunks
+sequentially, computes only the state projection `p = K S^T`, p epilogue,
+block solve from the loaded T/inverse blocks, then the original query/output
+and state-update phases. The workspace is allocated only inside the prefill
+(`eligible`) branch so decode stages keep the original graph; prefilling
+with `max_spans=4` keeps the branch usable for the model's multi-session
+row table. The model package registers the existing code objects and no
+new external kernel code object.
+
+Standalone gfx908 compile at kd=128, updates=3, width=64 reports prep
+25,608 B / 2561 instructions / 139 VGPR / 16 AGPR / 64,640 B LDS / 344
+MFMA, and apply 25,608 B / 2437 instructions / 94 VGPR / 8 AGPR / 64,640 B
+LDS / 284 MFMA; the MFMA counts sum to the monolithic 628. The thermally
+settled single-pass `AB` gate `ep4q8` against `ep4split` is recorded in
+[`results/2026-12-31-gdn-chunk-split-ab.json`](results/2026-12-31-gdn-chunk-split-ab.json):
+all output digests matched bitwise (`digest_match: true`), and prefill
+improved (`w5_prefill` 1.0133, `shared_prefix_prefill` 1.0116), but all
+three decode metrics were below the strict 1.0 floor (`w5_decode` 0.9891,
+`w1_warmed_decode` 0.9939, `shared_prefix_decode` 0.9879). The strict gate
+therefore rejects the candidate and it remains opt-in rather than default;
+the decode-stage command IR is unchanged from the baseline in the package
+text. A separately tried hoist of `@llm.epoch.recurrent_span_count` to the
+trunk (removing per-layer span reads) improved all five metrics by 1--3%
+but changed output digests, reproducing the prior span-hoist mismatch, so
+that hoist is not included in the branch.
