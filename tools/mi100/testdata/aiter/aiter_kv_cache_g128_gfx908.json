@@ -1,0 +1,108 @@
+{
+  "recipe": "aiter_kv_cache_g128_gfx908",
+  "source": "aiter/ops/flydsl/kernels/gfx908_kv_cache_g128.py",
+  "source_sha256": "e9ea9fcbe72fddda271480a6409d6128aef6c9f571cd7575fe1513ac6afe451a",
+  "fork_revision": "cd656082a8a2eddf814429ef464b8d78d3bac589",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "kernels": [
+    {
+      "kernel": "write_0",
+      "code_object": "aiter_kv_cache_g128_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "cache"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "cache16"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "key"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "value"
+        },
+        {
+          "index": 4,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 32,
+          "name": "slots"
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 40,
+          "name": "head_count"
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 44,
+          "name": "block_size"
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 48,
+          "name": "half"
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 56,
+          "name": "stride_key_tok"
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 64,
+          "name": "stride_key_head"
+        },
+        {
+          "index": 10,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 72,
+          "name": "stride_val_tok"
+        },
+        {
+          "index": 11,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 80,
+          "name": "stride_val_head"
+        }
+      ],
+      "workgroup_size": [
+        64,
+        1,
+        1
+      ],
+      "group_segment_fixed_size": 0,
+      "wavefront_size": 64,
+      "sha256": "93c51ebe63dba12767e4f7e605f667721395c8982571ac3d8705518526f6fd88"
+    }
+  ]
+}

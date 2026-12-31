@@ -209,9 +209,15 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   decode provider rejected on served performance; exact chunk replacement
   and count-dispatch reduction qualified and adopted.
   Separately, the new int8 G128 KV-cache writer (`gfx908_kv_cache_g128.py`,
-  fork `598f5584da`) matches the Triton G128 writer byte for byte, and the
-  int8-vllm unified/QSA G128 differential tests pass 4/4 on the node
-  (`results/2026-12-31-attention-g128-qualification.json`). The three QSA FlyDSL targets
+  fork `598f5584da`) matches the Triton G128 writer byte for byte, is checked
+  in as provider `tools/mi100/aiter_kv_cache_g128.loom` with gfx908 code
+  object `aiter_kv_cache_g128_gfx908.co`, ABI/fixture tests and record
+  (`results/2026-12-31-kv-cache-g128-provider.json`), and the int8-vllm
+  unified/QSA G128 differential tests pass 4/4 on the node
+  (`results/2026-12-31-attention-g128-qualification.json`). The Mistral5
+  served graph still stores BF16 K/V and reads BF16 packets; switching to
+  the packed int8 layout needs a matched int8 read path and changes output
+  digests, so the provider remains opt-in. The three QSA FlyDSL targets
   (`aiter_qsa_indexer_score_gfx908`, `aiter_qsa_union_plan_gfx908`,
   `aiter_qsa_union_attn_gfx908`) are now checked in with code-object records,
   provider families and a selection fixture, and their provider source is

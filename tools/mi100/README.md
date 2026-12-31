@@ -2210,15 +2210,36 @@ bitwise against an independent reference, and a direct check against
 with `group=128` produced identical cache bytes (zero differences) for a
 17-token mixed slot/padding batch.
 
+The writer is checked in as a gfx908 code object and provider:
+`tools/mi100/aiter_kv_cache_g128_code_object.py`
+extracts the FlyDSL `write_0` symbol into
+`testdata/aiter/aiter_kv_cache_g128_gfx908.co` with its 12-argument ABI
+record. The provider `tools/mi100/aiter_kv_cache_g128.loom` declares the
+`@llm.attention.kv_cache_write_g128` family with the model's 256-channel,
+272-half layout, FP16 key/value rows and int64 slots; the external
+`aiter_kv_cache_write_g128_gfx908` declaration launches 64-lane workgroups
+over `[tokens, heads, groups]`. The CPU tests
+`//tools/mi100:aiter_kv_cache_g128_code_object_test` (4 tests) and the
+selection fixture `//loom/src/loom/transforms/kernel/test:aiter_kv_cache_g128`
+pass, the latter checking `dispatch_direct` with 12 arguments and
+workgroups `[17, 2, 2]`; the record is
+[`results/2026-12-31-kv-cache-g128-provider.json`](results/2026-12-31-kv-cache-g128-provider.json).
+An identical copy is carried in the model source at
+`lib/kernels/attention/qsa/aiter_kv_cache_g128.loom` so Qwen4Exp products
+that link the QSA sources can select the family; no model graph applies it
+yet.
+
 The int8-vllm G128 differentials were run on the node under the GPU lease:
 `tests/models/qwen4_exp/test_mi100_g128.py::test_g128_sparse_attention`
 (rows 1, 17, 513) and `::test_interleaved_draft_pages` passed, 4 passed in
 11.01 s. The record is
 [`results/2026-12-31-attention-g128-qualification.json`](results/2026-12-31-attention-g128-qualification.json).
 The writer and these differentials qualify the cache write path and the
-int8 G128 sparse/unified attention kernels numerically; the served
-NemoChonk graph still uses the BF16 cache and is not switched by this
-change because its output digests would change.
+int8 G128 sparse/unified attention kernels numerically. The writer provider
+is opt-in and not linked into the served NemoChonk graph: Mistral5 sparse
+attention stores BF16 K/V planes and reads BF16 packets, so switching the
+cache would require a matched int8 G128 read path and would change every
+output digest; the qualified default keeps BF16.
 
 ### QSA target kernels registered for graph replacement
 

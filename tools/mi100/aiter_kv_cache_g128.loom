@@ -1,0 +1,28 @@
+// The int8-aiter gfx908 int8 G128 paged KV-cache writer provider.
+// It writes one 64-lane wave per (token, head, 128-channel group) from FP16
+// key/value rows and nonnegative int64 slots into the packed
+// [blocks, heads, block, 2*half] int8 cache, with one fp16 scale per group.
+// The family is a target for opt-in attention cache formats; the qualified
+// NemoChonk graph still publishes its BF16 cache.
+
+template.decl @llm.attention.kv_cache_write_g128(%tokens: index, %heads: index, %head_dim: index, %block_size: index, %half: index, %stride_key_tok: index, %stride_key_head: index, %stride_val_tok: index, %stride_val_head: index, %cache: buffer, %key: buffer, %value: buffer, %slots: buffer)
+
+kernel.extern code_object("aiter_kv_cache_g128_gfx908.co") code_symbol("write_0") @aiter_kv_cache_write_g128_gfx908(%tokens: index, %heads: index, %groups: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%tokens, %heads, %groups) workgroup_size(%threads, %one, %one) : index
+} launch(%cache: buffer, %cache16: buffer, %key: buffer, %value: buffer, %slots: buffer, %head_count: i32, %block_size: i32, %half: i32, %stride_key_tok: i64, %stride_key_head: i64, %stride_val_tok: i64, %stride_val_head: i64)
+
+template.def<@llm.attention.kv_cache_write_g128> priority(20) @aiter_kv_cache_write_g128(%tokens: index, %heads: index, %head_dim: index, %block_size: index, %half: index, %stride_key_tok: index, %stride_key_head: index, %stride_val_tok: index, %stride_val_head: index, %cache: buffer, %key: buffer, %value: buffer, %slots: buffer) where [eq(%head_dim, 256), eq(%half, 272), ge(%tokens, 1), le(%tokens, 65536), ge(%heads, 1), le(%heads, 64), ge(%block_size, 1), le(%block_size, 1024), ge(%stride_key_tok, 256), le(%stride_key_tok, 1048576), ge(%stride_key_head, 256), le(%stride_key_head, 65536), ge(%stride_val_tok, 256), le(%stride_val_tok, 1048576), ge(%stride_val_head, 256), le(%stride_val_head, 65536)] {
+  %c128 = index.constant 128 : index
+  %groups = index.div %head_dim, %c128 : index
+  %heads32 = index.cast %heads : index to i32
+  %block_size32 = index.cast %block_size : index to i32
+  %half32 = index.cast %half : index to i32
+  %stride_key_tok64 = index.cast %stride_key_tok : index to i64
+  %stride_key_head64 = index.cast %stride_key_head : index to i64
+  %stride_val_tok64 = index.cast %stride_val_tok : index to i64
+  %stride_val_head64 = index.cast %stride_val_head : index to i64
+  kernel.launch @aiter_kv_cache_write_g128_gfx908[%tokens, %heads, %groups](%cache, %cache, %key, %value, %slots, %heads32, %block_size32, %half32, %stride_key_tok64, %stride_key_head64, %stride_val_tok64, %stride_val_head64) : [index, index, index](buffer, buffer, buffer, buffer, buffer, i32, i32, i32, i64, i64, i64, i64)
+  template.return
+}

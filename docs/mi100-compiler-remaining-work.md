@@ -67,9 +67,15 @@ untouched placeholders:
   and regressed four of five metrics (0.9931/0.9720/0.9929/0.9759/1.0024),
   so it remains non-default.
 - **Attention and recurrence**: the int8 G128 KV writer matches the Triton
-  writer byte-for-byte, unified/QSA differentials pass 4/4 on the node, and
-  the three QSA FlyDSL targets are registered as automatic providers with
-  code objects, ABI tests and a selection fixture. The GDN decode recurrence
+  writer byte-for-byte and is checked in as provider
+  `tools/mi100/aiter_kv_cache_g128.loom` with code object
+  `aiter_kv_cache_g128_gfx908.co`, an ABI test and a selection fixture
+  (`../tools/mi100/results/2026-12-31-kv-cache-g128-provider.json`); the
+  Mistral5 served graph keeps its BF16 K/V cache because the packed int8
+  layout needs a matched int8 read path and changes output digests.
+  Unified/QSA differentials pass 4/4 on the node, and the three QSA FlyDSL
+  targets are registered as automatic providers with code objects, ABI tests
+  and a selection fixture. The GDN decode recurrence
   provider is registered and bitwise-validated but the served gate rejected
   it on decode throughput. The exact 39 ms prefill chunk replacement is now
   qualified and adopted: the exact f32 prep/apply split (`b4f7370`) matched
@@ -1644,7 +1650,7 @@ product is the candidate beside the unfused and the native kernel.
 - [ ] A persistent cache of results keyed by the region's structural hash, shape class and target, so a slot is measured once per node and the compile cost stays bounded: natives are prebuilt, and at most the two highest-prior Loom candidates are compiled.
 - [ ] A measurement protocol that survives MI100 clock ramp and microsecond decode kernels: warm-up, interleaved repetitions, a median or minimum over enough launches, and a noise floor below which the default stands.
 - [ ] Every provider qualified before it may be adopted or compete: a generated or HIP kernel against its independent oracle within the workload's error envelope, and a default-adopted calibrated kernel by a differential check against the fork's own qualified results. A faster kernel that misses the envelope is not a candidate, and a weight re-quantization that changes the model's accuracy is a quality decision, not a speed contest.
-- [ ] The qualification record of the unified attention: the int8-vllm scripts' differential tests run once on the node, their pass state and measured accuracy recorded, and the model's KV quantization matched to the int8 formats they cover.
+- [x] The qualification record of the unified attention: the int8-vllm scripts' differential tests ran once on the node and passed 4/4; the record and measured reference comparison are in `tools/mi100/results/2026-12-31-attention-g128-qualification.json`. The int8 G128 KV writer is checked in as an opt-in provider (`tools/mi100/aiter_kv_cache_g128.loom`) with its code object and record; the served model keeps its BF16 KV cache because switching the cache format requires a matched int8 read path and changes the reference output digests.
 - [ ] The calibrated accuracy trade-off of each default-adopted kernel recorded as the workload's accepted numerics.
 - [ ] A compile without a device adopts the default and otherwise falls back to the recorded tables and then to provider priority, keeping the offline path deterministic.
 - [ ] Region-level replacement of multi-dispatch regions by one fused int8-aiter op: norm with quantization, all-reduce with norm and quantization, the packed experts.
