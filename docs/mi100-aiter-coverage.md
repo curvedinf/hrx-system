@@ -193,19 +193,21 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   and is faster in an isolated 32-launch graph (4.541 against 4.829 µs per
   call), but the unchanged strict served gate rejects it on all three
   decode metrics (0.9903, 0.9928, 0.9848) while prefill is neutral and all
-  digests match. It is therefore not a qualified default. The 39 ms prefill
-  chunk remains Loom's exact f32 `recurrent_chunk`; the fork's BF16/f16
-  chunk path still changes numerics and has not replaced it. An opt-in
-  exact f32 split of the Loom chunk (`chunk-split` at `b4f7370`) computes
-  chunk-parallel T/inverse tiles in a prep kernel and runs the
-  state-dependent apply kernel with a chunk workspace, matched every served
-  output digest bitwise, and improved prefill by 1.2--1.3% in the strict
-  `AB` gate (`results/2026-12-31-gdn-chunk-split-ab.json`), but regressed
-  all three decode metrics (0.9891/0.9939/0.9879), so the strict gate
-  rejects it and the default remains the monolithic exact kernel. Verdict:
-  decode kernel implemented and bitwise-verified but rejected on served
-  performance; exact split prefill candidate bitwise-verified but gate
-  rejected on decode metrics.
+  digests match. It is therefore not a qualified default. The fork's BF16/f16
+  chunk path still changes numerics and has not replaced Loom's exact path.
+  An exact f32 split of Loom's `recurrent_chunk` (`chunk-split`/`exact` at
+  `1f5fcb6`) computes chunk-parallel T/inverse tiles in a prep kernel and
+  runs the state-dependent apply kernel with a chunk workspace. Its first
+  split-only gate (`b4f7370`) matched every digest and improved prefill by
+  1.3%/1.2% but regressed decode; reading the epoch span count inside fixed
+  GDP grids and looping active spans per workgroup removed 32 decode
+  launch-count dispatches (1,130 to 1,098). The combined `ep4loop` strict
+  gate then matched every digest and passed all five metrics
+  (1.0329/1.0155/1.0315/1.0131/1.0360;
+  `results/2026-12-31-exact-gdn-split-loop-ab.json`), so the exact split
+  and fixed-grid span loop are adopted on the exact source branch. Verdict:
+  decode provider rejected on served performance; exact chunk replacement
+  and count-dispatch reduction qualified and adopted.
   Separately, the new int8 G128 KV-cache writer (`gfx908_kv_cache_g128.py`,
   fork `598f5584da`) matches the Triton G128 writer byte for byte, and the
   int8-vllm unified/QSA G128 differential tests pass 4/4 on the node

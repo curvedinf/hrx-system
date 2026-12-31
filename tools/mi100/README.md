@@ -2369,36 +2369,43 @@ rejected the candidate. The provider therefore remains opt-in and is not
 defaulted; its FP16 activation staging plus G128 quantization changes
 numerics relative to the exact Q8 path.
 
-### Exact GDN prefill chunk split (opt-in, rejected on strict gate)
+### Exact GDN prefill chunk split and fixed-grid span scheduling (qualified)
 
-The opt-in model-source branch `chunk-split` at commit `b4f7370` splits
-`@llm.mistral5.gdp.recurrent_chunk` into two exact f32 kernels. The prep
-kernel grids over `(heads, chunks, spans)` and computes Phase A key
-normalization/decay metadata, the triangular `T = K K^T` tiles and the
-diagonal 16x16 inverse doubling, then stores the lower-triangular T blocks
-and diagonal inverses as a 2560-float chunk slice in a workspace buffer.
-The apply kernel keeps the original `(heads, vd/16, spans)` grid and chunks
-sequentially, computes only the state projection `p = K S^T`, p epilogue,
-block solve from the loaded T/inverse blocks, then the original query/output
-and state-update phases. The workspace is allocated only inside the prefill
-(`eligible`) branch so decode stages keep the original graph; prefilling
-with `max_spans=4` keeps the branch usable for the model's multi-session
-row table. The model package registers the existing code objects and no
-new external kernel code object.
+The model-source branch `chunk-split` at commit `1f5fcb6` (fast-forwarded
+as `exact`; the prior split commit is `b4f7370`) splits
+`@llm.mistral5.gdp.recurrent_chunk` into two exact f32 kernels and removes
+the dynamic GDP launch grids. The prep kernel computes chunk-parallel T and
+inverse tiles in a workspace and the apply kernel runs the state-dependent
+chunks with the loaded blocks; the workspace is allocated only inside the
+prefill (`eligible`) branch and is sized to the model's 16-span bound. The
+convolution and recurrence kernels now read the packed epoch span count
+inside the kernel (`@llm.mistral5.gdp.span_count`) and loop over the active
+spans within fixed workgroup grids. The chunk kernels keep one workgroup
+LDS arena allocation across that loop and synchronize with a workgroup
+barrier before the next span reuses it.
 
 Standalone gfx908 compile at kd=128, updates=3, width=64 reports prep
 25,608 B / 2561 instructions / 139 VGPR / 16 AGPR / 64,640 B LDS / 344
 MFMA, and apply 25,608 B / 2437 instructions / 94 VGPR / 8 AGPR / 64,640 B
-LDS / 284 MFMA; the MFMA counts sum to the monolithic 628. The thermally
-settled single-pass `AB` gate `ep4q8` against `ep4split` is recorded in
-[`results/2026-12-31-gdn-chunk-split-ab.json`](results/2026-12-31-gdn-chunk-split-ab.json):
-all output digests matched bitwise (`digest_match: true`), and prefill
-improved (`w5_prefill` 1.0133, `shared_prefix_prefill` 1.0116), but all
-three decode metrics were below the strict 1.0 floor (`w5_decode` 0.9891,
-`w1_warmed_decode` 0.9939, `shared_prefix_decode` 0.9879). The strict gate
-therefore rejects the candidate and it remains opt-in rather than default;
-the decode-stage command IR is unchanged from the baseline in the package
-text. A separately tried hoist of `@llm.epoch.recurrent_span_count` to the
-trunk (removing per-layer span reads) improved all five metrics by 1--3%
-but changed output digests, reproducing the prior span-hoist mismatch, so
-that hoist is not included in the branch.
+LDS / 284 MFMA; the MFMA counts sum to the monolithic 628. The gfx908 chunk
+witness passes all 30 cases including the multi-span cases
+(`three_spans_one_empty` and `pad256_4x47`).
+
+The thermally settled single-pass `AB` gate `ep4q8` against `ep4loop` is
+recorded in
+[`results/2026-12-31-exact-gdn-split-loop-ab.json`](results/2026-12-31-exact-gdn-split-loop-ab.json):
+all output digests matched bitwise (`digest_match: true`) and all five
+metrics improved (`w5_decode` 1.0329, `w5_prefill` 1.0155,
+`w1_warmed_decode` 1.0315, `shared_prefix_prefill` 1.0131,
+`shared_prefix_decode` 1.0360). It is therefore qualified and adopted on
+the exact model-source branch. The dispatch profile
+([`results/2026-12-31-exact-gdn-split-loop-profile.json`](results/2026-12-31-exact-gdn-split-loop-profile.json))
+shows decode falling from 1,130 to 1,098 dispatches as 32 GDP
+`__command_launch_counts` calls disappear (60 to 28 total; the remaining 28
+are expert-routing counts), while the 512-token prefill keeps 2,526
+dispatches (32 count calls removed, 32 split prep/apply calls added). The
+earlier split-only package `ep4split` at `b4f7370` had matched digests and
+improved prefill by 1.3%/1.2% but regressed all three decode metrics
+(0.9891/0.9939/0.9879); its record remains at
+[`results/2026-12-31-gdn-chunk-split-ab.json`](results/2026-12-31-gdn-chunk-split-ab.json)
+for the split/loop ablation.

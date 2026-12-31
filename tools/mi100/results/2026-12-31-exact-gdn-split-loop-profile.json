@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-31",
+  "candidate": "ep4loop (exact GDN chunk split + in-kernel span loop over fixed grids)",
+  "status": "qualified: strict gate passed all five metrics bitwise; adopted on exact source branch",
+  "strict_gate_record": "2026-12-31-exact-gdn-split-loop-ab.json",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "baseline_ep4q8_graphs": [
+    {
+      "dispatches": 1130,
+      "rank_submissions": 72,
+      "mean_busy_ms": 11.66,
+      "launch_count_calls_per_submission": 60,
+      "kernel_entries": 101
+    },
+    {
+      "dispatches": 1402,
+      "rank_submissions": 4,
+      "mean_busy_ms": 4217.451,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 137
+    },
+    {
+      "dispatches": 2110,
+      "rank_submissions": 4,
+      "mean_busy_ms": 154.284,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 131
+    },
+    {
+      "dispatches": 2526,
+      "rank_submissions": 32,
+      "mean_busy_ms": 287.96,
+      "launch_count_calls_per_submission": 88,
+      "kernel_entries": 131
+    }
+  ],
+  "candidate_ep4loop_graphs": [
+    {
+      "dispatches": 1098,
+      "rank_submissions": 72,
+      "mean_busy_ms": 11.606,
+      "launch_count_calls_per_submission": 28,
+      "kernel_entries": 69
+    },
+    {
+      "dispatches": 1370,
+      "rank_submissions": 4,
+      "mean_busy_ms": 2398.586,
+      "launch_count_calls_per_submission": 56,
+      "kernel_entries": 105
+    },
+    {
+      "dispatches": 2110,
+      "rank_submissions": 4,
+      "mean_busy_ms": 154.803,
+      "launch_count_calls_per_submission": 56,
+      "kernel_entries": 100
+    },
+    {
+      "dispatches": 2526,
+      "rank_submissions": 32,
+      "mean_busy_ms": 287.06,
+      "launch_count_calls_per_submission": 56,
+      "kernel_entries": 100
+    }
+  ],
+  "summary": "Reading span counts inside fixed-grid GDP kernels and the exact split removes 32 decode launch-count dispatches (1130->1098; 60->28 launch-count calls). The 2526-dispatch prefill graph stays at 2526 dispatches: 32 launch-count calls disappear and the split adds 32 prep/apply calls. No GDP launch-count dispatch survives; the 28 remaining decode count calls are expert-routing counts."
+}

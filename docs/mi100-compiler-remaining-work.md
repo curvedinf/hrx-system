@@ -59,18 +59,22 @@ untouched placeholders:
   the three QSA FlyDSL targets are registered as automatic providers with
   code objects, ABI tests and a selection fixture. The GDN decode recurrence
   provider is registered and bitwise-validated but the served gate rejected
-  it on decode throughput; the exact 39 ms prefill chunk replacement remains
-  open as a default. An opt-in exact f32 chunk split (`chunk-split` at
-  `b4f7370`) matched all served digests bitwise and improved prefill by
-  1.2--1.3% in the strict gate, but regressed all three decode metrics
-  (0.9891/0.9939/0.9879), so it was rejected and is not defaulted.
-- **Decode dispatch**: a shared-span launch-count reduction candidate
-  removed three dispatch-count launches per submission (prefill 2,526 to
-  2,523, decode 1,130 to 1,127) but changed served digests and failed
-  `w5_prefill` (0.9968), so it was reverted; the combined GDN+dispatch
-  candidate had the same digest mismatch. The profile is
-  `../tools/mi100/results/2026-12-31-dispatch-span-profile.json`; whole-region
-  planning and persistent GPU execution remain open items below.
+  it on decode throughput. The exact 39 ms prefill chunk replacement is now
+  qualified and adopted: the exact f32 prep/apply split (`b4f7370`) matched
+  digests and improved prefill but regressed decode, then reading the epoch
+  span count inside fixed GDP grids (`1f5fcb6`) removed 32 decode
+  launch-count dispatches (1,130 to 1,098). The strict `ep4q8` vs `ep4loop`
+  gate matched every digest and passed all five metrics
+  (1.0329/1.0155/1.0315/1.0131/1.0360;
+  `../tools/mi100/results/2026-12-31-exact-gdn-split-loop-ab.json`). The
+  source branch `chunk-split` was fast-forwarded into `exact`.
+- **Decode dispatch**: the earlier shared-span hoist removed three dispatches
+  but changed digests and failed `w5_prefill` (0.9968), so it was reverted.
+  The accepted fixed-grid span loop instead removes all 32 GDP
+  launch-count dispatches in decode (1,130 to 1,098; 60 to 28 total, with
+  28 expert-routing counts left) and matches digests; the profile is
+  `../tools/mi100/results/2026-12-31-exact-gdn-split-loop-profile.json`.
+  Whole-region planning and persistent GPU execution remain open items below.
 
 ## Implementation progress (2026-12-28)
 
