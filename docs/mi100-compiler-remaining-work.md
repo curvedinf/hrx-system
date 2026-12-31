@@ -2119,17 +2119,35 @@ strict gate on decode (ratios 0.9977, 0.9980 and 0.9740); rank telemetry
 links the shared-prefix decode loss to lower clocks after the placed
 prefill. Phase selection therefore remains opt-in and coherent storage is
 the default (`tools/mi100/results/2026-12-31-phase-select-ep4r46p.{csv,json}`).
-Decode remains 1,226
+Decode remained 1,226
 serial dispatches per step in 12.603 ms with no entry above 11.7%
 (all-reduce 1.388 ms); the Q8 projection and head, Mistral5
-attention/recurrence, and experts/routing/FFN groups take 3.58, 3.31 and
+attention/recurrence, and experts/routing/FFN groups took 3.58, 3.31 and
 3.11 ms. A fresh pair of captures at `2ac99c7249` (coherent against placed,
-`--launch_fusion=both`) measures prefill busy 337.900 against 307.771 ms,
+`--launch_fusion=both`) measured prefill busy 337.900 against 307.771 ms,
 large all-reduce 123.121 against 58.657 ms, non-collective 214.779 against
 249.114 ms (+16.0%) and decode busy 12.546 against 12.577 ms; the placed
-capture's slowest non-collective rank is 274.72 ms against 236.37 to
-243.91 ms on the others, which is now the critical path
+capture's slowest non-collective rank was 274.72 ms against 236.37 to
+243.91 ms on the others
 (`tools/mi100/results/2026-12-30-best-config-profile-2ac99c.{csv,json}`).
+
+A subsequent bitwise-qualified package (`ep4exact`, source commit `f786bfa`)
+adopts the collective rewrite, Q8 small-batch staging, fused GDP
+convolution/decay and fused relu2 provider while keeping the strict gate
+unchanged. Against `ep4r46`, one single-pass A/B at a 48 °C settle passed all
+five metrics with identical output digests: cold decode 67.66 against 65.75
+tok/s (+2.9%), cold prefill 1,547.40 against 1,425.24 (+8.6%), warm decode
+64.56 against 62.61 (+3.1%), shared-prefix prefill 1,404.73 against 1,309.11
+(+7.3%) and shared-prefix decode 64.14 against 62.21 (+3.1%)
+(`tools/mi100/results/2026-12-31-exact-ab.{csv,json}`). A fresh profile of
+`ep4exact` reduces decode from 1,226 to 1,130 dispatches (12.110 ms busy) and
+the 512-token prefill from 2,518 to 2,454 dispatches (316.196 ms busy; large
+all-reduce 99.481 ms, median 488.6 µs). The eight-token cluster router,
+fused QKV decode projections and MXFP4 outlier-column rescue were excluded
+because each changed probe output digests under the unchanged strict gate;
+they remain documented candidates pending exact numerics or owner-approved
+accuracy acceptance
+(`tools/mi100/results/2026-12-31-best-exact-profile.{csv,json}`).
 
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:

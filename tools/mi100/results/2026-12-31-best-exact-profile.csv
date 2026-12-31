@@ -1,0 +1,4 @@
+capture,package,graph,dispatches,submissions,busy_ms,span_ms,idle_ms,allreduce_ms,noncollective_ms,allreduce_calls,allreduce_mean_call_us,allreduce_median_call_us,allreduce_p95_call_us,allreduce_rank_range_ms
+exact,ep4exact,prefill,2454,32,316.196,317.631,1.436,99.481,216.715,188,529.2,488.6,848.5,5.74
+exact,ep4exact,tail,1998,4,152.206,153.542,1.336,47.112,105.093,108,436.2,451.8,540.3,3.08
+exact,ep4exact,decode,1130,72,12.11,12.997,0.887,1.374,10.735,68,20.2,15.7,40.6,0.25

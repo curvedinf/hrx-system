@@ -1427,6 +1427,55 @@ inherits that clock deficit. Phase selection remains opt-in and coherent
 storage remains the qualified default. The `--settle-temperature-c` option
 is retained for reproducible thermal starts.
 
+### Bitwise-qualified GFX908 package at f786bfa
+
+A rebuilt package (`ep4exact`) combined the exact Round 47 improvements that
+preserve every served output digest with the earlier compiler baseline while
+excluding three changes that changed generated tokens (the eight-token
+cluster router, fused QKV decode projections, and the MXFP4 outlier-column
+rescue). The accepted tree is commit `f786bfa` of the Loom model source:
+collective barrier/grid rewrite (`0746657`), Q8 small-batch staging
+(`acce8a6`), fused GDP convolution/decay with a dispatch selector that does
+not read buffer state in the command body (`7041c26`), and the fused relu2
+provider. The fused GDP selector uses the compile-time token count so the
+runtime `spans == 1` guard never enters the portable command schedule; the
+decay workgroup is restricted to span zero inside the kernel.
+
+A single-pass A/B (`AB`, one run per arm, both arms settled below 48 °C)
+compared `ep4r46` with `ep4exact` on the same server binary (sha256
+`cb0f4ac3...`) and coherent collective storage. The
+[run table](results/2026-12-31-exact-ab.csv) and
+[report](results/2026-12-31-exact-ab.json) record all five metrics and
+bitwise digests. The strict gate passed with no threshold change:
+
+| Metric | ep4r46 | ep4exact | ratio |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 65.754 | 67.664 | 1.0291 |
+| Cold prefill (tok/s) | 1,425.24 | 1,547.40 | 1.0857 |
+| Warm decode (tok/s) | 62.607 | 64.560 | 1.0312 |
+| Shared-prefix prefill (tok/s) | 1,309.11 | 1,404.73 | 1.0730 |
+| Shared-prefix decode (tok/s) | 62.213 | 64.138 | 1.0309 |
+
+All known-answer and probe digests matched bitwise. A fresh kernel profile of
+`ep4exact` at `f786bfa` (captured with the profiling server over coherent
+storage and `--launch_fusion=both`) reduced the 512-token prefill graph from
+2,518 to 2,454 dispatches and busy time from 337.900 to 316.196 ms: large
+all-reduce fell from 123.121 to 99.481 ms (188 calls, median 488.6 µs), while
+non-collective time stayed at 216.715 ms against 214.779 ms. Decode fell from
+1,226 to 1,130 dispatches and from 12.546 to 12.110 ms busy; its 68
+all-reduce calls take 1.374 ms (median 15.7 µs), and the largest remaining
+entries are Q8 staged GEMV 1.173 ms, Q8 tiled GEMV 0.908 ms, grouped MXFP4
+GEMV 0.834 ms, fused launch kernel 0.602 ms and wide_row 0.485 ms. The
+[profile table](results/2026-12-31-best-exact-profile.csv) and
+[report](results/2026-12-31-best-exact-profile.json) carry the measurement.
+
+The three rejected improvements remain separate candidates because the
+strict digest check is unchanged: the cluster router changed all generated
+probe answers, fused QKV decode projections changed probe answers, and the
+outlier-column rescue changed prefill answers. They can only enter a
+qualified default after matching numerics or an owner-approved numerical
+acceptance decision recorded through the normal gate.
+
 ### Best-configuration profile at 2ac99c7249
 
 A fresh pair of captures profiled the two best `ep4r46` configurations at
