@@ -1,0 +1,58 @@
+// The int8-aiter gfx908 K=384 dense Q8_0 single-row provider replaces a
+// matching rows=1 K=384 tag 8 applied @llm.projection.matrix site with the
+// external sixteen-column-per-workgroup code object at priority 75, ahead of
+// the portable fallback provider.
+// RUN: with-checks emit command-program @q_k384 report
+
+amdgpu.target<gfx908> @q8_target {subgroup_size = 64}
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_k384_gfx908.co") code_symbol("aiter_q8_k384_gfx908") @aiter_q8_k384_gfx908(%N: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 16 : index
+  %tail = index.constant 15 : index
+  %threads = index.constant 256 : index
+  %padded = index.add %N, %tail : index
+  %groups = index.div %padded, %tile : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer, %N: i32)
+
+kernel.def target(@q8_target) @fallback_q8(%columns: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%columns, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width: index, %columns: index, %bytes: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  kernel.return
+}
+
+template.def<@llm.projection.matrix> priority(60) @portable_fallback(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), range(%K, 32, 65536), multiple_of(%K, 32), range(%N, 1, 262208)] {
+  kernel.launch @fallback_q8[%N](%K, %N, %B, %count, %input, %weight, %output) : [index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_k384(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 384), range(%N, 1, 262208)] {
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_k384_gfx908[%N](%count, %input, %weight, %output, %N32) : [index](buffer, buffer, view<[%B]xi8>, buffer, i32)
+  template.return
+}
+
+command.def public target(@q8_target) @q_k384() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 1 : index
+  %K = index.constant 384 : index
+  %N = index.constant 3072 : index
+  %tag = index.constant 8 : index
+  %B = index.constant 1253376 : index
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %K, %N, %tag, %B, %count, %input, %weight_view, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+// ----
+// The K=384 single-row site selects the priority-75 external provider and its
+// sixteen-column workgroup grid of 192 workgroups.
+// CHECK: *COMPILE-REPORT: summary artifact=target-artifact status=OK*
+// CHECK: *command_program[0]: @q_k384*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @aiter_q8_k384_gfx908 arguments=5 workgroups=[192, 1, 1]*

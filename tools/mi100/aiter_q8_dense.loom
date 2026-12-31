@@ -1,0 +1,117 @@
+// The int8-aiter gfx908 dense Q8_0 projection provider.
+// A model applies @llm.projection.matrix with Q8_0 tag 8, raw FP32
+// activations and a dense weight view whose rows are N and whose blocks of 32
+// values occupy 34 bytes (an f16 scale followed by 32 signed codes). The
+// provider fits the wide prefill shapes, stages FP32 activations to FP16 once
+// with the shared stage kernel, and launches a 128x128 MFMA tile as sixteen
+// 64-lane waves. Split-K writes a contiguous slab and the reduce kernel sums
+// the splits in ascending order.
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.decl @llm.portable.projection.stage_f32_f16(%M: index, %K: index) launch(%M_arg: index, %K_arg: index, %input: buffer, %staged: buffer)
+
+func.def public pure inline @aiter_q8_splits(%rows: index, %K: index, %N: index) -> (index) {
+  %one = index.constant 1 : index
+  %panel = index.constant 32 : index
+  %panel_tail = index.constant 31 : index
+  %wide_tile = index.constant 160 : index
+  %tile_tail = index.constant 159 : index
+  %tm = index.constant 64 : index
+  %tm_tail = index.constant 63 : index
+  %cu_count = index.constant 120 : index
+  %split_cap = index.constant 32 : index
+  %mid_cap = index.constant 3 : index
+  %c60 = index.constant 60 : index
+  %c80 = index.constant 80 : index
+  %row_floor = index.constant 256 : index
+  %deep_k = index.constant 2048 : index
+  %padded_rows = index.add %rows, %tm_tail : index
+  %row_tiles = index.div %padded_rows, %tm : index
+  %padded_cols = index.add %N, %tile_tail : index
+  %col_tiles = index.div %padded_cols, %wide_tile : index
+  %groups = index.mul %row_tiles, %col_tiles : index
+  %fits_wave = index.cmp ule, %groups, %cu_count : index
+  %wide_floor = index.div %cu_count, %groups : index
+  %wide_spread = scf.select %fits_wave, %wide_floor, %one : index
+  %over60 = index.cmp ugt, %groups, %c60 : index
+  %under80 = index.cmp ule, %groups, %c80 : index
+  %large_rows = index.cmp uge, %rows, %row_floor : index
+  %deep = index.cmp uge, %K, %deep_k : index
+  %mid0 = scalar.andi %over60, %under80 : i1
+  %mid1 = scalar.andi %mid0, %large_rows : i1
+  %mid2 = scalar.andi %mid1, %deep : i1
+  %spread = scf.select %mid2, %mid_cap, %wide_spread : index
+  %capped = index.min %spread, %split_cap : index
+  %padded_k = index.add %K, %panel_tail : index
+  %panels = index.div %padded_k, %panel : index
+  %splits = index.min %capped, %panels : index
+  func.return %splits : index
+}
+
+kernel.extern code_object("aiter_q8_gemm_gfx908.co") code_symbol("aiter_q8_gemm_gfx908") @aiter_q8_gemm_gfx908(%M: index, %K: index, %N: index) {
+  %one = index.constant 1 : index
+  %tile_m = index.constant 128 : index
+  %tile_n = index.constant 128 : index
+  %tail_m = index.constant 127 : index
+  %tail_n = index.constant 127 : index
+  %threads = index.constant 1024 : index
+  %padded_n = index.add %N, %tail_n : index
+  %columns = index.div %padded_n, %tile_n : index
+  %padded_m = index.add %M, %tail_m : index
+  %rows = index.div %padded_m, %tile_m : index
+  %splits = func.call pure @aiter_q8_splits(%M, %K, %N) : (index, index, index) -> (index)
+  kernel.launch.config workgroups(%columns, %rows, %splits) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %input: buffer, %weight: buffer, %dst: buffer, %M: i32, %K: i32, %N: i32, %stride: i32, %splits: i32)
+
+kernel.extern code_object("aiter_q8_reduce_gfx908.co") code_symbol("aiter_q8_reduce_gfx908") @aiter_q8_reduce_gfx908(%M: index, %N: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %columns = index.constant 1024 : index
+  %tail = index.constant 1023 : index
+  %spread = index.add %N, %tail : index
+  %blocks = index.div %spread, %columns : index
+  kernel.launch.config workgroups(%blocks, %M, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %partial: buffer, %output: buffer, %M: i32, %N: i32, %splits: i32)
+
+template.def<@llm.projection.matrix> priority(42) @aiter_q8_projection(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%tag, 8), range(%rows, 256, 512), range(%K, 128, 16384), multiple_of(%K, 32), range(%N, 384, 262208), multiple_of(%N, 4)] {
+  %one = index.constant 1 : index
+  %four = index.constant 4 : offset
+  %two = index.constant 2 : offset
+  %tile_m = index.constant 128 : index
+  %tail_m = index.constant 127 : index
+  %tile_n = index.constant 128 : index
+  %tail_n = index.constant 127 : index
+  %block = index.constant 32 : index
+  %block_bytes = index.constant 34 : index
+  %rows32 = index.cast %rows : index to i32
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  %blocks = index.div %K, %block : index
+  %stride_bytes = index.mul %blocks, %block_bytes : index
+  %stride32 = index.cast %stride_bytes : index to i32
+  %splits = func.call pure @aiter_q8_splits(%rows, %K, %N) : (index, index, index) -> (index)
+  %splits32 = index.cast %splits : index to i32
+  %multi = index.cmp ugt, %splits, %one : index
+  %padded_m0 = index.add %rows, %tail_m : index
+  %m_tiles = index.div %padded_m0, %tile_m : index
+  %padded_rows = index.mul %m_tiles, %tile_m : index
+  %padded_n0 = index.add %N, %tail_n : index
+  %n_tiles = index.div %padded_n0, %tile_n : index
+  %padded_cols = index.mul %n_tiles, %tile_n : index
+  %cells = index.mul %padded_rows, %padded_cols : index
+  %partial_cells = index.mul %splits, %cells : index
+  %partial_bytes = index.scale %partial_cells, %four : index, offset -> offset
+  %staged_elements = index.mul %rows, %K : index
+  %staged_bytes = index.scale %staged_elements, %two : index, offset -> offset
+  %staged = buffer.alloca<global> align(16) %staged_bytes : buffer
+  kernel.launch @llm.portable.projection.stage_f32_f16[%rows, %K](%rows, %K, %input, %staged) : [index, index](index, index, buffer, buffer)
+  scf.if %multi {
+    %partial = buffer.alloca<global> align(16) %partial_bytes : buffer
+    kernel.launch @aiter_q8_gemm_gfx908[%rows, %K, %N](%count, %staged, %weight, %partial, %rows32, %K32, %N32, %stride32, %splits32) : [index, index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32, i32, i32, i32)
+    kernel.launch @aiter_q8_reduce_gfx908[%rows, %N](%count, %partial, %output, %rows32, %N32, %splits32) : [index, index](buffer, buffer, buffer, i32, i32, i32)
+  } else {
+    kernel.launch @aiter_q8_gemm_gfx908[%rows, %K, %N](%count, %staged, %weight, %output, %rows32, %K32, %N32, %stride32, %splits32) : [index, index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32, i32, i32, i32)
+  }
+  template.return
+}

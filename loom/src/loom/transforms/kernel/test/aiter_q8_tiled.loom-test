@@ -1,0 +1,96 @@
+// The int8-aiter gfx908 tiled Q8_0 single-row provider replaces the portable
+// tiled/long-staged path for K in {768, 1024, 4096, 12288}, N>256, rows=1,
+// tag 8 with the external streamed-tile code object at priority 75. Other K
+// values continue to select the portable fallback.
+// RUN: with-checks emit command-program @q_k768,@q_k12288,@q_other report
+
+amdgpu.target<gfx908> @q8_target {subgroup_size = 64}
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_tiled_gfx908.co") code_symbol("aiter_q8_tiled_gfx908") @aiter_q8_tiled_gfx908(%K: index, %N: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %spread = index.add %N, %three : index
+  %groups = index.div %spread, %four : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer, %K: i32, %N: i32)
+
+kernel.def target(@q8_target) @fallback_q8(%columns: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%columns, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%width: index, %columns: index, %bytes: index, %count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  kernel.return
+}
+
+template.def<@llm.projection.matrix> priority(60) @portable_fallback(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), range(%K, 32, 65536), multiple_of(%K, 32), range(%N, 1, 262208)] {
+  kernel.launch @fallback_q8[%N](%K, %N, %B, %count, %input, %weight, %output) : [index](index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k768(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 768), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k12288(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 12288), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}
+
+command.def public target(@q8_target) @q_k768() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 1 : index
+  %K = index.constant 768 : index
+  %N = index.constant 3072 : index
+  %tag = index.constant 8 : index
+  %B = index.constant 2506752 : index
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %K, %N, %tag, %B, %count, %input, %weight_view, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+command.def public target(@q8_target) @q_k12288() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 1 : index
+  %K = index.constant 12288 : index
+  %N = index.constant 3072 : index
+  %tag = index.constant 8 : index
+  %B = index.constant 40108032 : index
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %K, %N, %tag, %B, %count, %input, %weight_view, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+command.def public target(@q8_target) @q_other() launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 1 : index
+  %K = index.constant 512 : index
+  %N = index.constant 3072 : index
+  %tag = index.constant 8 : index
+  %B = index.constant 1671168 : index
+  %origin = index.constant 0 : offset
+  %weight_view = buffer.view %weight[%origin] : buffer -> view<[%B]xi8>
+  template.apply<@llm.projection.matrix>(%rows, %K, %N, %tag, %B, %count, %input, %weight_view, %output) : (index, index, index, index, index, buffer, buffer, view<[%B]xi8>, buffer)
+  command.return
+}
+
+// ----
+// Both matched K values select the external provider with a 768-workgroup
+// grid; other K values fall through to the portable fallback.
+// CHECK: *COMPILE-REPORT: summary artifact=target-artifact status=OK*
+// CHECK: *command_program[0]: @q_k768*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @aiter_q8_tiled_gfx908 arguments=6 workgroups=[768, 1, 1]*
+// CHECK: *command_program[1]: @q_k12288*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @aiter_q8_tiled_gfx908 arguments=6 workgroups=[768, 1, 1]*
+// CHECK: *command_program[2]: @q_other*
+// CHECK: *commands: 1*
+// CHECK: *command[0]: dispatch_direct @fallback_q8 arguments=7 workgroups=[3072, 1, 1]*

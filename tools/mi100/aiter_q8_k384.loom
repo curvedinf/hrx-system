@@ -1,0 +1,21 @@
+// The int8-aiter gfx908 K=384 dense Q8_0 single-row fallback provider.
+// It replaces the portable fallback for the GDN output projection shape
+// with the external sixteen-column-per-workgroup code object.
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_k384_gfx908.co") code_symbol("aiter_q8_k384_gfx908") @aiter_q8_k384_gfx908(%N: index) {
+  %one = index.constant 1 : index
+  %tile = index.constant 16 : index
+  %tail = index.constant 15 : index
+  %threads = index.constant 256 : index
+  %padded = index.add %N, %tail : index
+  %groups = index.div %padded, %tile : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer, %N: i32)
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_k384(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 384), range(%N, 1, 262208)] {
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_k384_gfx908[%N](%count, %input, %weight, %output, %N32) : [index](buffer, buffer, view<[%B]xi8>, buffer, i32)
+  template.return
+}

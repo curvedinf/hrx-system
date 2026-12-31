@@ -1,0 +1,43 @@
+// The int8-aiter gfx908 tiled/long-staged dense Q8_0 single-row provider.
+// It replaces the portable tiled path for K in {768, 1024, 4096} and the
+// long-staged path for K=12288 with one external streamed-tile code object.
+
+template.decl @llm.projection.matrix(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer)
+
+kernel.extern code_object("aiter_q8_tiled_gfx908.co") code_symbol("aiter_q8_tiled_gfx908") @aiter_q8_tiled_gfx908(%K: index, %N: index) {
+  %one = index.constant 1 : index
+  %three = index.constant 3 : index
+  %four = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %spread = index.add %N, %three : index
+  %groups = index.div %spread, %four : index
+  kernel.launch.config workgroups(%groups, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%count: buffer, %input: buffer, %weight: buffer, %output: buffer, %K: i32, %N: i32)
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k768(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 768), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k1024(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 1024), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k4096(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 4096), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}
+
+template.def<@llm.projection.matrix> priority(75) @aiter_q8_tiled_k12288(%rows: index, %K: index, %N: index, %tag: index, %B: index, %count: buffer, %input: buffer, %weight: view<[%B]xi8>, %output: buffer) where [eq(%rows, 1), eq(%tag, 8), eq(%K, 12288), range(%N, 257, 65536)] {
+  %K32 = index.cast %K : index to i32
+  %N32 = index.cast %N : index to i32
+  kernel.launch @aiter_q8_tiled_gfx908[%K, %N](%count, %input, %weight, %output, %K32, %N32) : [index, index](buffer, buffer, view<[%B]xi8>, buffer, i32, i32)
+  template.return
+}

@@ -1,0 +1,60 @@
+{
+  "recipe": "aiter_q8_k384_gfx908",
+  "source": "aiter/ops/flydsl/kernels/gfx908_q8_k384.py",
+  "source_sha256": "8ba63c9d3e1670fce04669979922700048540623bfd29751e1deccde6871fec7",
+  "fork_revision": "ae9bd9af3a6ace9aefbea7316433a25b81182eb6",
+  "compiler": "FlyDSL 0.5.0 / torch 2.13.0+rocm7.14.0",
+  "kernels": [
+    {
+      "kernel": "aiter_q8_k384_gfx908",
+      "code_object": "aiter_q8_k384_gfx908.co",
+      "target": "amdgcn-amd-amdhsa-unknown-gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0,
+          "name": "count"
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8,
+          "name": "input"
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16,
+          "name": "weight"
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24,
+          "name": "output"
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 32,
+          "name": "N"
+        }
+      ],
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 0,
+      "group_segment_fixed_size": 1728,
+      "wavefront_size": 64,
+      "sha256": "ebda614fe7dcf988bd7623ef17dfb82da8024d0e1a70f75007cd95c07cde6fd8"
+    }
+  ]
+}

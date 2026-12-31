@@ -19,4 +19,11 @@ exports_files([
     "aiter_fused_ar_norm_int8_g128_f32_w4.json",
     "aiter_mxfp4_experts_gfx908.co",
     "aiter_mxfp4_experts_gfx908.json",
+    "aiter_q8_gemm_gfx908.co",
+    "aiter_q8_reduce_gfx908.co",
+    "aiter_q8_dense_gfx908.json",
+    "aiter_q8_k384_gfx908.co",
+    "aiter_q8_k384_gfx908.json",
+    "aiter_q8_tiled_gfx908.co",
+    "aiter_q8_tiled_gfx908.json",
 ])

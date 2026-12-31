@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-31",
+  "package": "ep4q8",
+  "model_source_commit": "d802b36",
+  "profiling_server_sha256": "815f39f9c5f8da3511cfd7b2378c4a5fedac248ac7e0672da45c2d037dfbabbf",
+  "capture_script_jobs": [
+    "warm",
+    "prefill_small",
+    "prefill_long",
+    "decode"
+  ],
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "prefill_small": "1fea7fa03317",
+    "prefill_long": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "dispatch_events": 176400,
+  "dispatches_total_ms": 27544.87104,
+  "entries": {
+    "aiter_q8_gemm_gfx908": {
+      "calls": 10944,
+      "duration_ms": 1284.1448,
+      "workgroup_size": [
+        1024,
+        1,
+        1
+      ]
+    },
+    "aiter_q8_reduce_gfx908": {
+      "calls": 5296,
+      "duration_ms": 44.28736,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "aiter_q8_k384_gfx908": {
+      "calls": 2304,
+      "duration_ms": 12.6688,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "aiter_q8_tiled_gfx908": {
+      "calls": 4896,
+      "duration_ms": 76.60752,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.gemv_q8_0": {
+      "calls": 0,
+      "duration_ms": 0.0,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.gemv_q8_0_tiled": {
+      "calls": 0,
+      "duration_ms": 0.0,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.gemv_q8_0_longstaged": {
+      "calls": 0,
+      "duration_ms": 0.0,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    },
+    "llm.portable.gemv_q8_0_staged": {
+      "calls": 5472,
+      "duration_ms": 84.46112,
+      "workgroup_size": [
+        256,
+        1,
+        1
+      ]
+    }
+  }
+}

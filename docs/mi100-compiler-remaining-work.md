@@ -2194,13 +2194,85 @@ remains `grouped_mxfp4_gemv_wave64` (4,032 calls, 54.99 ms). The
 [profile summary](../tools/mi100/results/2026-12-31-mxfp4-profile.json)
 records it.
 
+### Bitwise-qualified dense Q8 and decode GEMV providers
+
+The int8-aiter fork adds three gfx908 FlyDSL kernels at
+`ae9bd9af3a` (source under `aiter/ops/flydsl/kernels/`, unit tests under
+`op_tests/flydsl_tests/`):
+
+- `gfx908_q8_dense.py` (`aiter_q8_gemm_gfx908` and
+  `aiter_q8_reduce_gfx908`, 4 passing tests): the priority-42 prefill
+  provider for rows 256..512, tag 8, K 128..16384, N>=384. It always
+  stages FP32 activations to FP16 through `stage_f32_f16`, runs a 128x128
+  MFMA tile as sixteen 64-lane waves, and uses the baseline-matching
+  `@aiter_q8_splits` (64x160/64 macro tiles, `mid_cap=3` for
+  60<groups<=80, rows>=256, K>=2048). Checked-in code objects are
+  `aiter_q8_gemm_gfx908.co` (sha256 `cf0d5a10...`) and
+  `aiter_q8_reduce_gfx908.co` (`9c3a8214...`), with provenance
+  `aiter_q8_dense_gfx908.json`. The provider is
+  [`tools/mi100/aiter_q8_dense.loom`](../tools/mi100/aiter_q8_dense.loom).
+- `gfx908_q8_k384.py` (`aiter_q8_k384_gfx908`, 2 passing tests): the
+  priority-75 decode provider for the rows=1 K=384 fallback. A 256-thread
+  workgroup owns sixteen columns through four 16-lane rows per wave;
+  activations are staged once per workgroup into padded LDS blocks of 36
+  words, and multiply, add, scale and the 16-lane reduction match the
+  fallback GEMV bitwise. Its code object is
+  `aiter_q8_k384_gfx908.co` (`ebda614f...`) with record
+  `aiter_q8_k384_gfx908.json`.
+- `gfx908_q8_tiled.py` (`aiter_q8_tiled_gfx908`, 2 passing tests): the
+  priority-75 decode provider for K in {768, 1024, 4096, 12288},
+  N>256. One 256-thread workgroup owns four columns; each thread decodes
+  one block quarter across four columns while streaming 1024-element
+  tiles from global memory; per-thread tile accumulation, four-wave thread
+  reduction and the 64-lane XOR tree match the portable tiled and
+  long-staged kernels bitwise. Its code object is
+  `aiter_q8_tiled_gfx908.co` (`01a07365...`) with record
+  `aiter_q8_tiled_gfx908.json`.
+
+The code-object extractors are
+`tools/mi100/aiter_q8_{dense,k384,tiled}_code_object.py` and the matching
+`*_code_object_test.py` targets check digests and ABIs. The Loom fixtures
+`aiter_q8_{dense,k384,tiled}.loom-test` check provider selection, and
+`//loom/src/loom/transforms/kernel/test:test` passes 68 tests. Commit
+`d802b36` in the Loom model-source fork adds the three providers to the
+`dense_composition_wave64` product, so gfx908 package builds register
+them automatically without model or graph names. The rebuilt `ep4q8`
+package declares `aiter_q8_gemm_gfx908.co`, `aiter_q8_reduce_gfx908.co`,
+`aiter_q8_k384_gfx908.co` and `aiter_q8_tiled_gfx908.co` alongside the
+existing MXFP4 expert code object.
+
+A single-pass strict-gate AB against `ep4mxfp4` (server sha256
+`cb0f4ac3...`, order AB, settled below 48 °C) matched every output digest
+bitwise and passed all five metrics:
+
+| Metric | ep4mxfp4 | ep4q8 | ratio |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 68.580 | 70.703 | 1.0310 |
+| Cold prefill (tok/s) | 1,618.97 | 1,669.79 | 1.0314 |
+| Warm decode (tok/s) | 65.424 | 67.114 | 1.0258 |
+| Shared-prefix prefill (tok/s) | 1,474.45 | 1,525.69 | 1.0347 |
+| Shared-prefix decode (tok/s) | 64.962 | 66.924 | 1.0302 |
+
+The [run table](../tools/mi100/results/2026-12-31-q8-dense-ab.csv) and
+[report](../tools/mi100/results/2026-12-31-q8-dense-ab.json) carry the
+record. In the fresh `ep4q8` profile capture (profile server sha
+`815f39f9c5f8`, job digests unchanged), Q8 decode GEMV per-step profile
+time moved from 0.348 ms `gemv_q8_0` + 0.899 ms `gemv_q8_0_tiled` +
+0.392 ms `gemv_q8_0_longstaged` to 0.173 ms `aiter_q8_k384_gfx908` +
+1.067 ms `aiter_q8_tiled_gfx908`, while staged/fused GEMV times were
+essentially unchanged; prefill `aiter_q8_gemm_gfx908` ran 10,944 times
+(1,284.14 ms summarized over the capture) and `aiter_q8_reduce_gfx908`
+5,296 times (44.29 ms)
+([profile summary](../tools/mi100/results/2026-12-31-q8-dense-profile.json)).
+
 Mapped to the int8-aiter fork (Part 0), the same operations have these
 candidates and these obstacles:
 
 | Measured operation | int8-aiter candidate | What decides the adoption |
 |---|---|---|
 | All-reduce, 1.425 ms | The custom all-reduce with fused norm and quantization, verified on four GPUs | Graph-capture-safe buffers in the decode path; Loom's opt-in peer placement is the baseline to beat |
-| Tiled Q8 GEMV, 0.921 ms | The verified INT8 W8A8 GEMM | The scale contract: per-channel against Q8_0 blocks of 32, and the crossover against Loom's GEMV at small M |
+| Tiled/long-staged Q8 GEMV, 0.921 ms | The exact `aiter_q8_tiled_gfx908` and `aiter_q8_k384_gfx908` decode providers | Qualified: all output digests match and the strict gate passes all five metrics |
+| Q8 prefill projections, 55.57 ms | The exact `aiter_q8_gemm_gfx908` + `aiter_q8_reduce_gfx908` staged MFMA provider | Qualified: all output digests match and the strict gate passes all five metrics |
 | Grouped MXFP4 GEMV, 0.832 ms | The packed-expert path, verified on IQ2 weights | The weight format: MXFP4 against IQ2, and the adapters between them |
 | Prefill grouped MXFP4 matrix multiplication, 64.436 ms | The new `aiter_mxfp4_experts_gfx908` grouped W4A16 kernel | Qualified: all output digests match and the strict gate passes all five metrics |
 | Prefill large all-reduce, 54.827 ms | The custom all-reduce | The same as decode |

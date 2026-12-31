@@ -7,7 +7,11 @@ classes where it should win, the adapters it needs, and the verdict.
 
 Updated 2026-12-31: the grouped MXFP4 experts entry is no longer blocked
 on a kernel; a new W4A16 FlyDSL kernel qualifies the grouped large path
-(see the MoE verdict below). The rest is the 2026-12-29 inventory.
+(see the MoE verdict below). Dense Q8 exact prefill and decode GEMV
+FlyDSL kernels also qualify, with a single-pass strict-gate A/B matching
+every digest bitwise and passing all five metrics (ratios 1.0310,
+1.0314, 1.0258, 1.0347, 1.0302; see the dense Q8 verdict below). The rest
+is the 2026-12-29 inventory.
 
 Recorded 2026-12-29 from four sources, none of them new measurements:
 
@@ -41,7 +45,7 @@ Times in ms; decode per step, prefill per 512-token chunk.
 | Region | Decode | Prefill | Loom kernels today | int8-aiter candidate |
 |---:|---:|---:|---|---|
 | TP4 all-reduce | 1.421 | 55.60 | `collective.allreduce`, `allreduce_large` | Custom all-reduce, with fused all-reduce, RMSNorm and INT8 quant |
-| Dense Q8 projections | 3.346 | 55.57 | `gemv_q8_0_*` (decode); `mma.macro64*` with `projection.stage_f32_f16` (prefill) | `gemm_packed_g128_gfx908.hip` (packed Q8_0, GS128); `gemm_a8w8_m16_gfx908.hip` (preshuffled, split-K) |
+| Dense Q8 projections | 3.346 | 55.57 | `gemv_q8_0_*` (decode); `mma.macro64*` with `projection.stage_f32_f16` (prefill) | Exact FlyDSL `aiter_q8_gemm_gfx908` + `aiter_q8_reduce_gfx908` (prefill) and `aiter_q8_k384_gfx908` + `aiter_q8_tiled_gfx908` (decode); older `gemm_packed_g128_gfx908.hip` (GS128) and `gemm_a8w8_m16_gfx908.hip` remain unused |
 | MoE experts, MXFP4 | 2.205 | 75.84 | `experts.grouped_mxfp4_gemv_wave64`, `grouped_mxfp4_mma_wave64_rows16`, with `prepare_*`, `group64_*` and `latent_grouped_weighted_topk` | `gfx908_moe_smallm` (fused route), `gfx908_moe_gemm` (grouped 64-row), `gfx908_act_quant`, `gfx908_g128_swiglu`, `gfx908_moe_combine` — all W4A8 affine; the packed-expert path (route tiles, expert cache, resident prefill, combine); and the new `gfx908_mxfp4_experts` W4A16 grouped kernel for gfx908. `moe_mxfp4_aux` and the other MXFP4 GEMMs are gfx950-only at runtime |
 | Gated-delta recurrence | 1.153 | 43.17 | `mistral5.gdp.*` | `chunk_gated_delta_rule_fwd_h`, `fused_split_gdr_update`, `gdr_decode_packed_bf16.cu` |
 | Routing and top-k | 0.781 | 18.79 | `routing.*_singleton_logits`, `probability_topk_wide_batch6` | `topk` (`top_k_per_row_decode`), `moe_sorting`, `moe_routing`, the packed-expert route tiles and combine |
@@ -87,7 +91,20 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
 
 **Adopt where the contract matches; measure at the crossover.**
 
-- **The dense Q8 projections.** This settles the scale-contract question
+- **The dense Q8 projections.** Qualified exact path: the fork now carries
+  gfx908 FlyDSL kernels whose dequantized Q8_0 arithmetic and reduction
+  order reproduce Loom's `gemv_q8_0_*` and dense staged Q8 path bitwise.
+  The [dense provider](mi100-compiler-remaining-work.md#bitwise-qualified-dense-q8-and-decode-gemv-providers)
+  covers prefill rows 256..512 with a 128x128 MFMA tile, shared stage
+  kernel and split-K reduction; two priority-75 decode providers cover the
+  K=384 fallback (32 calls per step) and the K={768,1024,4096,12288}
+  tiled/long-staged shapes (68 calls per step). Against `ep4mxfp4`, the
+  rebuilt `ep4q8` package matched every output digest bitwise and passed
+  the unchanged strict gate on all five metrics (see the report above).
+  The remaining fork GS128 packed kernels described below were not adopted:
+  their 0.25% to 0.52% relative L2 loss is unnecessary for this model now
+  that exact kernels exist. Their scale-contract analysis is retained for
+  reference:
   that Part 0 raised: the fork's packed kernel consumes the model's native
   Q8_0 blocks — 34 bytes, an f16 scale per 32 signed weights — with no
   re-quantization on disk. Inside the kernel each 128 weights take the
@@ -193,9 +210,9 @@ applies with N the vocabulary.
   1.12% with the diagnostic fix. It is not the unified attention, whose
   latest commit fixes that class of masked row, and it should not be
   adopted.
-- Four regions are adopted by default or pending one qualification; one
-  is now qualified for the grouped large expert path (MXFP4 experts,
-  `aiter_mxfp4_experts_gfx908`), while the recurrence remains blocked on
+- Four regions are adopted by default or pending one qualification; two
+  are now qualified (MXFP4 experts `aiter_mxfp4_experts_gfx908` and dense
+  Q8 prefill/decode `aiter_q8_*`), while the recurrence remains blocked on
   qualification and the decode expert GEMV remains Loom's.
 - The experts decision was made by commissioning a W4A16 MXFP4 kernel on
   gfx908 instead of converting the model's weights to W4A8 affine. It is
