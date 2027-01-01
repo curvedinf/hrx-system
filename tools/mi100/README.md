@@ -1491,7 +1491,9 @@ shared-prefix prefill, 0.9841 shared-prefix decode), so the unchanged strict
 gate rejected it. The [run table](results/2027-01-01-region-schedule-ep4loop.csv)
 and [gate report](results/2027-01-01-region-schedule-ep4loop.json) record the
 measurement. Persistent GPU execution and the full region DAG/lifetime planner
-remain open.
+remain open; the concrete persistent-decode interface and residency gaps are
+documented in the Phase 17 section of
+[the remaining-work checklist](../../docs/mi100-compiler-remaining-work.md#phase-17-whole-region-execution-planning).
 
 ### Bitwise-qualified GFX908 package at f786bfa
 
@@ -2242,18 +2244,17 @@ extracts the FlyDSL `write_0` symbol into
 `testdata/aiter/aiter_kv_cache_g128_gfx908.co` with its 12-argument ABI
 record. The provider `tools/mi100/aiter_kv_cache_g128.loom` declares the
 `@llm.attention.kv_cache_write_g128` family with the model's 256-channel,
-272-half layout, FP16 key/value rows and int64 slots; the external
-`aiter_kv_cache_write_g128_gfx908` declaration launches 64-lane workgroups
-over `[tokens, heads, groups]`. The CPU tests
+272-half layout, FP16 key/value rows, int64 slots, a `cache_origin: offset`
+and `cache_bytes: index` selecting the packed plane inside a shared arena
+buffer; the external `aiter_kv_cache_write_g128_gfx908` declaration launches
+64-lane workgroups over `[tokens, heads, groups]`. The CPU tests
 `//tools/mi100:aiter_kv_cache_g128_code_object_test` (4 tests) and the
 selection fixture `//loom/src/loom/transforms/kernel/test:aiter_kv_cache_g128`
-pass, the latter checking `dispatch_direct` with 12 arguments and
-workgroups `[17, 2, 2]`; the record is
+pass, the latter checking `dispatch_direct` with 12 arguments and workgroups
+`[17, 2, 2]` from a nonzero `cache_origin`; the record is
 [`results/2026-12-31-kv-cache-g128-provider.json`](results/2026-12-31-kv-cache-g128-provider.json).
 An identical copy is carried in the model source at
-`lib/kernels/attention/qsa/aiter_kv_cache_g128.loom` so Qwen4Exp products
-that link the QSA sources can select the family; no model graph applies it
-yet.
+`lib/kernels/attention/qsa/aiter_kv_cache_g128.loom`.
 
 The int8-vllm G128 differentials were run on the node under the GPU lease:
 `tests/models/qwen4_exp/test_mi100_g128.py::test_g128_sparse_attention`
@@ -2261,11 +2262,44 @@ The int8-vllm G128 differentials were run on the node under the GPU lease:
 11.01 s. The record is
 [`results/2026-12-31-attention-g128-qualification.json`](results/2026-12-31-attention-g128-qualification.json).
 The writer and these differentials qualify the cache write path and the
-int8 G128 sparse/unified attention kernels numerically. The writer provider
-is opt-in and not linked into the served NemoChonk graph: Mistral5 sparse
-attention stores BF16 K/V planes and reads BF16 packets, so switching the
-cache would require a matched int8 G128 read path and would change every
-output digest; the qualified default keeps BF16.
+int8 G128 sparse/unified attention kernels numerically.
+
+### Mistral5 int8 G128 KV-cache served path (opt-in, rejected)
+
+The model-source branch `int8-kv` at commit
+`64c52093036eeedafecff789cfa9374e15a0f343` wires the writer into both
+Mistral5 sparse-attention commands. `@mistral5.publish_g128` stages K/V to
+FP16 and records the per-row physical page-map slot (with `-1` for invalid
+rows), then applies `@llm.attention.kv_cache_write_g128` at the packed KV
+plane origin. The packed rows occupy 544 bytes/token inside the existing
+key/value plane region of the unchanged 3-plane arena allocation: K codes
+`[0,256)`, K group scales `[256,260)`, V codes `[272,528)` and V
+group scales `[528,532)`. The read path in `sparse_qk4`/`attend_selected4`/
+`attend_selected_split4` and their non-TP equivalents dequantizes
+`f32(int8_code) * f32(scale_f16)` from the packed plane; the index plane
+remains BF16.
+
+The gfx908 witnesses were repacked to this layout and compute exact dyadic
+dequantized values (scale `0.25`, codes in `[-4,4]`):
+`//lib/kernels/mistral5/testing:gfx908_sparse_witnesses_test` passed all 9
+scenarios and `//lib/kernels/mistral5/testing:gfx908_tp_witnesses_test`
+passed all 13 scenarios (including the 3 TP4 small/split cases), verifying
+the int8 read path bitwise/within the existing softmax tolerance. The
+`ep4kv` package booted and served all four ranks, with compilation entries
+rising from 1,553 to 1,633 (reused 1,500 to 1,580), so the new path was
+active.
+
+The thermally settled single-pass `AB` gate against `ep4loop` is recorded
+in [`results/2027-01-01-int8-kv-ep4loop.json`](results/2027-01-01-int8-kv-ep4loop.json)
+and [`results/2027-01-01-int8-kv-ep4loop.csv`](results/2027-01-01-int8-kv-ep4loop.csv).
+All three cold-decode and three warmed-decode output digests changed (the
+short warmup and shared-prefix digests matched), and all five throughput
+metrics regressed (ratios `0.9893` decode, `0.9927` prefill, `0.9959`
+warmed decode, `0.9916` shared-prefix prefill, `0.9948` shared-prefix
+decode), so the unchanged strict gate rejected the candidate. The opt-in
+path therefore does not replace the exact BF16 default; a default adoption
+would require an owner decision on the quantized-cache numerics and recovery
+of the measured overhead.
 
 ### QSA target kernels registered for graph replacement
 

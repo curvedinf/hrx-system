@@ -1,0 +1,240 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "baseline_package": "ep4loop",
+  "candidate_package": "ep4kv",
+  "server_sha256": "cb0f4ac3af67d242687affcf58c0afa3bf77fbe87989874394e76e07f0ce97f5",
+  "settle_temperature_c": 48,
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.23828101249372,
+      "w5_prefill_tok_s": 1704.4610590227799,
+      "w1_warmed_decode_tok_s": 68.3197306003631,
+      "shared_prefix_prefill_tok_s": 1547.6739184766295,
+      "shared_prefix_decode_tok_s": 68.01837045720491
+    },
+    "001-B": {
+      "w5_decode_tok_s": 71.46892304277716,
+      "w5_prefill_tok_s": 1691.9483477456165,
+      "w1_warmed_decode_tok_s": 68.03975798930482,
+      "shared_prefix_prefill_tok_s": 1534.7067306278439,
+      "shared_prefix_decode_tok_s": 67.66624678290206
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.9893497193048726,
+      "w5_prefill_tok_s": 0.9926588459085494,
+      "w1_warmed_decode_tok_s": 0.9959020240771149,
+      "shared_prefix_prefill_tok_s": 0.9916214987576005,
+      "shared_prefix_decode_tok_s": 0.99482310922864
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        71.46892304277716,
+        72.23828101249372,
+        0.9893497193048726
+      ],
+      [
+        "w5_prefill_tok_s",
+        1691.9483477456165,
+        1704.4610590227799,
+        0.9926588459085494
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        68.03975798930482,
+        68.3197306003631,
+        0.9959020240771149
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1534.7067306278439,
+        1547.6739184766295,
+        0.9916214987576005
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        67.66624678290206,
+        68.01837045720491,
+        0.99482310922864
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": false,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "f15fa8eff75bd95135e27c06372c6a3fe35f1d8f370a1d347b6768d80eecc4ca",
+        "4915ccb01d5c0de10712ad89bd4fe567b00964bd0b3e597e35aa9e0062bdf92d",
+        "37ea7232c06f3112bc605123d5e1f80f63b6b70fc7cedf9a8cd9560446514342"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "13b28171be470ca532857f41cda9a81d1483d2efab5fa62067fa28252e13ed85",
+        "32f061d5eeb05977185e090950beffeba66c4850b782a262a5b0e92714903c35",
+        "2e0d8d9adbf193067161b6a48df80c5a5f113d00a4ffa9a4bb18ac8f685cef75"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 36.03366029309109,
+    "001-B": 36.92990579735488
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350717578329,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351640314575,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351568986903,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 353974381087,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1580,
+        "entries": 1633,
+        "workers": 8,
+        "stage_duration_sum_ns": 363279028497,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1580,
+        "entries": 1633,
+        "workers": 8,
+        "stage_duration_sum_ns": 362007681564,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1580,
+        "entries": 1633,
+        "workers": 8,
+        "stage_duration_sum_ns": 362788582317,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1565,
+        "reused_kernels": 68,
+        "entries": 1633,
+        "workers": 8,
+        "stage_duration_sum_ns": 363305497621,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "strict_passed": false,
+  "wiring_source": {
+    "fork_branch": "int8-kv",
+    "fork_commit": "64c52093036eeedafecff789cfa9374e15a0f343",
+    "provider": "tools/mi100/aiter_kv_cache_g128.loom",
+    "code_object": "tools/mi100/testdata/aiter/aiter_kv_cache_g128_gfx908.co",
+    "package": "ep4kv"
+  },
+  "tests": {
+    "//tools/mi100:aiter_kv_cache_g128_code_object_test": "passed (4 tests)",
+    "//loom/src/loom/transforms/kernel/test:aiter_kv_cache_g128": "passed (1 test)",
+    "//lib/kernels/mistral5/testing:gfx908_sparse_witnesses_test": "passed (9 gfx908 sparse witnesses, packed int8 G128 inputs)",
+    "//lib/kernels/mistral5/testing:gfx908_tp_witnesses_test": "passed (13 gfx908 TP witnesses, packed int8 G128 inputs)"
+  },
+  "rejected_reason": "strict AB gate rejected the opt-in int8 G128 packed KV path: the three cold-decode and three warmed-decode output digests changed from the BF16 baseline (warmup and shared-prefix digests matched) and all five throughput metrics regressed (ratios 0.9893/0.9927/0.9959/0.9916/0.9948); the default remains the exact BF16 cache",
+  "compilation_entries": {
+    "ep4loop": 1553,
+    "ep4kv": 1633
+  }
+}

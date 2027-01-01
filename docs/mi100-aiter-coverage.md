@@ -214,10 +214,14 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   object `aiter_kv_cache_g128_gfx908.co`, ABI/fixture tests and record
   (`results/2026-12-31-kv-cache-g128-provider.json`), and the int8-vllm
   unified/QSA G128 differential tests pass 4/4 on the node
-  (`results/2026-12-31-attention-g128-qualification.json`). The Mistral5
-  served graph still stores BF16 K/V and reads BF16 packets; switching to
-  the packed int8 layout needs a matched int8 read path and changes output
-  digests, so the provider remains opt-in. The three QSA FlyDSL targets
+  (`results/2026-12-31-attention-g128-qualification.json`). The opt-in
+  Mistral5 model-source branch `int8-kv` at `64c5209` now wires the writer
+  with a matched packed int8 G128 K/V read path into both sparse-attention
+  commands; the repacked 9 sparse and 13 TP GPU witnesses pass, but the
+  strict `ep4loop` vs `ep4kv` AB gate rejected it because cold/warmed decode
+  digests changed and all five metrics regressed
+  (`results/2027-01-01-int8-kv-ep4loop.json`). The default remains the exact
+  BF16 cache. The three QSA FlyDSL targets
   (`aiter_qsa_indexer_score_gfx908`, `aiter_qsa_union_plan_gfx908`,
   `aiter_qsa_union_attn_gfx908`) are now checked in with code-object records,
   provider families and a selection fixture, and their provider source is

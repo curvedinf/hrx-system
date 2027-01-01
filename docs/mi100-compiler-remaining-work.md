@@ -71,9 +71,18 @@ untouched placeholders:
   `tools/mi100/aiter_kv_cache_g128.loom` with code object
   `aiter_kv_cache_g128_gfx908.co`, an ABI test and a selection fixture
   (`../tools/mi100/results/2026-12-31-kv-cache-g128-provider.json`); the
-  Mistral5 served graph keeps its BF16 K/V cache because the packed int8
-  layout needs a matched int8 read path and changes output digests.
-  Unified/QSA differentials pass 4/4 on the node, and the three QSA FlyDSL
+  provider takes an arena `cache_origin` and `cache_bytes` so a model can
+  share one state buffer. The opt-in Mistral5 model-source branch `int8-kv`
+  at `64c5209` wires the writer into both sparse-attention commands with a
+  matching packed int8 G128 K/V and fp16 group-scale read path
+  (`@mistral5.publish_g128` staging plus the sparse_qk/attend kernels). The
+  repacked gfx908 sparse witnesses (9/9) and TP4 witnesses (13/13) pass on
+  the GPU. The strict `ep4loop` vs `ep4kv` AB gate rejected the candidate:
+  the cold/warmed decode digests changed and all five throughput metrics
+  regressed (0.9893/0.9927/0.9959/0.9916/0.9948;
+  `../tools/mi100/results/2027-01-01-int8-kv-ep4loop.{json,csv}`), so the
+  default remains the exact BF16 cache. Unified/QSA differentials pass 4/4
+  on the node, and the three QSA FlyDSL
   targets are registered as automatic providers with code objects, ABI tests
   and a selection fixture. The GDN decode recurrence
   provider is registered and bitwise-validated but the served gate rejected
@@ -1660,7 +1669,7 @@ product is the candidate beside the unfused and the native kernel.
 - [ ] A persistent cache of results keyed by the region's structural hash, shape class and target, so a slot is measured once per node and the compile cost stays bounded: natives are prebuilt, and at most the two highest-prior Loom candidates are compiled.
 - [ ] A measurement protocol that survives MI100 clock ramp and microsecond decode kernels: warm-up, interleaved repetitions, a median or minimum over enough launches, and a noise floor below which the default stands.
 - [ ] Every provider qualified before it may be adopted or compete: a generated or HIP kernel against its independent oracle within the workload's error envelope, and a default-adopted calibrated kernel by a differential check against the fork's own qualified results. A faster kernel that misses the envelope is not a candidate, and a weight re-quantization that changes the model's accuracy is a quality decision, not a speed contest.
-- [x] The qualification record of the unified attention: the int8-vllm scripts' differential tests ran once on the node and passed 4/4; the record and measured reference comparison are in `tools/mi100/results/2026-12-31-attention-g128-qualification.json`. The int8 G128 KV writer is checked in as an opt-in provider (`tools/mi100/aiter_kv_cache_g128.loom`) with its code object and record; the served model keeps its BF16 KV cache because switching the cache format requires a matched int8 read path and changes the reference output digests.
+- [x] The qualification record of the unified attention: the int8-vllm scripts' differential tests ran once on the node and passed 4/4; the record and measured reference comparison are in `tools/mi100/results/2026-12-31-attention-g128-qualification.json`. The int8 G128 KV writer is checked in as an opt-in provider (`tools/mi100/aiter_kv_cache_g128.loom`) with its code object and record. The opt-in model-source branch `int8-kv` at `64c5209` wires the writer and a matched int8 G128 K/V read path into Mistral5 sparse attention; its 9 sparse and 13 TP GPU witnesses pass, and the strict `ep4loop` vs `ep4kv` AB gate rejected it (cold/warmed decode digests changed; ratios 0.9893/0.9927/0.9959/0.9916/0.9948), so the default remains the exact BF16 cache.
 - [ ] The calibrated accuracy trade-off of each default-adopted kernel recorded as the workload's accepted numerics.
 - [ ] A compile without a device adopts the default and otherwise falls back to the recorded tables and then to provider priority, keeping the offline path deterministic.
 - [ ] Region-level replacement of multi-dispatch regions by one fused int8-aiter op: norm with quantization, all-reduce with norm and quantization, the packed experts.
@@ -2002,6 +2011,29 @@ distance of three launches. The opt-in `--launch_fusion=region` scheduler
 scans complete transparent dispatch regions and solves non-overlapping
 weighted intervals there, but the full dependency graph, lifetime/memory
 planning and persistent execution remain open.
+
+Persistent decode execution is not implemented. The served decode step is
+host-issued per token: `loom_serve_text_submit_step` in
+`loom/src/loom/serve/service/text/model.c` invokes the control VM `step`
+function, which encodes the epoch and plan and runs the compiled
+`loom_port.model.decode_model` command program (1,098 host-issued
+`dispatch_direct` launches after the exact GDP span-loop change), then
+downloads the token and progress through `loom_runtime_execution_feedback`.
+No kernel stays resident between tokens and no device-side control loop
+consumes the next step's metadata. A persistent decode executor therefore
+needs an explicit persistent-dispatch contract that does not exist in the
+current compiler/runtime ABI: a device-resident worker and device-visible
+launch/metadata tables (command programs currently lower to a finite
+host-enqueued dispatch list, and workgroup grids and launch scalar arguments
+are specialization-time constants, not device-read descriptors), persistent
+workspace/transient and parameter residency across steps,
+synchronization/fence semantics for host writes to epoch/control buffers and
+device writes to token/progress, and a control-VM protocol to submit, wait,
+cancel and reuse a resident decode session. Implementing it requires new
+runtime, compiler and serving interfaces rather than another scheduling pass
+over the current command program; the opt-in region scheduler adds only
+compile-time whole-region pair selection on the existing host-issued dispatch
+list.
 
 - [ ] Complete region dependency DAG.
 - [ ] Intermediate lifetime analysis.

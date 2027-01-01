@@ -114,9 +114,14 @@
   },
   "tests": {
     "//tools/mi100:aiter_kv_cache_g128_code_object_test": "passed (4 tests)",
-    "//loom/src/loom/transforms/kernel/test:aiter_kv_cache_g128": "passed (dispatch_direct @aiter_kv_cache_write_g128_gfx908 arguments=12 workgroups=[17, 2, 2])",
+    "//loom/src/loom/transforms/kernel/test:aiter_kv_cache_g128": "passed (dispatch_direct @aiter_kv_cache_write_g128_gfx908 arguments=12 workgroups=[17, 2, 2] with nonzero cache_origin)",
     "op_tests/flydsl_tests/test_gfx908_kv_cache_g128.py": "2 passed; writer bytes equal Triton reshape_and_cache_g8 group=128",
     "int8-vllm unified/QSA G128 differentials": "4 passed"
   },
-  "served_model_status": "not switched: NemoChonk Mistral5 sparse attention stores BF16 K/V and reads BF16 packets; the int8 G128 packed layout needs a matched int8 read path and would change output digests, so the provider remains opt-in and the qualified default keeps BF16."
+  "served_model_status": "opt-in served Mistral5 model-source branch int8-kv at 64c52093036eeedafecff789cfa9374e15a0f343 wires the writer and a matching int8 G128 packed KV read path into sparse attention; the ep4kv package booted and the strict AB gate against ep4loop rejected it because cold/warmed decode digests changed and all five metrics regressed (0.9893/0.9927/0.9959/0.9916/0.9948; tools/mi100/results/2027-01-01-int8-kv-ep4loop.json). The qualified default remains the exact BF16 cache.",
+  "template_interface": {
+    "cache_origin": "offset",
+    "cache_bytes": "index",
+    "note": "the provider views the shared arena buffer at cache_origin for cache_bytes"
+  }
 }
