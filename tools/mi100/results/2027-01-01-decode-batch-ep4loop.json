@@ -1,0 +1,234 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "baseline_package": "ep4loop",
+  "candidate_package": "ep4batch",
+  "server_sha256": "f567d57887f6f30dc6e1a3f67178d25d1d716a4c52947b4852d5b7af188c383f",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "package": "ep4loop",
+      "decode_batch_size": 0
+    },
+    "B": {
+      "package": "ep4batch",
+      "decode_batch_size": 8
+    }
+  },
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.54962035553639,
+      "w5_prefill_tok_s": 1700.6456293076749,
+      "w1_warmed_decode_tok_s": 68.98827730908171,
+      "shared_prefix_prefill_tok_s": 1545.7608160156378,
+      "shared_prefix_decode_tok_s": 68.42434236750736
+    },
+    "001-B": {
+      "w5_decode_tok_s": 73.73035088859493,
+      "w5_prefill_tok_s": 1696.368743437072,
+      "w1_warmed_decode_tok_s": 70.11534846475875,
+      "shared_prefix_prefill_tok_s": 1543.7401469181834,
+      "shared_prefix_decode_tok_s": 69.24722138602374
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0162747996098704,
+      "w5_prefill_tok_s": 0.9974851398804676,
+      "w1_warmed_decode_tok_s": 1.0163371401582841,
+      "shared_prefix_prefill_tok_s": 0.998692767291991,
+      "shared_prefix_decode_tok_s": 1.0120261151228416
+    },
+    "failures": [
+      [
+        "w5_prefill_tok_s",
+        1696.368743437072,
+        1700.6456293076749,
+        0.9974851398804676
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1543.7401469181834,
+        1545.7608160156378,
+        0.998692767291991
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 9.234347372781485,
+    "001-B": 9.2256891252473
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84542474478,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 85074945460,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 85107732573,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84896017648,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 93111159276,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 93145334900,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 1495,
+        "reused_kernels": 59,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 93051288391,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 93151803434,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "strict_passed": false,
+  "rejected_reason": "the strict settled AB gate matched every output digest bitwise and improved all three decode metrics (+1.20% to +1.63%), but both prefill metrics were 0.13%-0.25% below the ep4loop control, so the unchanged strict gate rejected the candidate; the feature remains opt-in and default off, and persistent worker/device-resident launch metadata remain open.",
+  "implementation": {
+    "serving_option": "--decode_batch_size=N (opt-in, default 0; values 2..15)",
+    "limit_plumbing": "service decode_batch_limit from remaining output credit (disabled for draft/ignore_eos); model grants/extents steps; plan output credit",
+    "device_schedule": "ordinary @epoch repeats execute_6(decode stage) then execute_3(generated.mistral5_decode_batch_update) under one host invocation; feedback downloads the 16-i32 result packet with emitted count in slot 15",
+    "advance_stage": "@mistral5.decode_batch_update stores the emitted token in tokens[1+counter], advances the packet descriptor position, deactivates the packet on EOS, and compacts history into outputs",
+    "host_validation": "loom_serve_text_model_submit_epoch_impl requires packed-row target-only generate profile, a source advance stage, and non-EOS prediction; older packages reject the opt-in at load",
+    "fork_branch": "decode-batch",
+    "fork_commit": "534aa1150bb726de7a124beadaaa4b4385eddd6e",
+    "package": "ep4batch (built from .tmp/loom decode-batch; same control.loom/prepare.loom/model.loombc as the selected gate)",
+    "host_commit": "6ba580b82aa59f79a80855567e76b936280241d5",
+    "max_batch_steps": 15
+  },
+  "tests": {
+    "//loom/src/loom/serve/service/text:epoch_test": "passed (added DecodeBatchLimitFollowsRemainingCreditAndPolicy covering remaining-credit cap, ignore_eos, and draft disable)",
+    "smoke_known_answer_AB": "ep4batch off vs --decode_batch_size=8 matched answer digest d085963076de7bb2a2e8049d33f89fe6c0a229424996185d9233e28489cccb47; boot 9.256s / 9.251s",
+    "same_package_gate": "results/2027-01-01-decode-batch-ep4batch.json: digests matched, decode +1.52% to +1.80%, prefill 0.47%-0.55% below control (rejected)",
+    "package_build": "loom-port package build succeeded with modified control.loom/prepare.loom/model.loombc",
+    "server_build": "bazel build //loom/src/loom/tools/loom-serve:loom-serve succeeded"
+  }
+}

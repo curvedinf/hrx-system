@@ -2034,8 +2034,51 @@ Because the two attempts produced mixed small decode deltas and no
 repeatable gain while prefill stayed at or slightly below control, the
 feature remains opt-in and the default remains the qualified transient
 workspace path. Device-resident persistent decode execution, device-visible
-schedule metadata and reusable multi-step decode batches remain open; see the
-Phase 17/18 checklist.
+schedule metadata and qualified reusable multi-step decode batches remain open;
+see the Phase 17/18 checklist.
+
+### Device-chained decode batch schedule (opt-in, rejected)
+
+`--decode_batch_size=N` (default 0, values 2–15) lets one host invocation
+chain up to `N` row-1 decode tokens on device for packed target-only
+generation. The service caps the request by remaining output credit (and
+disables it for drafting and `ignore_eos`); `loom_serve_text_model_t` expands
+the grant and extent credit and writes the step count into the plan output
+credit. The package source on `.tmp/loom` branch `decode-batch`
+(`534aa1150b`) adds `@mistral5.decode_batch_update` through
+`generated.mistral5_decode_batch_update`: the ordinary control `@epoch`
+repeats the existing `execute_6` decode stage and runs the three-binding
+`execute_3` advance stage between steps. The advance stage stores the emitted
+token into token scratch, advances the packet descriptor position, disables
+the packet on EOS, and compacts history into a 16-word result packet whose
+slot 15 carries the emitted count. The package source advertises the advance
+stage in the otherwise unused non-draft proposal slot, and the host rejects
+`--decode_batch_size>=2` at load for packages that do not provide it. The
+host implementation is at `6ba580b82a`; `//loom/src/loom/serve/service/text:epoch_test`
+includes `DecodeBatchLimitFollowsRemainingCreditAndPolicy`, and an
+`AB` known-answer smoke matched the answer digest (`d0859630...`) with both
+arms on `ep4batch`.
+
+Two thermally settled single-pass `AB` gates used the strict unchanged gate
+and matched every output digest bitwise:
+
+| Gate | Decode | Prefill | Warmed decode | Prefix prefill | Prefix decode |
+|---|---:|---:|---:|---:|---:|
+| same package (`ep4batch` off vs batch 8) | 1.0176 | 0.9945 | 1.0180 | 0.9953 | 1.0152 |
+| `ep4loop` baseline vs `ep4batch` batch 8 | 1.0163 | 0.9975 | 1.0163 | 0.9987 | 1.0120 |
+
+The isolation record is
+[`results/2027-01-01-decode-batch-ep4batch.json`](results/2027-01-01-decode-batch-ep4batch.json)
+with its [run table](results/2027-01-01-decode-batch-ep4batch.csv); the
+qualified-baseline record is
+[`results/2027-01-01-decode-batch-ep4loop.json`](results/2027-01-01-decode-batch-ep4loop.json)
+with its [run table](results/2027-01-01-decode-batch-ep4loop.csv). Both gates
+improved all three decode metrics but failed the strict gate on prefill
+(0.47–0.55% and 0.13–0.25% below control respectively), so the feature
+remains opt-in and default off. The steps still execute finite host-enqueued
+command programs and metadata updates per token; no persistent worker,
+device-visible launch descriptor table, or qualified resident decode schedule
+is retained.
 
 ## Paged INT8 attention on gfx908
 
