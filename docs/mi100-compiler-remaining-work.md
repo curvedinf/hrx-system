@@ -134,9 +134,33 @@ untouched placeholders:
   and an `ep4loop` baseline vs `ep4batch` candidate gate
   (`../tools/mi100/results/2027-01-01-decode-batch-ep4loop.{json,csv}`)
   improved decode by 1.20%-1.63% with prefill 0.13%-0.25% below control.
-  The feature remains opt-in/non-default. Persistent GPU execution,
-  device-visible launch metadata, and the complete region DAG/lifetime
-  planner remain open items below.
+  The feature remains opt-in/non-default. The opt-in persistent decode
+  dispatch ABI was then implemented in the runtime and host (`00a6b331cb`)
+  with package schedule support on `.tmp/loom` branch `decode-persistent` at
+  `8d984b7` (`--persistent_decode_batch_size=N`, default 0).
+  `loom_cmd_program_hal_command_buffer_create_repeated` records reusable
+  repeated segments over an explicit rebindable-slot map;
+  `loom_runtime_jit_persistent_dispatch_create` and
+  `loom_runtime_persistent_dispatch_issue` expose the resulting persistent
+  dispatch batch. Model link pre-records exact-step batches for every count
+  2..N and allocates a resident 64-byte schedule metadata buffer bound at
+  composite slot 6. The four-binding `@mistral5.decode_batch_update` advances
+  `{remaining, step, active, emitted}` on device and clears the epoch packet
+  on EOS or schedule exhaustion. Batched decode bypasses the control VM loop
+  and queues one composite submission plus one feedback download. The full
+  GPU `control_test` suite passed (30 tests, including the two recording-policy
+  persistent-dispatch test), and the `ep4persist` known-answer smoke matched
+  the digest. A thermally settled single-pass `AB` gate on `ep4loop` matched
+  every digest and passed all five strict metrics
+  (1.0377/1.0053/1.0431/1.0043/1.0426;
+  `../tools/mi100/results/2027-01-01-persistent-decode-dispatch-ep4loop.{json,csv}`).
+  An earlier max-step-only implementation was rejected on partial tails
+  (`../tools/mi100/results/2027-01-01-persistent-decode-partial-batch-ep4loop.{json,csv}`)
+  and an intervening repeat missed prefill by 0.19%
+  (`../tools/mi100/results/2027-01-01-persistent-decode-repeat-ep4loop.{json,csv}`),
+  so the feature remains opt-in/default-off. A device-resident worker,
+  cancellation protocol, device-visible launch descriptor table, and complete
+  region DAG/lifetime planner remain open items below.
 
 ## Implementation progress (2026-12-28)
 
@@ -2037,60 +2061,54 @@ scans complete transparent dispatch regions and solves non-overlapping
 weighted intervals there, but the full dependency graph, lifetime/memory
 planning and persistent execution remain open.
 
-Persistent decode execution is not implemented. Served decode work is
-host-issued per token: the text service re-encodes epoch/plan metadata,
+Persistent decode execution is partially implemented. The default path is
+still host-issued per token: the text service re-encodes epoch/plan metadata,
 uploads it, and invokes the control VM entry (`step` for isolated rows or
 `epoch` for packed rows), which runs the pre-recorded command buffer
 (`loom_port.model.decode_model` rows=1, 1,098 host-issued `dispatch_direct`
 launches after the exact GDP span-loop change), then downloads the token and
-progress through `loom_runtime_execution_feedback`. An opt-in
-`--decode_batch_size=N` path now chains multiple row-1 decode steps on device
-within one host invocation: the control VM repeats the pre-recorded decode
-command and runs a three-binding `@mistral5.decode_batch_update` stage
-between steps to advance the pre-encoded packet and compact results, then
-downloads one packed result packet. It matched bitwise digests and improved
-decode by 1.20%-1.80% in two settled strict gates but was rejected because
-prefill throughput was 0.13%-0.55% below control
-(`tools/mi100/results/2027-01-01-decode-batch-ep4batch.{json,csv}` and
-`tools/mi100/results/2027-01-01-decode-batch-ep4loop.{json,csv}`), so it
-remains opt-in/non-default. The decode commands are still finite
-host-enqueued command programs issued per step; no kernel stays resident
-between tokens and no device-side control loop consumes new host launch
-metadata. A persistent decode executor therefore needs an explicit
-persistent-dispatch contract that does not exist in the current
-compiler/runtime ABI: a device-resident worker and device-visible
-launch/metadata tables (command programs currently lower to a finite
-host-enqueued dispatch list, and workgroup grids and launch scalar arguments
-are specialization-time constants, not device-read descriptors), persistent
-workspace/transient and parameter residency across steps,
-synchronization/fence semantics for host writes to epoch/control buffers and
-device writes to token/progress, and a control-VM protocol to submit, wait,
-cancel and reuse a resident decode session. Implementing it requires new
-runtime, compiler and serving interfaces rather than another scheduling pass
-over the current command program; the opt-in region scheduler adds only
-compile-time whole-region pair selection on the existing host-issued dispatch
-list.
+progress through `loom_runtime_execution_feedback`. The opt-in
+`--decode_batch_size=N` control-VM path remains rejected as recorded above.
+The opt-in persistent dispatch ABI (`--persistent_decode_batch_size=N`,
+default 0, host `00a6b331cb`, package `.tmp/loom` branch `decode-persistent`
+at `8d984b7`) now records one reusable composite command buffer per exact
+step count 2..N, with an explicit rebindable-slot map plus full inter-segment
+barriers. A resident 64-byte schedule metadata packet is bound at slot 6 and
+advanced on device by the four-binding
+`@mistral5.decode_batch_update` kernel as `{remaining, step, active, emitted}`;
+EOS or schedule exhaustion clears the packet so remaining recorded segments
+are no-ops, and each model link pre-records every exact step count so partial
+request tails do not pay max-step overhead. Batched decode bypasses the
+control VM `@epoch` loop and queues one composite execute plus one feedback
+download. The strict settled single-pass `AB` gate on `ep4loop` matched every
+digest and passed all five metrics (1.0377/1.0053/1.0431/1.0043/1.0426;
+`tools/mi100/results/2027-01-01-persistent-decode-dispatch-ep4loop.{json,csv}`),
+while earlier records retain the partial-tail rejection and an intervening
+0.19% prefill repeat miss. The decode command programs are still finite
+host-enqueued programs and grids/scalars remain specialization-time
+constants; no device-resident worker or device-visible launch descriptor table
+or cancellation protocol exists yet. A deeper persistent decode executor
+therefore still needs a resident worker, device-visible launch/metadata
+descriptor tables, a submit/wait/cancel/reuse protocol, and synchronization
+for host/device control buffers beyond the current schedule packet.
 
-Reusable decode schedules across compatible requests are also open:
-compiled executables and code objects are cached per stage, but each decode
-step still re-encodes control/plan metadata and submits a fresh finite command
-invocation. The opt-in `--reuse_stage_workspace` path now keeps one persistent
-workspace allocation per serialized module instead of interleaving queue
-allocation/deallocation operations around each execute; row-1 decode stages
-can be selected while prefill keeps transient scratch. Its focused
-`control_test` checks that the second stage invocation advances the timeline
-by only one execute with no second allocation, and the full GPU control test
-suite passes. The strict served `AB` gates matched every digest but rejected
-both the all-stage and decode-only scopes on throughput (see the two
-`2027-01-01-reusable-*` records under `tools/mi100/results/`), so the default
-remains per-execution transient workspace. The opt-in device-chained batch
-schedule likewise reuses one pre-encoded row-1 packet for multiple
-device-advanced steps within one host invocation; it matched digests and
-improved decode but was rejected on prefill in both settled gates (see the
-`2027-01-01-decode-batch-*` records), so the default remains single-step
-host-submitted decode. No device-resident worker, device-visible
-launch/metadata descriptor table, cancellation protocol, or qualified
-multi-step launch batch is retained; that device-resident part remains open.
+Reusable decode schedules across compatible requests are partially
+implemented. Compiled executables and code objects are cached per stage. The
+opt-in `--reuse_stage_workspace` path keeps one persistent workspace
+allocation per serialized module instead of interleaving queue
+allocation/deallocation around each execute, but its strict served `AB` gates
+matched digests yet were rejected on throughput (see the two
+`2027-01-01-reusable-*` records), so the default remains per-execution
+transient workspace. The opt-in `--decode_batch_size` control-VM schedule was
+also rejected on prefill. The qualified opt-in `--persistent_decode_batch_size`
+path now retains exact-step reusable multi-step launch batches and a resident
+schedule metadata buffer (see above and the
+`2027-01-01-persistent-decode-dispatch-ep4loop` record); it bypasses the
+control VM loop and queues one composite submission per batch while preserving
+digests. Host decode still re-encodes the initial epoch/plan packet once per
+batch. No device-resident worker, device-visible launch/metadata descriptor
+table, or cancellation protocol is retained; that device-resident part remains
+open.
 
 - [ ] Complete region dependency DAG.
 - [ ] Intermediate lifetime analysis.
@@ -2113,11 +2131,17 @@ Command-buffer replay and independent dispatch grouping exist. The tested
 overlap configuration regressed and remains opt-in. An opt-in persistent
 command-stage workspace (`--reuse_stage_workspace`) removes per-execution
 workspace allocation/deallocation for selected stages but was rejected by the
-strict gate on throughput. An opt-in device-chained decode batch schedule
+strict gate on throughput. The opt-in device-chained decode batch schedule
 (`--decode_batch_size`) matched bitwise digests and improved decode throughput
 by 1.20%-1.80% in two settled gates but was rejected on small prefill
-regressions; device-resident persistent execution, device-visible schedule
-metadata, and a qualified reusable multi-step decode schedule remain open.
+regressions. The opt-in persistent decode dispatch ABI
+(`--persistent_decode_batch_size`, default 0) now provides exact-step reusable
+multi-step launch batches, a resident device-visible schedule metadata packet,
+and device-side schedule advancement; its strict settled gate on `ep4loop`
+matched digests and passed all five metrics (1.0377/1.0053/1.0431/1.0043/1.0426;
+`tools/mi100/results/2027-01-01-persistent-decode-dispatch-ep4loop.{json,csv}`).
+A device-resident worker, device-visible launch descriptor table, cancellation
+protocol, and deeper persistent GPU execution remain open.
 
 - [ ] More aggressive command graph consolidation.
 - [ ] Reusable execution schedules across compatible requests.

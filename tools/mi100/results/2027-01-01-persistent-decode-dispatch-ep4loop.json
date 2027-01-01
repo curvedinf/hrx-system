@@ -1,0 +1,243 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "baseline_package": "ep4loop",
+  "candidate_package": "ep4persist",
+  "server_sha256": "bfb5709cbd73cfdc280a73871fa9474f18a0e8f88147d451e7981ab075e82840",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "package": "ep4loop",
+      "persistent_decode_batch_size": 0
+    },
+    "B": {
+      "package": "ep4persist",
+      "persistent_decode_batch_size": 8
+    }
+  },
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 71.69215849347125,
+      "w5_prefill_tok_s": 1697.7961688991097,
+      "w1_warmed_decode_tok_s": 67.8263258994744,
+      "shared_prefix_prefill_tok_s": 1542.038479922985,
+      "shared_prefix_decode_tok_s": 67.06637420702793
+    },
+    "001-B": {
+      "w5_decode_tok_s": 74.39203622575073,
+      "w5_prefill_tok_s": 1706.74544426472,
+      "w1_warmed_decode_tok_s": 70.752237609925,
+      "shared_prefix_prefill_tok_s": 1548.7124277605942,
+      "shared_prefix_decode_tok_s": 69.92200061256973
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0376593171277628,
+      "w5_prefill_tok_s": 1.0052711129460334,
+      "w1_warmed_decode_tok_s": 1.0431382899139652,
+      "shared_prefix_prefill_tok_s": 1.0043280034347408,
+      "shared_prefix_decode_tok_s": 1.0425791082238431
+    },
+    "failures": [],
+    "passed": true
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 36.04378553200513,
+    "001-B": 36.10826119221747
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351127073905,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350274270095,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350810862397,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350781153144,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 385339132324,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 1495,
+        "reused_kernels": 59,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 386289024470,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 385775882401,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 12,
+        "kernels": 53,
+        "reused_kernels": 1501,
+        "entries": 1554,
+        "workers": 8,
+        "stage_duration_sum_ns": 385541706112,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "commands": {
+    "000-A": [
+      "/home/curved/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+      "--listen=127.0.0.1:52541",
+      "--launch_fusion=both",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank0/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank1/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank2/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank3/model.json"
+    ],
+    "001-B": [
+      "/home/curved/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+      "--listen=127.0.0.1:37153",
+      "--launch_fusion=both",
+      "--persistent_decode_batch_size=8",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4persist-rank0/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4persist-rank1/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4persist-rank2/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4persist-rank3/model.json"
+    ]
+  },
+  "strict_passed": true,
+  "runtime_abi": {
+    "command_program_composite": "loom_cmd_program_hal_command_buffer_create_repeated",
+    "persistent_dispatch": "loom_runtime_jit_persistent_dispatch_create / loom_runtime_persistent_dispatch_issue",
+    "resident_schedule": "64-byte persistent device allocation bound at composite slot 6 and advanced by @mistral5.decode_batch_update as {remaining, step, active, emitted}",
+    "reusable_launch_batch": "max-step body/advance command buffer recorded once at model link, issued as one queue execute per decode batch"
+  },
+  "wiring_source": {
+    "fork_branch": "decode-persistent",
+    "fork_commit": "8d984b7",
+    "package": "ep4persist",
+    "advance_stage": "generated.mistral5_decode_batch_update",
+    "advance_kernel": "@mistral5.decode_batch_update",
+    "host_commit": "00a6b331cb"
+  },
+  "tests": {
+    "//loom/src/loom/tooling/target/amdgpu/serve:control_test": "passed (30 tests, including PersistentDispatchRepeatsSegmentsWithOneSubmission x2)",
+    "AB known-answer smoke (ep4persist off vs persistent_decode_batch_size=8)": "matched answer digest d0859630... in both arms"
+  },
+  "decision": "qualified: bitwise digests matched and all five strict throughput metrics passed"
+}

@@ -1,0 +1,97 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "baseline_package": "ep4loop",
+  "candidate_package": "ep4persist",
+  "server_sha256": "bfb5709cbd73cfdc280a73871fa9474f18a0e8f88147d451e7981ab075e82840",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "package": "ep4loop",
+      "persistent_decode_batch_size": 0
+    },
+    "B": {
+      "package": "ep4persist",
+      "persistent_decode_batch_size": 8
+    }
+  },
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 71.7719701500277,
+      "w5_prefill_tok_s": 1703.1288189517365,
+      "w1_warmed_decode_tok_s": 68.33495114326189,
+      "shared_prefix_prefill_tok_s": 1546.4874397977212,
+      "shared_prefix_decode_tok_s": 67.70274637638987
+    },
+    "001-B": {
+      "w5_decode_tok_s": 74.13305545280296,
+      "w5_prefill_tok_s": 1699.9067805676332,
+      "w1_warmed_decode_tok_s": 70.56741941929589,
+      "shared_prefix_prefill_tok_s": 1543.4096809561956,
+      "shared_prefix_decode_tok_s": 69.35431755462176
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 1.0328970390228915,
+      "w5_prefill_tok_s": 0.9981081651908829,
+      "w1_warmed_decode_tok_s": 1.0326694939951548,
+      "shared_prefix_prefill_tok_s": 0.9980098390957975,
+      "shared_prefix_decode_tok_s": 1.0243944487724332
+    },
+    "failures": [
+      [
+        "w5_prefill_tok_s",
+        1699.9067805676332,
+        1703.1288189517365,
+        0.9981081651908829
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1543.4096809561956,
+        1546.4874397977212,
+        0.9980098390957975
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 36.0377088743262,
+    "001-B": 36.146804959047586
+  },
+  "strict_passed": false,
+  "rejected_reason": "exact-step reusable batches matched digests and improved all decode metrics, but this repeat landed 0.19% below control on both prefill metrics. A subsequent single-pass AB gate passed all five strict metrics; both records are retained to show the neutral-prefill measurement spread."
+}

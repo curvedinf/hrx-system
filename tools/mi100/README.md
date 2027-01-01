@@ -2033,9 +2033,62 @@ with its [run table](results/2027-01-01-reusable-decode-workspace.csv).
 Because the two attempts produced mixed small decode deltas and no
 repeatable gain while prefill stayed at or slightly below control, the
 feature remains opt-in and the default remains the qualified transient
-workspace path. Device-resident persistent decode execution, device-visible
-schedule metadata and qualified reusable multi-step decode batches remain open;
-see the Phase 17/18 checklist.
+workspace path. The opt-in persistent decode dispatch ABI now provides
+resident schedule metadata and qualified reusable exact-step multi-step decode
+batches; a device-resident worker and cancellation protocol remain open (see
+the next section and the Phase 17/18 checklist).
+
+### Persistent decode dispatch ABI (opt-in, qualified)
+
+`--persistent_decode_batch_size=N` (default 0, values 2–15) enables the
+opt-in persistent decode dispatch path for packed target-only generation. The
+runtime adds `loom_cmd_program_hal_command_buffer_create_repeated`, which
+records one reusable command buffer from an ordered segment sequence over an
+explicit local-to-composite rebindable-slot map with full visibility barriers
+between segments and repetitions. `loom_runtime_jit_persistent_dispatch_create`
+and `loom_runtime_persistent_dispatch_issue` expose the resulting immutable
+command batch as a persistent dispatch ABI; `control_test` exercises ordered
+repeated segments in one submission, reusable issue, and invalid-argument
+rejection in both recording-policy parameterizations.
+
+The model-source branch `decode-persistent` at `8d984b7` adds the four-binding
+`@mistral5.decode_batch_update` stage
+(`generated.mistral5_decode_batch_update`) with a resident schedule argument.
+Model link allocates a 64-byte persistent device schedule packet (bound at
+composite slot 6), a persistent body workspace when needed, and pre-records
+one reusable batch for every exact step count 2..N. The kernel advances the
+packet as `{remaining, step, active, emitted}` and clears the epoch packet on
+EOS or schedule exhaustion, so shorter batches use exact-step recordings and
+never execute max-step no-op tails. Batched decode bypasses the control VM
+`@epoch` loop and queues one composite execute plus one 64-byte feedback
+download; the host still encodes the initial epoch/plan packet. The host and
+runtime implementation is at `00a6b331cb`; the full GPU
+`//loom/src/loom/tooling/target/amdgpu/serve:control_test` suite passed (30
+tests), and an `ep4persist` off/on known-answer smoke matched the answer digest
+(`d0859630...`). A later strict gate run matched every probe digest as well.
+
+One thermally settled single-pass `AB` gate on `ep4loop` (settle temperature
+48 °C, order AB) passed the unchanged strict gate:
+
+| Metric | ep4loop | ep4persist batch 8 | ratio |
+|---|---:|---:|---:|
+| Cold decode (tok/s) | 71.692 | 74.392 | 1.0377 |
+| Cold prefill (tok/s) | 1,697.80 | 1,706.75 | 1.0053 |
+| Warm decode (tok/s) | 67.826 | 70.752 | 1.0431 |
+| Shared-prefix prefill (tok/s) | 1,542.04 | 1,548.71 | 1.0043 |
+| Shared-prefix decode (tok/s) | 67.066 | 69.922 | 1.0426 |
+
+The qualified record is
+[`results/2027-01-01-persistent-decode-dispatch-ep4loop.json`](results/2027-01-01-persistent-decode-dispatch-ep4loop.json)
+with its [run table](results/2027-01-01-persistent-decode-dispatch-ep4loop.csv).
+Earlier records retain the first max-step-only implementation rejected on
+partial tails (shared-prefix decode 0.6646;
+[`results/2027-01-01-persistent-decode-partial-batch-ep4loop.json`](results/2027-01-01-persistent-decode-partial-batch-ep4loop.json))
+and an exact-step repeat that matched digests and decode but landed 0.19%
+below control on prefill
+([`results/2027-01-01-persistent-decode-repeat-ep4loop.json`](results/2027-01-01-persistent-decode-repeat-ep4loop.json)).
+The path remains opt-in/default-off; the device-resident worker,
+device-visible launch descriptor table, and cancellation ABI remain open.
 
 ### Device-chained decode batch schedule (opt-in, rejected)
 
@@ -2498,8 +2551,10 @@ decode busy time from 11.660 to 11.734 ms in that capture; job digests
 matched the baseline. The hoist is therefore reverted from `model.loom`;
 whole-region planning (`--launch_fusion=region`) and an opt-in persistent
 command-stage workspace (`--reuse_stage_workspace`) have since been implemented
-and rejected by the strict gate, while device-resident persistent execution and
-reusable multi-step decode schedules remain unimplemented.
+and rejected by the strict gate. The opt-in persistent decode dispatch ABI
+now provides resident schedule metadata and exact-step reusable multi-step
+launch batches, while a device-resident worker, cancellation protocol, and
+device-visible launch descriptor table remain unimplemented.
 
 ### Mistral5 int8-G128 fused provider and consumer graph wiring (opt-in, rejected)
 
