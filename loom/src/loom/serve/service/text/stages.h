@@ -29,6 +29,9 @@ typedef struct loom_serve_text_stage_t {
   uint32_t fixed_buffer_count;
   // Owned views of immutable parameter groups, in reflected fixed-root order.
   iree_hal_buffer_t** fixed_buffers;
+  // Row-1 decode stage eligible for persistent workspace reuse when the
+  // serving opt-in is enabled.
+  bool reusable_workspace;
 } loom_serve_text_stage_t;
 
 // Checkpoint domains shared by every stage and retained by one model residency.

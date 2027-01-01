@@ -23,6 +23,9 @@ iree_status_t loom_serve_host_create_from_flags(
     const loom_runtime_compiler_options_t* compiler_options,
     iree_allocator_t host_allocator, loom_runtime_host_t** out_host);
 
+// Returns the command-line opt-in for persistent text command workspace reuse.
+bool loom_serve_reusable_stage_workspace_from_flags(void);
+
 // Borrowed command options selecting one machine configuration source and its
 // command-line overrides. Values need only remain live through initialization.
 typedef struct loom_serve_device_configuration_options_t {

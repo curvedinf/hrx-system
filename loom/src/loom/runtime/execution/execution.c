@@ -188,6 +188,67 @@ iree_status_t loom_runtime_execution_alloca_from_pool(
   return status;
 }
 
+iree_status_t loom_runtime_execution_alloca_persistent(
+    loom_runtime_execution_t* execution, iree_host_size_t count,
+    const iree_hal_pool_reservation_request_t* requests,
+    iree_hal_buffer_t** out_buffers) {
+  if (count == 0 || !requests || !out_buffers) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "persistent allocation requires entries");
+  }
+  memset(out_buffers, 0, count * sizeof(*out_buffers));
+  iree_slim_mutex_lock(&execution->mutex);
+  iree_status_t status = iree_ok_status();
+  if (!execution->storage_scope) {
+    status = loom_runtime_workspace_scope_allocate(
+        execution->workspace, /*tracks_workspace=*/false,
+        &execution->storage_scope);
+  }
+  iree_hal_pool_t* pool = NULL;
+  if (iree_status_is_ok(status)) {
+    status =
+        loom_runtime_workspace_scope_acquire(execution->storage_scope, count,
+                                             &pool);
+  }
+  if (iree_status_is_ok(status) &&
+      execution->work.submitted_value == IREE_HAL_SEMAPHORE_MAX_VALUE) {
+    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "execution timeline is exhausted");
+  }
+  uint64_t next_value = execution->work.submitted_value + 1;
+  if (iree_status_is_ok(status)) {
+    const iree_hal_semaphore_list_t waits = {1, &execution->work.semaphore,
+                                             &execution->work.submitted_value};
+    const iree_hal_semaphore_list_t signals = {1, &execution->work.semaphore,
+                                               &next_value};
+    status = iree_hal_queue_alloca(execution->binding.dispatch, waits, signals,
+                                   pool, count, requests, out_buffers);
+  }
+  if (iree_status_is_ok(status)) {
+    execution->work.submitted_value = next_value;
+    execution->allocation_value = next_value;
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      if (i) {
+        iree_hal_pool_retain(pool);
+      }
+      loom_runtime_workspace_scope_capture(execution->storage_scope, pool,
+                                           out_buffers[i]);
+    }
+  } else {
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      if (out_buffers[i]) {
+        iree_hal_buffer_release(out_buffers[i]);
+        out_buffers[i] = NULL;
+      }
+    }
+    if (pool) {
+      iree_hal_pool_release(pool);
+    }
+  }
+  iree_slim_mutex_unlock(&execution->mutex);
+  return status;
+}
+
 iree_status_t loom_runtime_execution_dealloca(
     loom_runtime_execution_t* execution, iree_hal_buffer_t* buffer,
     uint64_t* out_value) {

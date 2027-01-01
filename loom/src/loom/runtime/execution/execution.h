@@ -107,6 +107,18 @@ iree_status_t loom_runtime_execution_alloca_from_pool(
     iree_host_size_t count, const iree_hal_pool_reservation_request_t* requests,
     iree_hal_buffer_t** out_buffers);
 
+// Enqueues a batch of caller-persistent allocations from the shared workspace
+// pool on the work timeline. The caller owns each returned buffer and must
+// release it after its final command consumer has retired; the shared workspace
+// keeps the raw roots and source pool through capture retirement. Unlike
+// transient alloca, persistent roots do not inhibit workspace idle expiry.
+// Selected binding tables retain every buffer queued before return, and later
+// domain work observes allocation readiness through the ordinary timeline.
+iree_status_t loom_runtime_execution_alloca_persistent(
+    loom_runtime_execution_t* execution, iree_host_size_t count,
+    const iree_hal_pool_reservation_request_t* requests,
+    iree_hal_buffer_t** out_buffers);
+
 // Enqueues release after all preceding accepted work. Caller ownership is not
 // consumed. A synchronous rejection leaves the allocation live until its final
 // queue/caller release; it does not tear down shared queues or pools.

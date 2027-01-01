@@ -38,6 +38,9 @@ IREE_FLAG(int32_t, collective_owner_ordinal, 0,
           "is enabled. Zero keeps the first member device.");
 IREE_FLAG(int32_t, workers, 8,
           "Shared CPU workers for compilation, scheduling and media jobs.");
+IREE_FLAG(bool, reuse_stage_workspace, false,
+          "Reuse one persistent command workspace across serialized text "
+          "stages instead of allocating transient workspace per execution.");
 IREE_FLAG(string, devices, "",
           "Machine JSON with named devices and explicit storage pools. "
           "Mutually exclusive "
@@ -117,6 +120,10 @@ iree_status_t loom_serve_host_create_from_flags(
   return loom_runtime_host_create((iree_host_size_t)FLAG_workers, NULL,
                                   compiler_options ? &local : NULL,
                                   host_allocator, out_host);
+}
+
+bool loom_serve_reusable_stage_workspace_from_flags(void) {
+  return FLAG_reuse_stage_workspace;
 }
 
 static iree_status_t loom_serve_device_configuration_initialize_options_impl(

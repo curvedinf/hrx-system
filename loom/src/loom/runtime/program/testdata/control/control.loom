@@ -2,6 +2,8 @@ type.decl import("hal", "fence") @HalFence
 
 type.decl import("hal", "buffer") @HalBuffer
 
+func.decl import("runner") @execute_2(%stage: i32, %schedule: ptr<@HalBuffer>, %state: ptr<@HalBuffer>) -> (i64)
+
 func.decl import("runner") @execute_3(%stage: i32, %control: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %progress: ptr<@HalBuffer>) -> (i64)
 
 func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offset: i64, %length: i64) -> (i64)
@@ -47,6 +49,13 @@ func.def public @step(%initialize: i32, %control: ptr<@HalBuffer>, %tokens: ptr<
     %decode = func.call @execute_3(%c1, %control, %tokens, %progress) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
     scf.yield %decode : i64
   }
+  func.return %completion : i64
+}
+
+// Invoke one stage that owns compiler-planned private workspace. Repeated calls
+// exercise persistent workspace reuse without changing the recorded command.
+func.def public @continuation_step(%stage: i32, %schedule: ptr<@HalBuffer>, %state: ptr<@HalBuffer>) -> (i64) {
+  %completion = func.call @execute_2(%stage, %schedule, %state) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
   func.return %completion : i64
 }
 

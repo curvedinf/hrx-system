@@ -349,6 +349,8 @@ int loom_serve_main(int argc, char** argv,
     registration_options.device_group = group;
     registration_options.heartbeat_interval =
         (iree_duration_t)FLAG_heartbeat_ms * 1000000;
+    registration_options.reusable_stage_workspace =
+        loom_serve_reusable_stage_workspace_from_flags();
     status = loom_serve_registry_allocate(
         0, NULL, (iree_host_size_t)FLAG_model_capacity,
         loom_serve_model_registration_factory(&registration_options),

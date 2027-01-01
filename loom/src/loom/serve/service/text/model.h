@@ -144,6 +144,10 @@ typedef struct loom_serve_text_options_t {
   // epoch. Service demand grows it; source-visible identities fit a positive
   // i32.
   iree_host_size_t row_count;
+  // Reuse one persistent command workspace across serialized stages rather than
+  // queue-allocating transient workspace per execution. Does not change
+  // command contents or model numerics.
+  bool reusable_stage_workspace;
   // Maximum explicitly retained endpoints; zero keeps no checkpoint reserve.
   // Requires pooled execution. Source reserves reader/writer slot headroom;
   // elastic backing commits only used ranges, fixed backing reserves it all.

@@ -32,6 +32,12 @@ typedef struct loom_runtime_module_t {
   loom_runtime_module_workspace_t workspace;
   // Private high-water requirement of the currently bound, ordered stages.
   iree_hal_pool_reservation_request_t workspace_requirement;
+  // Whether serialized executions reuse one persistent workspace allocation.
+  bool reusable_workspace;
+  // Owned persistent allocation for command-stage transient bindings, or NULL.
+  iree_hal_buffer_t* persistent_workspace;
+  // Reflected alignment of persistent_workspace, or zero when absent.
+  iree_device_size_t persistent_workspace_alignment;
   // Copied descriptors borrowing stable host feedback storage.
   iree_byte_span_t* feedback;
   // Number of registered feedback slots.
@@ -76,6 +82,8 @@ iree_hal_pool_reservation_request_t loom_runtime_module_workspace_requirement(
 static void loom_runtime_module_destroy(iree_vm_module_t* base) {
   loom_runtime_module_t* module = (loom_runtime_module_t*)base;
   loom_runtime_module_clear_stages(base);
+  iree_hal_buffer_release(module->persistent_workspace);
+  module->persistent_workspace = NULL;
   loom_runtime_execution_release(module->execution);
   iree_allocator_free(module->host_allocator, module->arguments);
   iree_allocator_free(module->host_allocator, module->callables);
@@ -93,7 +101,7 @@ static iree_hal_pool_reservation_request_t loom_runtime_stage_workspace(
 }
 
 static iree_status_t loom_runtime_module_execute(
-    const loom_runtime_module_t* module,
+    loom_runtime_module_t* module,
     const iree_vm_module_function_start_params_t* params, uint64_t* out_value) {
   const uint32_t index =
       (uint32_t)iree_vm_call_value_argument_load(&params->call, 0);
@@ -129,14 +137,35 @@ static iree_status_t loom_runtime_module_execute(
     }
   }
   iree_hal_buffer_t* workspace = NULL;
+  bool transient_workspace = false;
   if (iree_status_is_ok(status) && has_workspace) {
     const iree_hal_pool_reservation_request_t request =
         loom_runtime_stage_workspace(stage);
-    status = loom_runtime_execution_alloca(module->execution, 1, &request,
-                                           &workspace);
+    if (module->reusable_workspace && stage->reusable_workspace) {
+      const bool needs_replacement =
+          !module->persistent_workspace ||
+          iree_hal_buffer_byte_length(module->persistent_workspace) <
+              request.allocation_size ||
+          module->persistent_workspace_alignment < request.min_alignment;
+      if (needs_replacement) {
+        iree_hal_buffer_t* replacement = NULL;
+        status = loom_runtime_execution_alloca_persistent(
+            module->execution, 1, &request, &replacement);
+        if (iree_status_is_ok(status)) {
+          iree_hal_buffer_release(module->persistent_workspace);
+          module->persistent_workspace = replacement;
+          module->persistent_workspace_alignment = request.min_alignment;
+        }
+      }
+      workspace = module->persistent_workspace;
+    } else {
+      status = loom_runtime_execution_alloca(module->execution, 1, &request,
+                                             &workspace);
+      transient_workspace = true;
+    }
     if (iree_status_is_ok(status)) {
       bindings[stage->transient.binding_index] = (iree_hal_buffer_binding_t){
-          workspace, 0, stage->transient.required_byte_length};
+          workspace, 0, request.allocation_size};
     }
   }
   if (iree_status_is_ok(status)) {
@@ -155,7 +184,7 @@ static iree_status_t loom_runtime_module_execute(
           module->execution, stage->command_buffer, table, out_value);
     }
   }
-  if (workspace) {
+  if (workspace && transient_workspace) {
     status =
         iree_status_join(status, loom_runtime_execution_dealloca(
                                      module->execution, workspace, out_value));
@@ -204,7 +233,7 @@ static iree_status_t loom_runtime_module_start(
     iree_vm_module_t* base,
     const iree_vm_module_function_start_params_t* params,
     iree_vm_execution_outcome_t* out_outcome) {
-  const loom_runtime_module_t* module = (const loom_runtime_module_t*)base;
+  loom_runtime_module_t* module = (loom_runtime_module_t*)base;
   uint64_t value = 0;
   if (params->function_ordinal <= module->binding_capacity + 1) {
     IREE_RETURN_IF_ERROR(
@@ -367,6 +396,7 @@ iree_status_t loom_runtime_module_create(const iree_hal_vm_types_t* types,
   module->binding_capacity = options.binding_capacity;
   module->execution = execution;
   module->workspace = options.workspace;
+  module->reusable_workspace = options.reusable_workspace;
   loom_runtime_execution_retain(execution);
   const iree_host_size_t export_count = options.binding_capacity + 6;
   module->descriptor = (iree_vm_module_descriptor_t){

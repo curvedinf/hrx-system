@@ -388,8 +388,8 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   IREE_RETURN_IF_ERROR(loom_serve_text_control_initialize(
       &model->source, model->execution, model->transfer, &model->state,
       model->token_capacity, model->span_capacity, model->stage_count,
-      model->stage_bindings, workspace, model->host_allocator,
-      &model->control));
+      model->stage_bindings, load->options.reusable_stage_workspace, workspace,
+      model->host_allocator, &model->control));
   iree_async_proactor_t* proactor = NULL;
   IREE_RETURN_IF_ERROR(iree_async_proactor_pool_get(
       loom_runtime_host_proactor_pool(

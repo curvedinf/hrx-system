@@ -27,6 +27,10 @@ typedef struct loom_runtime_stage_t {
   // Retained native stage, mutually exclusive with command_buffer. Direct
   // stages have no compiler-planned global transient workspace.
   loom_runtime_dispatch_t* dispatch;
+  // Eligible for module-wide persistent workspace reuse when a command stage
+  // declares a transient binding. Decode stages select this to avoid per-token
+  // allocation while prefill stages retain transient scratch.
+  bool reusable_workspace;
 } loom_runtime_stage_t;
 
 // Reserves a replacement's command workspace after all fallible table
@@ -50,6 +54,12 @@ typedef struct loom_runtime_module_options_t {
   // Every arity from zero through this value is available, including branches
   // whose stages are not loaded. UINT16_MAX is not a valid capacity.
   uint16_t binding_capacity;
+  // Reuse one persistent workspace allocation across serialized command-stage
+  // executions instead of queue-allocating and freeing one per execution. The
+  // workspace grows only when a stage requires more bytes or alignment; callers
+  // still serialize invocations of one module. Zero keeps the transient
+  // per-execution behavior.
+  bool reusable_workspace;
   // Initial command table; indices are local to this module, not handles.
   struct {
     // Number of prepared stages.

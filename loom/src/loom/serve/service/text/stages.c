@@ -116,6 +116,7 @@ static iree_status_t loom_serve_text_check_layouts(
 }
 
 static iree_status_t loom_serve_text_stages_initialize(
+    const loom_runtime_preparation_t* preparation,
     iree_host_size_t stage_count, loom_serve_text_stage_t* stages,
     iree_allocator_t host_allocator, iree_host_size_t* out_root_count) {
   iree_status_t status = iree_ok_status();
@@ -123,6 +124,8 @@ static iree_status_t loom_serve_text_stages_initialize(
   for (iree_host_size_t i = 0; i < stage_count && iree_status_is_ok(status);
        ++i) {
     loom_serve_text_stage_t* stage = &stages[i];
+    stage->reusable_workspace =
+        loom_runtime_preparation_stage(preparation, i)->tag == 1;
     const uint32_t count =
         stage->program ? stage->program->requirements.fixed_buffer_count : 0;
     if (count) {
@@ -149,7 +152,7 @@ iree_status_t loom_serve_text_stages_bind(
     iree_allocator_t host_allocator) {
   iree_host_size_t root_count = 0;
   IREE_RETURN_IF_ERROR(loom_serve_text_stages_initialize(
-      stage_count, stages, host_allocator, &root_count));
+      preparation, stage_count, stages, host_allocator, &root_count));
   IREE_RETURN_IF_ERROR(loom_serve_text_check_layouts(preparation, shared_count,
                                                      stage_count, stages));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(host_allocator, root_count,
@@ -223,7 +226,7 @@ iree_status_t loom_serve_text_stages_rebind(
     iree_allocator_t host_allocator) {
   iree_host_size_t root_count = 0;
   IREE_RETURN_IF_ERROR(loom_serve_text_stages_initialize(
-      stage_count, stages, host_allocator, &root_count));
+      preparation, stage_count, stages, host_allocator, &root_count));
   IREE_RETURN_IF_ERROR(loom_serve_text_check_layouts(preparation, shared_count,
                                                      stage_count, stages));
   for (iree_host_size_t i = 0; i < stage_count; ++i) {
@@ -394,5 +397,6 @@ loom_runtime_stage_t loom_serve_text_stage_binding(
       .binding_count = requirements->rebindable_binding_count -
                        (requirements->transient.required_byte_length != 0),
       .transient = requirements->transient,
+      .reusable_workspace = stage->reusable_workspace,
   };
 }

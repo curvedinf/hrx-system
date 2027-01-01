@@ -247,6 +247,7 @@ class ControlTest
     const loom_runtime_stage_t stages[] = {
         {commands_[0], 3},
         {commands_[1], 3},
+        {commands_[2], 2, continuation_.transient, nullptr, true},
     };
     const iree_byte_span_t feedback[] = {
         iree_make_byte_span(outputs_[0].tokens.data(), kLengths[1]),
@@ -255,6 +256,7 @@ class ControlTest
     };
     loom_runtime_module_options_t options = {
         .binding_capacity = 12,
+        .reusable_workspace = true,
         .stages = {IREE_ARRAYSIZE(stages), stages},
         .feedback = {IREE_ARRAYSIZE(feedback), feedback},
     };
@@ -264,7 +266,8 @@ class ControlTest
     iree_const_byte_span_t image;
     const iree_string_view_t roots[] = {
         IREE_SVL("step"), IREE_SVL("fork"), IREE_SVL("dependencies"),
-        IREE_SVL("clock"), IREE_SVL("timed_step")};
+        IREE_SVL("clock"), IREE_SVL("timed_step"),
+        IREE_SVL("continuation_step")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_RETURN_IF_ERROR(loom_runtime_jit_compile_vm(
         loom_runtime_host_target_environment(host_), &sources,
@@ -1122,6 +1125,63 @@ TEST_P(ControlTest, DeviceProducedCountsGateConcurrentContinuation) {
       loom_runtime_execution_feedback(execution_, 1, &download, &completion));
   IREE_ASSERT_OK(loom_runtime_execution_feedback_wait(execution_, completion));
   const std::array<int32_t, 4> expected = {128, 64, 128, -12345};
+  EXPECT_EQ(continuation_.output, expected);
+}
+
+TEST_P(ControlTest, PersistentWorkspaceReusesOneAllocation) {
+  std::array<iree_hal_transfer_operation_t, 2> uploads = {};
+  std::array<iree_hal_transfer_region_t, 2> upload_regions = {};
+  const void* sources[] = {continuation_.schedule.data(),
+                           continuation_.input.data()};
+  for (size_t i = 0; i < uploads.size(); ++i) {
+    uploads[i].type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD;
+    uploads[i].upload.source = sources[i];
+    uploads[i].upload.target_buffer = continuation_.buffers[i];
+    upload_regions[i] = {
+        .row_length = kContinuationLengths[i],
+        .row_count = 1,
+        .slice_count = 1,
+    };
+    uploads[i].upload.region = &upload_regions[i];
+  }
+  uint64_t completion = 0;
+  IREE_ASSERT_OK(loom_runtime_execution_transfer(
+      execution_, uploads.size(), uploads.data(), &completion));
+  EXPECT_EQ(completion, 1u);
+
+  iree_vm_function_t function = {};
+  IREE_ASSERT_OK(iree_vm_process_lookup_function(
+      process_, IREE_SV("model"), IREE_SV("continuation_step"), &function));
+  // First call allocates the persistent workspace and executes; the second
+  // reuses it without another queue allocation or deallocation.
+  for (const uint64_t expected : {uint64_t{3}, uint64_t{4}}) {
+    iree_vm_variant_t arguments[] = {
+        iree_vm_variant_from_i32(2),
+        iree_hal_buffer_variant_from_ptr_borrowed(&types_,
+                                                  continuation_.buffers[0]),
+        iree_hal_buffer_variant_from_ptr_borrowed(&types_,
+                                                  continuation_.buffers[1]),
+    };
+    IREE_ASSERT_OK(InvokeFunction(
+        function, iree_vm_variant_span_from_array(arguments), &completion));
+    EXPECT_EQ(completion, expected);
+  }
+
+  iree_hal_transfer_operation_t download = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+  };
+  download.download.source_buffer = continuation_.buffers[1];
+  download.download.target = continuation_.output.data();
+  const iree_hal_transfer_region_t download_region = {
+      .row_length = kContinuationLengths[1],
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  download.download.region = &download_region;
+  IREE_ASSERT_OK(
+      loom_runtime_execution_feedback(execution_, 1, &download, &completion));
+  IREE_ASSERT_OK(loom_runtime_execution_feedback_wait(execution_, completion));
+  const std::array<int32_t, 4> expected = {16, 8, 16, -12345};
   EXPECT_EQ(continuation_.output, expected);
 }
 
