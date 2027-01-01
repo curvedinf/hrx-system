@@ -1,0 +1,28 @@
+{
+  "date": "2027-01-01",
+  "test": "//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test",
+  "command": "PATH=/home/curved/hrx-system/.venv/bin:/opt/rocm/bin:$PATH LD_LIBRARY_PATH=/opt/rocm/lib:/opt/rocm/core-7.14/lib ROCM_PATH=/opt/rocm /tmp/r38_work/r40/gpu bazel test //loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test --nocache_test_results --test_output=all --test_timeout=120",
+  "result": "4 tests passed (placed, coherent, striped, full chunk)",
+  "host_batched_us": {
+    "placed_small": 28.0996,
+    "placed_large": 182.557,
+    "coherent_small": 27.1521,
+    "coherent_large": 572.021,
+    "striped_small": 27.5347,
+    "striped_large": 79.8591,
+    "full_chunk_64mib": 642.111
+  },
+  "python_tests": [
+    "tools.mi100.aiter_allreduce_code_object_test",
+    "//loom/src/loom/transforms/kernel/test:aiter_collective",
+    "//loom/src/loom/tools/loom-serve:options_test",
+    "//tools/mi100:served_experiment_test"
+  ],
+  "evidence": {
+    "aiter_collective_loom_sha256": "df569185ba352fda0462cdc521ad47117b9c99de0e01f6a026240298f7af3a85",
+    "aiter_allreduce_hip_sha256": "dfbe05a031a4b145ad3e2505c1a7ad01e9e7cd825ca96655d3ac4e49a3b2aead",
+    "aiter_allreduce_1stage_sha256": "b0f92ef6e2d33ac9f3c88cbd509a3dc68f81a7efbff500211c0440ffd128ee51",
+    "aiter_allreduce_2stage_sha256": "5779c384e06a3556eabfb474f063ddb132525735e052a75a2b88fb550f51ebf6",
+    "loom_serve_sha256": "a9995ed0c184c553a7787fa2322da2df773b7a553a33f9447d1da464e056e281"
+  }
+}

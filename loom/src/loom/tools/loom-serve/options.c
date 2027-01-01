@@ -20,16 +20,18 @@ IREE_FLAG(string, launch_fusion, "both",
 IREE_FLAG_LIST(string, disable_pass,
                "Pass key omitted from every kernel pipeline. Repeat for "
                "multiple passes. A key no pipeline runs fails the request." " A combine.<provider> key leaves that source-combine provider out of every combine pass instead of removing a pass.");
-IREE_FLAG(int32_t, collective_control_bytes, 0,
+IREE_FLAG(int32_t, collective_control_bytes, 2097152,
           "Size of the collective arena prefix requiring system atomic access. "
           "A positive value enables device-local peer placement for the "
-          "remaining ordinary payload. Zero keeps the entire arena coherent.");
+          "remaining ordinary payload; the default reserves a 2 MiB control "
+          "prefix. Zero keeps the entire arena coherent.");
 IREE_FLAG(int32_t, collective_slots, 0,
           "Repeat the coherent prefix in each equally sized slot of a "
           "collective ring. Zero selects a single slot.");
-IREE_FLAG(int32_t, collective_stripe_bytes, 0,
+IREE_FLAG(int32_t, collective_stripe_bytes, 2097152,
           "Stripe ordinary peer payloads across rank devices at this page "
-          "multiple in bytes. Zero selects a single owner.");
+          "multiple in bytes; the default stripes at 2 MiB. Zero selects a "
+          "single owner.");
 IREE_FLAG(bool, collective_phase_select, false,
           "Keep a separate coherent collective arena for decode while the "
           "configured placement policy serves prefill.");

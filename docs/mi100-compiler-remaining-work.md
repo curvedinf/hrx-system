@@ -1602,47 +1602,53 @@ so the unified attention's adoption includes quantizing the cache.
   device; the catalog's binding of the fork's kernel and its two refusals),
   `//tools/mi100:served_experiment_test` (`input_hashes`).
 
-  **The first served all-reduce provider is integrated and tested, and is
-  not yet a qualified default.** `tools/mi100/aiter_collective.loom` lifts
-  the direct `@llm.collective.allreduce` and `_large` launches to two
-  families gated on world four, 16-byte packs and a 16 MiB arena; the
-  reference provider keeps the fallback. Two stamped gfx908 code objects are
-  built by `tools/mi100/aiter_allreduce_code_object.py` from the fork's
-  Signal, start/end barrier and Pack4 reduction protocol; the runtime
-  reserves and zeroes a 64 KiB coherent signal tail after every shared
-  arena. The four-GPU harness `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test`
-  checks 3,072, 393,216 and 1,572,864 elements on placed and coherent arenas,
-  repeated command-buffer replay, mixed launch sizes and a command mixing an
-  external and a generated entry. The 64 MiB package removes the four-way
-  prefill chunking (188 to 68 collective calls and dispatches per prefill
-  submission). Its single-pass served A/B against `ep4r46` returned identical
-  answers but regressed every metric (strict ratios 0.9641, 0.9631, 0.9635,
-  0.9648, 0.9749; `tools/mi100/results/2026-12-30-aiter64-ab.json`), so the
-  strict gate rejects it and the provider stays opt-in. The provider source
-  and code objects must be supplied in the served package's `sources` and
-  `code_objects`; otherwise the model compiles with the Loom reference
-  kernels. On the qualified `ep4loop` baseline with the 16 MiB arena,
-  `ep4loopar` selects `aiter_allreduce_2stage_f32_w4` for prefill and
-  `aiter_allreduce_1stage_f32_w4` for decode and matches every digest
-  bitwise, but its absolute throughput is lower on all five metrics
-  (`w5_decode_tok_s` 71.5029 to 70.1713 tok/s, `w5_prefill_tok_s` 1710.9827
-  to 1705.5843 tok/s, `w1_warmed_decode_tok_s` 68.2128 to 66.9740 tok/s,
-  `shared_prefix_prefill_tok_s` 1553.8572 to 1551.4536 tok/s,
-  `shared_prefix_decode_tok_s` 67.3184 to 66.2368 tok/s;
-  `../tools/mi100/results/2027-01-01-aiter-allreduce-ep4loop.{json,csv}`).
-  The provider remains opt-in; `ep4flar` profiles show the AITER kernels
-  active. Two striping widths
-  were also tested for the rank/clock imbalance: 1 MiB and 8 MiB stripes
-  regressed prefill by 6.7% and 4.1% respectively; both were rejected.
-  Tests: `aiter_collective.loom-test`,
+  **The served all-reduce provider is integrated and qualified by the strict
+  gate after the 2027-01-01 grid and placement fix.** `tools/mi100/aiter_collective.loom`
+  lifts the direct `@llm.collective.allreduce` and `_large` launches to two
+  families gated on world four, 16-byte packs and a 16 MiB arena; the small
+  family additionally requires at most 16,384 elements, and the reference
+  provider keeps the fallback. Two stamped gfx908 code objects are built by
+  `tools/mi100/aiter_allreduce_code_object.py` from the fork's Signal,
+  barrier and Pack4 reduction protocol; the runtime reserves and zeroes a
+  64 KiB coherent signal tail after every shared arena. The one-stage kernel
+  uses one 1024-lane program per rank, two world-sized slots in the coherent
+  prefix at 4 KiB, one rank-level generation barrier per call and a direct
+  local-source fold. The two-stage kernel uses 512-lane programs capped at
+  sixteen, one 2 MiB payload stripe per rank with partials after the slice,
+  release/acquire start/end barriers and four-load peer gather. The harness
+  `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test` checks
+  3,072, 393,216 and 1,572,864 elements on placed, coherent and striped
+  arenas with per-rank local pools like serving, repeated replay, mixed
+  launch sizes and a mixed external/generated command. Final host-batched
+  harness timings are 28.0996 µs / 27.1521 µs / 27.5347 µs for 3,072 elements,
+  182.557 µs / 572.021 µs / 79.8591 µs for 393,216 elements and 642.111 µs
+  for the 64 MiB full chunk across placed / coherent / striped arenas
+  (`../tools/mi100/results/2027-01-01-aiter-allreduce-grid-striped-harness.json`).
+  The final profile records 1,024 two-stage calls at a 77.28 µs median
+  (72.64 µs p25, 165.60 µs p75) and 4,352 one-stage calls at an 18.40 µs
+  median (23.30 µs mean) with the server's 2,097,152-byte control prefix and
+  2,097,152-byte payload stripes
+  (`../tools/mi100/results/2027-01-01-aiter-allreduce-grid-striped-profile.json`).
+  A single-pass strict `AB` of `ep4loop` against `ep4loopar` matched every
+  output digest bitwise and passed all five metrics: `w5_decode_tok_s`
+  66.9580 to 69.9535 tok/s, `w5_prefill_tok_s` 1615.1276 to 1749.9372 tok/s,
+  `w1_warmed_decode_tok_s` 63.5274 to 66.6389 tok/s,
+  `shared_prefix_prefill_tok_s` 1458.6287 to 1568.1010 tok/s and
+  `shared_prefix_decode_tok_s` 63.0530 to 64.8053 tok/s
+  (`../tools/mi100/results/2027-01-01-aiter-allreduce-striped-ep4loop.{json,csv}`).
+  The provider source and code objects must be supplied in the served
+  package's `sources` and `code_objects`; otherwise the model compiles with
+  the Loom reference kernels. The earlier 2026-12-30 64 MiB and 2027-01-01
+  coherent-arena gates rejected older adapters and remain recorded. Tests:
+  `//loom/src/loom/transforms/kernel/test:aiter_collective`,
   `//tools/mi100:aiter_allreduce_code_object_test`,
-  `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test` (device).
+  `//loom/src/loom/tools/loom-serve:options_test`,
+  `//tools/mi100:served_experiment_test`, and the device harness above.
   Rank/clock follow-up: the placed paired profile shows one rank at 267 ms
   non-collective against 239 to 241 ms on the others (31 ms versus 59 to
   63 ms collective wait, all totalling about 300 ms); coherent storage
   reduces the compute spread to 4 ms but raises collective time from 52 to
-  130 ms. Two payload striping widths (1 MiB and 8 MiB) were rejected by the
-  strict gate; both regressed prefill (`aiter64-stripe1m/8m` gate reports).
+  130 ms.
   Alternating payload ownership across the two ring slots also failed the
   strict gate (ratios 0.9972, 0.9593, 0.9941, 0.9553, 0.9827) and was
   reverted. Decode remains 1,226 dispatches; `both-overlap` against `both` on `ep4r46`

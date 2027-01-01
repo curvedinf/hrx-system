@@ -78,7 +78,8 @@ class AiterAllReduceTest : public ::testing::Test {
     if (host_) loom_runtime_host_release(host_);
   }
 
-  iree_status_t CreateGroup(uint32_t control_bytes, uint32_t slots) {
+  iree_status_t CreateGroup(uint32_t control_bytes, uint32_t slots,
+                            uint32_t stripe_bytes = 0) {
     std::vector<std::string> names(kWorld);
     std::vector<loom_runtime_device_options_t> options(kWorld);
     for (iree_host_size_t i = 0; i < kWorld; ++i) {
@@ -88,6 +89,7 @@ class AiterAllReduceTest : public ::testing::Test {
           .uri = iree_make_cstring_view(uris_[i].c_str()),
           .name = iree_make_cstring_view(names[i].c_str()),
           .collective_control_bytes = control_bytes,
+          .collective_stripe_bytes = stripe_bytes,
           .collective_slots = slots,
       };
     }
@@ -97,14 +99,16 @@ class AiterAllReduceTest : public ::testing::Test {
         .elastic = false,
         .weight_slab_size = 16 * 1024 * 1024,
         .state_slab_size = 16 * 1024 * 1024,
-        .coherent_system_atomics = true,
     };
-    loom_runtime_pool_t* pool = nullptr;
-    IREE_RETURN_IF_ERROR(loom_runtime_device_group_create_pool(
-        group_, {IREE_SV("shared"), (UINT64_C(1) << kWorld) - 1},
-        &pool_options, &pool));
-    storage_ = loom_runtime_pool_storage(pool);
     for (iree_host_size_t i = 0; i < kWorld; ++i) {
+      const std::string pool_name = "rank" + std::to_string(i);
+      loom_runtime_pool_t* pool = nullptr;
+      IREE_RETURN_IF_ERROR(loom_runtime_device_group_create_pool(
+          group_, {iree_make_string_view(pool_name.data(), pool_name.size()),
+                   UINT64_C(1) << i},
+          &pool_options, &pool));
+      pools_.push_back(pool);
+      storages_[i] = loom_runtime_pool_storage(pool);
       loom_runtime_execution_t* execution = nullptr;
       IREE_RETURN_IF_ERROR(loom_runtime_device_create_execution(
           loom_runtime_device_group_at(group_, i), pool, &execution));
@@ -150,10 +154,11 @@ class AiterAllReduceTest : public ::testing::Test {
     return status;
   }
 
-  iree_status_t AllocateBuffers(iree_device_size_t bytes,
+  iree_status_t AllocateBuffers(iree_host_size_t rank,
+                                iree_device_size_t bytes,
                                 iree_hal_buffer_t** out) {
     return iree_hal_pool_allocate_buffer(
-        storage_,
+        storages_[rank],
         iree_hal_make_pool_reservation_request(bytes, 256),
         iree_infinite_timeout(), out);
   }
@@ -237,11 +242,12 @@ class AiterAllReduceTest : public ::testing::Test {
 
   void RunShapes(uint32_t control_bytes, uint32_t slots,
                  iree_device_size_t arena_bytes,
-                 const std::vector<Shape>& shapes, bool mix_replays) {
+                 const std::vector<Shape>& shapes, bool mix_replays,
+                 uint32_t stripe_bytes = 0) {
     if (available_ < kWorld) {
       GTEST_SKIP() << "requires four AMD GPU devices";
     }
-    IREE_ASSERT_OK(CreateGroup(control_bytes, slots));
+    IREE_ASSERT_OK(CreateGroup(control_bytes, slots, stripe_bytes));
     loom_runtime_shared_arena_t* arena = nullptr;
     IREE_ASSERT_OK(CreateArena(arena_bytes, &arena));
     const uint64_t arena_base = loom_runtime_shared_arena_device_address(arena);
@@ -258,9 +264,9 @@ class AiterAllReduceTest : public ::testing::Test {
     for (iree_host_size_t s = 0; s < shape_count; ++s) {
       const iree_device_size_t bytes = shapes[s].elements * sizeof(float);
       for (iree_host_size_t rank = 0; rank < kWorld; ++rank) {
-        IREE_ASSERT_OK(AllocateBuffers(bytes, &inputs[s][rank]));
+        IREE_ASSERT_OK(AllocateBuffers(rank, bytes, &inputs[s][rank]));
         buffers_.push_back(inputs[s][rank]);
-        IREE_ASSERT_OK(AllocateBuffers(bytes, &outputs[s][rank]));
+        IREE_ASSERT_OK(AllocateBuffers(rank, bytes, &outputs[s][rank]));
         buffers_.push_back(outputs[s][rank]);
       }
     }
@@ -442,7 +448,8 @@ class AiterAllReduceTest : public ::testing::Test {
   loom_runtime_host_t* host_ = nullptr;
   iree_hal_driver_t* driver_ = nullptr;
   loom_runtime_device_group_t* group_ = nullptr;
-  iree_hal_pool_t* storage_ = nullptr;
+  std::vector<loom_runtime_pool_t*> pools_;
+  std::array<iree_hal_pool_t*, kWorld> storages_ = {};
   iree_host_size_t available_ = 0;
   std::vector<std::string> uris_;
   std::vector<loom_runtime_execution_t*> executions_;
@@ -459,6 +466,12 @@ TEST_F(AiterAllReduceTest, ShapesOnPlacedArena) {
 TEST_F(AiterAllReduceTest, ShapesOnCoherentArena) {
   RunShapes(0, 0, 16 * 1024 * 1024,
             {{"small", 3072, "small"}, {"large", 393216, "large"}}, true);
+}
+
+TEST_F(AiterAllReduceTest, ShapesOnStripedArena) {
+  RunShapes(2 * 1024 * 1024, 1, 16 * 1024 * 1024,
+            {{"small", 3072, "small"}, {"large", 393216, "large"}}, true,
+            2 * 1024 * 1024);
 }
 
 TEST_F(AiterAllReduceTest, FullChunkIn64MiB) {

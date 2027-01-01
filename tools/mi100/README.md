@@ -204,17 +204,20 @@ Registration memory is the host process high-water mark in KiB read from
 `/proc`. First request time includes lazy weight loading.
 
 The corresponding serve flags are `--collective_control_bytes=131072` and
-`--collective_slots=2`. Both default to zero. Zero control bytes keeps the
-entire arena coherent. A positive prefix opts into a different contract.
-**Only use this after establishing that all system atomics lie in the
-coherent prefixes.** Each starts at an equal subdivision of the logical
-arena. Partially covered pages stay coherent. All other pages must support
-ordinary uncached peer access, with no system atomics. The runtime checks
-the mapping capabilities and common address. It cannot infer which words
-an arbitrary program accesses atomically. The two-slot experiment keeps
-small messages coherent as well as protecting the control area. An optional
-`--collective_stripe_bytes` distributes payload pages round-robin across
-participating devices. Zero selects the first device.
+`--collective_slots=2`. The server defaults are now a 2,097,152-byte control
+prefix and 2,097,152-byte payload stripes; setting
+`--collective_control_bytes=0 --collective_stripe_bytes=0` restores the fully
+coherent arena. Zero control bytes keeps the entire arena coherent. A
+positive prefix opts into a different contract. **Only use this after
+establishing that all system atomics lie in the coherent prefixes.** Each
+starts at an equal subdivision of the logical arena. Partially covered pages
+stay coherent. All other pages must support ordinary uncached peer access,
+with no system atomics. The runtime checks the mapping capabilities and
+common address. It cannot infer which words an arbitrary program accesses
+atomically. The two-slot experiment keeps small messages coherent as well as
+protecting the control area. An optional `--collective_stripe_bytes`
+distributes payload pages round-robin across participating devices. Zero
+selects the first device.
 `--collective_owner_ordinal=N` selects the group device ordinal whose local
 memory owns the first ordinary payload stripe (and the single owner when no
 stripe width is set); it defaults to zero and requires a control prefix.
@@ -1438,9 +1441,11 @@ fraction, slowest/hottest/highest-power rank and each rank's PCIe path; the
 CPU test `//tools/mi100:rank_telemetry_test` covers the mapping. No automatic
 runtime clock/power topology balancing is enabled: the measurable
 clock-power coupling above makes a placed default fail the strict gate, so
-phase selection remains opt-in and coherent storage remains the qualified
-default. The `--settle-temperature-c` option is retained for reproducible
-thermal starts.
+phase selection remains opt-in; the 2027-01-01 AITER all-reduce fix later
+changed the server default to a 2,097,152-byte control prefix and
+2,097,152-byte payload stripes, with zero control and stripe bytes restoring
+the fully coherent arena. The `--settle-temperature-c` option is retained for
+reproducible thermal starts.
 
 ### Rank clock/power topology balancing (opt-in, rejected)
 
@@ -1467,8 +1472,7 @@ gate rejected it on shared-prefix decode (0.9912;
 [table](results/2026-12-31-rank-owner-balance-ep4loop.csv),
 [report](results/2026-12-31-rank-owner-balance-ep4loop.json)). Owner-device
 memory/power contention is therefore measured but not removed, so owner
-selection remains opt-in and owner 0 with coherent storage remains the
-qualified default.
+selection remains opt-in and owner 0 remains the default owner.
 
 ### Whole-region launch scheduling (opt-in, rejected)
 
@@ -1906,26 +1910,35 @@ target requirement because the served `model.loombc` command roots are
 target-free; the package's code objects are gfx908 objects.
 
 [`aiter_allreduce_gfx908.hip`](aiter_allreduce_gfx908.hip) adapts the fork's
-gfx908 `Signal`, system-scope start/end barrier and ascending-rank Pack4
-reduction protocol to Loom's shared arena. The runtime appends a 64 KiB
-coherent signal tail after the logical arena extent rounded to 4 KiB and
-zeroes the allocated tail. The one-stage code object stages its rank slice in
-the coherent prefix at 4 KiB and uses a 1024-lane workgroup; the two-stage
-code object stages at 2 MiB, places partials after staging or at 10 MiB,
-folds staging into the reduction launch and uses 512-lane workgroups with two
-programs. [`aiter_allreduce_code_object.py`](aiter_allreduce_code_object.py)
-builds and stamps both code objects; the record and digest test are in
+gfx908 protocol to Loom's shared arena. The runtime appends a 64 KiB coherent
+signal tail after the logical arena extent rounded to 4 KiB and zeroes the
+allocated tail; both adapters put their signals after a 128-byte tail control
+header. The one-stage kernel uses one 1024-lane program per rank, stages two
+world-sized slots in the coherent prefix starting at 4 KiB after the reference
+collectives' 256-byte control words, elects one rank-level generation barrier
+per call and keeps a local-source read out of the arena. The two-stage kernel
+uses 512-lane programs capped at sixteen, stages each rank's slice at
+`2 MiB + rank * (arena_bytes / 8)` with partials after the slice, uses
+one-shot start and release/acquire end barriers, and gathers four peer
+partials with four issued loads before waiting. Both code objects carry the
+packed worlds' 16-byte loads, system-scope fences where the protocol requires
+release or acquire, and the fork's ascending-rank FP32 fold.
+[`aiter_allreduce_code_object.py`](aiter_allreduce_code_object.py) builds and
+stamps both code objects; the record and digest test are in
 [`testdata/aiter`](testdata/aiter).
 
 `//loom/src/loom/tooling/target/amdgpu/serve:aiter_allreduce_test` exercises
 the selected external kernels on four GPUs for 3,072 elements (one-stage),
 393,216 elements (two-stage) and a single 1,572,864-element 512-row dense
-reduction in the 64 MiB arena. It runs both placed and coherent arenas,
-replays recorded commands repeatedly, mixes the two launch sizes and combines
-an external dispatch with a generated kernel in one command. The final
-host-batched harness timings (placed) are 30.9 µs, 360.1 µs and 1,456.9 µs;
-they include host queueing for the small shape and are not kernel-only
-measurements.
+reduction in the 64 MiB arena. It uses one device-local pool per rank like
+serving, runs placed, coherent and 2 MiB-striped arenas, replays recorded
+commands repeatedly, mixes the two launch sizes and combines an external
+dispatch with a generated kernel in one command. Final host-batched timings
+for 3,072 elements are 28.0996 µs placed, 27.1521 µs coherent and 27.5347 µs
+striped; for 393,216 elements they are 182.557 µs placed, 572.021 µs coherent
+and 79.8591 µs striped; the 64 MiB full chunk is 642.111 µs. They include
+host queueing for the small shape and are not kernel-only measurements
+([`results/2027-01-01-aiter-allreduce-grid-striped-harness.json`](results/2027-01-01-aiter-allreduce-grid-striped-harness.json)).
 
 A served package copy `ep4r46a` (64 MiB arena, provider source and the two
 code objects) was compared with `ep4r46` under the same placement flags and
@@ -1938,7 +1951,7 @@ so the order contributes to the absolute loss, but no metric improved. The
 64 MiB arena removes the four-way chunking: the prefill submission loses 120
 dispatches and 120 collective calls (188 to 68) as recorded in the
 [dispatch structure](results/2026-12-30-aiter64-dispatch-structure.json).
-The provider therefore remains opt-in, not a qualified default.
+The provider remained opt-in after that earlier 64 MiB run.
 
 The provider is not compiled into `model.loombc`; a served package must list
 `aiter_collective.loom` in `definition.sources` and declare both all-reduce
@@ -1959,7 +1972,48 @@ throughput was lower on all five metrics: `w5_decode_tok_s` 71.5029 to
 `shared_prefix_prefill_tok_s` 1553.8572 to 1551.4536 tok/s, and
 `shared_prefix_decode_tok_s` 67.3184 to 66.2368 tok/s
 ([`results/2027-01-01-aiter-allreduce-ep4loop.json`](results/2027-01-01-aiter-allreduce-ep4loop.json)).
-The strict gate therefore rejects the provider and keeps it opt-in.
+That earlier coherent-arena run rejected the provider and kept it opt-in.
+
+**Diagnosis and fix (2027-01-01).** Four adapter and harness faults produced
+the large AITER call times. The provider launched two-stage with only two
+programs of 512 lanes (1,024 threads per rank) while the fork and vLLM
+reference launch up to sixteen programs of 512 lanes (8,192 threads per rank);
+the same family capped one-stage at one 1024-lane program and the old fixture
+expected those grids. The payload layout placed all ranks in fixed offsets of
+one owner or coherent arena instead of one 2 MiB stripe per rank. The server
+default kept the whole arena coherent, and the harness had forced
+`coherent_system_atomics` on one shared pool for all ranks, making the test
+inputs and outputs uncached and remote. The adapter also issued peer loads
+one pair at a time instead of four together.
+
+The corrected provider computes `min(16, ceil(packs / 512))` programs for
+two-stage, uses one 1024-lane program per rank for one-stage, places one
+two-stage slice and its partials in each rank's 2 MiB stripe, stages
+one-stage's two slots in the coherent prefix with a rank-level generation
+barrier, and issues all four peer loads before waiting. The server now
+defaults to a 2,097,152-byte control prefix and 2,097,152-byte payload stripes;
+the test uses per-rank local pools and adds the striped arena. In the final
+`ep4loopar` profile over the warm and 16-token decode jobs,
+`aiter_allreduce_2stage_f32_w4` has 1,024 calls with a 77.28 µs median
+(72.64 µs p25, 165.60 µs p75) and `aiter_allreduce_1stage_f32_w4` has 4,352
+calls with an 18.40 µs median (15.36 µs p25, 24.96 µs p75, 23.30 µs mean);
+the trace hash and full distribution are in
+[`results/2027-01-01-aiter-allreduce-grid-striped-profile.json`](results/2027-01-01-aiter-allreduce-grid-striped-profile.json).
+The prior profile recorded 479.41 µs mean for two-stage and 25.21 µs mean for
+one-stage on the fused package.
+
+A single-pass thermally settled `AB` strict gate of `ep4loop` against
+`ep4loopar` under the new defaults matched every output digest bitwise and
+passed all five metrics. Absolute throughput rose from `w5_decode_tok_s`
+66.9580 to 69.9535 tok/s, `w5_prefill_tok_s` 1615.1276 to 1749.9372 tok/s,
+`w1_warmed_decode_tok_s` 63.5274 to 66.6389 tok/s,
+`shared_prefix_prefill_tok_s` 1458.6287 to 1568.1010 tok/s, and
+`shared_prefix_decode_tok_s` 63.0530 to 64.8053 tok/s
+([`results/2027-01-01-aiter-allreduce-striped-ep4loop.json`](results/2027-01-01-aiter-allreduce-striped-ep4loop.json),
+[table](results/2027-01-01-aiter-allreduce-striped-ep4loop.csv)). The earlier coherent-arena strict gate matched digests and recorded a lower
+`ep4loopar` value on all five metrics; the checked-in code objects and
+provider source now select the faster kernels whenever a package declares
+them.
 
 The placed prefill capture also exposes the remaining rank/clock imbalance.
 One rank took 267 ms of non-collective time against 239 to 241 ms on the

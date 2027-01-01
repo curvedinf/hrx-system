@@ -7,9 +7,9 @@
 
 The one-stage and two-stage kernels in aiter_allreduce_gfx908.hip are
 compiled separately so each code object holds one entry, then stamped with the
-512-lane workgroup the kernel.extern declarations provide. The one-stage entry uses 1024-lane
-workgroups and the two-stage entry uses 512-lane workgroups. The record names
-the fork revision, compiler and explicit ABI; run on the host, no GPU needed.
+workgroup size the kernel.extern declarations provide: 1024 lanes for
+one-stage and 512 lanes for two-stage. The record names the fork revision,
+compiler and explicit ABI; run on the host, no GPU needed.
 """
 
 from __future__ import annotations

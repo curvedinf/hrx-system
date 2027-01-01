@@ -1,0 +1,66 @@
+{
+  "date": "2027-01-01",
+  "package": "ep4loopar",
+  "default_collective_policy": {
+    "control_bytes": 2097152,
+    "stripe_bytes": 2097152,
+    "slots": 0,
+    "server_default_flags": true
+  },
+  "profiling_server_sha256": "a9995ed0c184c553a7787fa2322da2df773b7a553a33f9447d1da464e056e281",
+  "capture_jobs": [
+    "warm",
+    "decode"
+  ],
+  "job_digests": {
+    "warm": "1fea7fa03317",
+    "decode": "6b49c7b7da77"
+  },
+  "trace_ireeprof_sha256": "6ba4213ab7b4586798f539fbecc0e56125ed2cd578fb80deaef3de74e7e3a926",
+  "evidence": {
+    "aiter_collective_loom_sha256": "df569185ba352fda0462cdc521ad47117b9c99de0e01f6a026240298f7af3a85",
+    "aiter_allreduce_hip_sha256": "dfbe05a031a4b145ad3e2505c1a7ad01e9e7cd825ca96655d3ac4e49a3b2aead",
+    "aiter_allreduce_1stage_sha256": "b0f92ef6e2d33ac9f3c88cbd509a3dc68f81a7efbff500211c0440ffd128ee51",
+    "aiter_allreduce_2stage_sha256": "5779c384e06a3556eabfb474f063ddb132525735e052a75a2b88fb550f51ebf6",
+    "loom_serve_sha256": "a9995ed0c184c553a7787fa2322da2df773b7a553a33f9447d1da464e056e281"
+  },
+  "dispatch_events": {
+    "aiter_allreduce_1stage_f32_w4": {
+      "count": 4352,
+      "min_us": 10.24,
+      "p25_us": 15.36,
+      "median_us": 18.4,
+      "p75_us": 24.96,
+      "p90_us": 36.32,
+      "mean_us": 23.3,
+      "workgroup_count": [
+        1,
+        1,
+        1
+      ],
+      "workgroup_size": [
+        1024,
+        1,
+        1
+      ]
+    },
+    "aiter_allreduce_2stage_f32_w4": {
+      "count": 1024,
+      "min_us": 23.68,
+      "p25_us": 72.64,
+      "median_us": 77.28,
+      "p75_us": 165.6,
+      "p90_us": 698.4,
+      "workgroup_count_histogram": {
+        "16": 912,
+        "12": 112
+      },
+      "workgroup_size": [
+        512,
+        1,
+        1
+      ],
+      "note": "mean is dominated by occasional multi-millisecond rank waits and is not used for qualification"
+    }
+  }
+}
