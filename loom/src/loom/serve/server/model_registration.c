@@ -1134,6 +1134,10 @@ static iree_status_t loom_serve_text_registration_create(
       .tokenizer_path = text->tokenizer,
       .row_count = text->rows,
       .reusable_stage_workspace = options->reusable_stage_workspace,
+      .decode_batch_size =
+          options->decode_batch_size > 0
+              ? (iree_host_size_t)options->decode_batch_size
+              : 0,
       .checkpoint_capacity = text->checkpoint_capacity,
       .cache = {.target_bytes = text->cache_target_bytes == IREE_HOST_SIZE_MAX
                                     ? loom_serve_text_cache_default_target(

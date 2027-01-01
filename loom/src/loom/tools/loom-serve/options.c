@@ -41,6 +41,10 @@ IREE_FLAG(int32_t, workers, 8,
 IREE_FLAG(bool, reuse_stage_workspace, false,
           "Reuse one persistent command workspace across serialized text "
           "stages instead of allocating transient workspace per execution.");
+IREE_FLAG(int32_t, decode_batch_size, 0,
+          "Maximum row-1 decode tokens chained on device per host invocation. "
+          "Zero or one disables; values 2..15 require a package built with "
+          "the decode batch update stage.");
 IREE_FLAG(string, devices, "",
           "Machine JSON with named devices and explicit storage pools. "
           "Mutually exclusive "
@@ -124,6 +128,10 @@ iree_status_t loom_serve_host_create_from_flags(
 
 bool loom_serve_reusable_stage_workspace_from_flags(void) {
   return FLAG_reuse_stage_workspace;
+}
+
+int32_t loom_serve_decode_batch_size_from_flags(void) {
+  return FLAG_decode_batch_size;
 }
 
 static iree_status_t loom_serve_device_configuration_initialize_options_impl(

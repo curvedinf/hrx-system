@@ -202,8 +202,15 @@ static void loom_serve_text_epoch_prepare_first(
         options->model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
         (!prefill || scheduled[i].token_count == input->input_count);
     positions[i] = input->position;
+    uint32_t decode_batch_limit = 0;
     if (!prefill) {
       decode_tokens[i] = input->token;
+      if (!options->draft_depth && select && !input->ignore_eos &&
+          input->output_count > 1) {
+        decode_batch_limit =
+            (uint32_t)iree_min(input->output_count,
+                               (iree_host_size_t)15);
+      }
       if (options->draft_depth && scheduled[i].token_count == width) {
         ++proposal_count;
         output_limits[i] =
@@ -216,6 +223,7 @@ static void loom_serve_text_epoch_prepare_first(
         .token_ids = prefill ? input->input_tokens : &decode_tokens[i],
         .flags = (select ? LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT : 0) |
                  (output_limits[i] ? LOOM_SERVICE_TEXT_SPAN_FLAG_PROPOSE : 0),
+        .decode_batch_limit = decode_batch_limit,
         .input_offset = prefill ? input->input_offset : 0,
         .media = prefill ? input->media : NULL,
     };

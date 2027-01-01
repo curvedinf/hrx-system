@@ -23,6 +23,8 @@ typedef struct loom_serve_model_registration_options_t {
   iree_duration_t heartbeat_interval;
   // Reuse one persistent command workspace across serialized text stages.
   bool reusable_stage_workspace;
+  // Maximum device-chained decode tokens per host invocation; 0 disables.
+  int32_t decode_batch_size;
   // Optional trusted host observation of settled request failures.
   loom_service_request_diagnostic_sink_t diagnostic_sink;
 } loom_serve_model_registration_options_t;

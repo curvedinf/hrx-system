@@ -190,6 +190,31 @@ static iree_status_t loom_serve_text_load_prepare(
       model->host_allocator, stage_count, sizeof(*model->stages),
       (void**)&model->stages));
   model->stage_count = stage_count;
+  if (model->decode_batch_size >= 2) {
+    if (!model->source.packed_rows) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "decode batch chaining requires a packed-row source");
+    }
+    const iree_host_size_t state_length =
+        iree_vm_buffer_length(model->source.control_state);
+    if (state_length < 68) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "decode batch chaining requires a source decode advance stage");
+    }
+    iree_const_byte_span_t stage_bytes = iree_const_byte_span_empty();
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
+        model->source.control_state, 64, sizeof(uint32_t), &stage_bytes));
+    const int32_t advance_stage =
+        (int32_t)iree_unaligned_load_le_u32(stage_bytes.data);
+    if (advance_stage <= 0 || (iree_host_size_t)advance_stage >= stage_count) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "decode batch chaining requires a package providing the device "
+          "decode advance stage");
+    }
+  }
   return iree_ok_status();
 }
 
@@ -464,6 +489,7 @@ iree_status_t loom_serve_text_load_allocate(
       (options->checkpoint_capacity && !pooled) ||
       (options->cache_reservation_limit_bytes && !pooled) ||
       (options->pool_capacity && options->cache_limit_bytes) ||
+      options->decode_batch_size > 15 ||
       (pooled && !options->span_capacity)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -500,6 +526,7 @@ iree_status_t loom_serve_text_load_allocate(
     model->transfer = loom_runtime_device_transfer_queue(device);
     model->row_count = options->row_count;
     model->draft_depth = options->draft_depth;
+    model->decode_batch_size = options->decode_batch_size;
     model->command_mode = loom_runtime_device_command_mode(device);
     loom_serve_text_state_initialize(options, host_allocator, &model->state);
     load->host = loom_runtime_device_host(device);
@@ -1375,6 +1402,12 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       iree_min(width * epoch_count, LOOM_SERVICE_TEXT_MAX_EPOCH_OUTPUTS);
   bool proposes = false;
   bool has_media_input = false;
+  const bool batch_eligible_epoch =
+      model->decode_batch_size >= 2 && model->draft_depth == 0 &&
+      model->source.packed_rows &&
+      model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE && span_count == 1 &&
+      !output_limits && !continuation && !has_verification_stops;
+  int32_t decode_batch_steps = 0;
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     const loom_serve_text_span_t* span = &spans[i];
     if ((encodes && (span->flags || span->media)) ||
@@ -1422,15 +1455,43 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       }
     }
     const uint32_t credit = output_limits ? output_limits[i] : 0;
+    uint32_t grant_known_limit = credit ? 0 : (uint32_t)span->token_count;
+    uint32_t grant_output_limit =
+        credit ? (uint32_t)iree_min(credit, width)
+               : iree_any_bit_set(span->flags,
+                                  LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT);
+    uint32_t span_extent = (uint32_t)span->token_count;
+    if (batch_eligible_epoch && i == 0 && !span->media &&
+        span->flags == LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT &&
+        span->token_count == 1 && span->decode_batch_limit >= 2) {
+      loom_serve_text_row_t* row = model->rows[span->row_index];
+      const iree_host_size_t remaining_context =
+          model->context_capacity - row->state->position;
+      iree_host_size_t steps = iree_min(
+          model->decode_batch_size, (iree_host_size_t)span->decode_batch_limit);
+      steps = iree_min(steps, remaining_context);
+      steps = iree_min(steps, (iree_host_size_t)15);
+      if (row->state->reserved_extent) {
+        if (row->state->position >= row->state->reserved_extent) {
+          steps = 0;
+        } else {
+          steps = iree_min(
+              steps, row->state->reserved_extent - row->state->position);
+        }
+      }
+      if (row->has_prediction && !row->transfer.progress[7] && steps >= 2) {
+        decode_batch_steps = (int32_t)steps;
+        span_extent = (uint32_t)steps;
+        grant_known_limit = (uint32_t)span->token_count;
+        grant_output_limit = (uint32_t)steps;
+      }
+    }
     model->invocation.grants[i] = (loom_serve_text_epoch_grant_t){
         .row_index = (uint32_t)span->row_index,
-        .known_limit = credit ? 0 : (uint32_t)span->token_count,
-        .output_limit =
-            credit ? (uint32_t)iree_min(credit, width)
-                   : iree_any_bit_set(span->flags,
-                                      LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT),
+        .known_limit = grant_known_limit,
+        .output_limit = grant_output_limit,
     };
-    extents[i] = (uint32_t)span->token_count;
+    extents[i] = span_extent;
     model->rows[span->row_index]->planning.first = i;
     token_count += span->token_count;
     proposes |= generates;
@@ -1589,6 +1650,12 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
         continuation->spans, continuation->output_limits, next_indices,
         span_count, input_count);
   }
+  if (decode_batch_steps > 1) {
+    uint8_t* record = model->control.host.bytes[TEXT_HOST_PLAN].data;
+    iree_unaligned_store_le_u32(
+        record + TEXT_PLAN_FIELD_OUTPUT_LIMIT * sizeof(uint32_t),
+        (uint32_t)decode_batch_steps);
+  }
   loom_serve_text_capture_t* capture = NULL;
   if (encodes) {
     status = loom_serve_text_control_capture(
@@ -1739,6 +1806,8 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       model->state.draft.row_table,
       model->state.draft.next_results,
   };
+  const int32_t epoch_output_count =
+      decode_batch_steps > 1 ? decode_batch_steps : output_count;
   iree_vm_variant_t arguments[11 + IREE_ARRAYSIZE(buffers)] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&model->source.vm_types,
                                                model->source.control_state),
@@ -1746,7 +1815,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       iree_vm_variant_from_i32(proposes),
       iree_vm_variant_from_i32(output_limits != NULL),
       iree_vm_variant_from_i32((int32_t)span_count),
-      iree_vm_variant_from_i32(output_count),
+      iree_vm_variant_from_i32(epoch_output_count),
       iree_vm_variant_from_i32(continuation_operand),
       iree_vm_variant_from_i32(next.workload),
       iree_vm_variant_from_i32(continued_speculative),

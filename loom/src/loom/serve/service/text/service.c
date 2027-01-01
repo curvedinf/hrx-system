@@ -518,6 +518,9 @@ static bool loom_serve_text_prepare_epoch_rows(
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
         .pause_drafts =
             session->request.completed.draft_feedback.remaining != 0,
+        .ignore_eos = iree_any_bit_set(
+            session->request.chat.flags,
+            LOOM_SERVE_TEXT_REQUEST_FLAG_IGNORE_EOS),
     };
   }
   return has_prefill;

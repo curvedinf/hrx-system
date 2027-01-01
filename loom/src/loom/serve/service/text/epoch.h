@@ -66,6 +66,8 @@ typedef struct loom_serve_text_epoch_row_t {
   // Ordinary decode is paying down a pause after consecutive draft misses.
   // A device-fed second verifier must respect the same decision.
   bool pause_drafts;
+  // The request treats the model EOS as ordinary output and continues.
+  bool ignore_eos;
 } loom_serve_text_epoch_row_t;
 
 // Immutable publication-group admission produced before scheduling policy

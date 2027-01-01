@@ -79,6 +79,8 @@ struct loom_serve_text_model_t {
   iree_host_size_t context_capacity;
   // Proposed tokens after each known anchor; zero disables drafting.
   iree_host_size_t draft_depth;
+  // Maximum device-chained row-1 decode tokens per host invocation.
+  iree_host_size_t decode_batch_size;
   // Number of published retained-state handles.
   iree_host_size_t row_count;
   // Owned identity directory; handle addresses never depend on this allocation.

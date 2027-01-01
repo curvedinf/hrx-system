@@ -89,6 +89,42 @@ TEST(TextEpochTest, KnownInputsAndDecodePreserveRowIdentityAndPhase) {
   EXPECT_TRUE(epoch.prefill[2]);
 }
 
+TEST(TextEpochTest, DecodeBatchLimitFollowsRemainingCreditAndPolicy) {
+  const loom_serve_text_epoch_options_t options = {
+      .context_capacity = 64,
+      .chunk_size = 8,
+      .continuation_epochs = 1,
+      .token_capacity = 16,
+      .span_capacity = 2,
+  };
+  const loom_serve_text_epoch_row_t rows[] = {
+      {.output_count = 24, .position = 5, .token = 7},
+      {.output_count = 24, .position = 5, .token = 8, .ignore_eos = true},
+  };
+  const loom_serve_packed_span_t scheduled[] = {{1, 3}, {0, 2}};
+  const loom_serve_packing_plan_t plan = {.span_count = 2, .token_count = 5};
+  Epoch epoch(2);
+  loom_serve_text_continuation_t continuation;
+  loom_serve_text_epoch_prepare(&options, rows, 2, &plan, scheduled, &epoch,
+                                &continuation);
+  EXPECT_EQ(epoch.spans[0].decode_batch_limit, 15u);
+  EXPECT_EQ(epoch.spans[1].decode_batch_limit, 0u);
+  EXPECT_EQ(epoch.spans[0].flags, kSelect);
+  EXPECT_EQ(epoch.spans[1].flags, kSelect);
+
+  loom_serve_text_epoch_options_t draft_options = options;
+  draft_options.draft_depth = 1;
+  const loom_serve_text_epoch_row_t low_credit[] = {
+      {.output_count = 1, .position = 5, .token = 7},
+  };
+  const loom_serve_packed_span_t one[] = {{0, 1}};
+  const loom_serve_packing_plan_t single = {.span_count = 1, .token_count = 1};
+  Epoch draft_epoch(1);
+  loom_serve_text_epoch_prepare(&draft_options, low_credit, 1, &single, one,
+                                &draft_epoch, &continuation);
+  EXPECT_EQ(draft_epoch.spans[0].decode_batch_limit, 0u);
+}
+
 TEST(TextEpochTest, PausedRowCannotReenterTheDeviceVerifierViaContinuation) {
   const loom_serve_text_epoch_options_t options = {
       .context_capacity = 64,

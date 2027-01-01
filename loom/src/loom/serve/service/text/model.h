@@ -148,6 +148,10 @@ typedef struct loom_serve_text_options_t {
   // queue-allocating transient workspace per execution. Does not change
   // command contents or model numerics.
   bool reusable_stage_workspace;
+  // Maximum row-1 decode tokens chained on device per host invocation. Values
+  // above one require a source package providing the decode batch advance
+  // stage; zero disables and preserves the ordinary per-token submission.
+  iree_host_size_t decode_batch_size;
   // Maximum explicitly retained endpoints; zero keeps no checkpoint reserve.
   // Requires pooled execution. Source reserves reader/writer slot headroom;
   // elastic backing commits only used ranges, fixed backing reserves it all.
@@ -202,6 +206,9 @@ typedef struct loom_serve_text_span_t {
   const int32_t* token_ids;
   // Output selection and optional device proposal generation for this span.
   loom_serve_text_span_flags_t flags;
+  // Maximum outputs the service permits this ordinary decode span to chain on
+  // device without an intervening host publication. Zero or one disables.
+  uint32_t decode_batch_limit;
   // Absolute first input in the owning request's prepared token array.
   iree_host_size_t input_offset;
   // Borrowed projected request media, or NULL for ordinary text/decode input.
