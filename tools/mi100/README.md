@@ -2640,6 +2640,22 @@ ms of the 304.750 ms prefill busy graph and 1.028 ms of the 14.079 ms decode
 graph per rank submission, while the packed consumer costs 13.947 ms /
 1.719 ms.
 
+A paired kernel profile of `ep4loop` and `ep4fl` with the same profiling
+server binary and request sequence is recorded in
+[`results/2027-01-01-fused-latent-kernel-profile.json`](results/2027-01-01-fused-latent-kernel-profile.json)
+and its CSV. In the 2526-dispatch prefill graph, per-rank busy time is
+285.413 ms baseline and 304.750 ms candidate: `llm.collective.allreduce_large`
+falls from 94.673 ms (188 calls) to 78.601 ms (160 calls), `llm.mistral5.rms_rows`
+falls from 0.267 ms to 0, and the candidate adds the h768 fused kernel at
+19.281 ms (28 calls), packed MT=2 at 13.947 ms (28 calls), scale derivation
+at 0.666 ms, and scale cast at 0.188 ms; `aiter_q8_gemm_gfx908` falls from
+38.292 ms (304 calls) to 36.460 ms (276 calls). In the 1126-dispatch decode
+graph, per-rank busy time is 11.624 ms baseline and 14.079 ms candidate:
+`llm.collective.allreduce` falls from 1.368 ms (68 calls) to 0.830 ms (40
+calls), `llm.mistral5.rms_rows` falls from 0.172 ms to 0, and the candidate
+adds the h768 fused kernel at 1.028 ms (28 calls), packed MT=1 at 1.719 ms,
+scale derivation at 0.498 ms, and scale cast at 0.134 ms.
+
 The thermally settled single-pass `AB` gate against `ep4loop` is recorded in
 [`results/2027-01-01-fused-latent-aiter-ep4loop.json`](results/2027-01-01-fused-latent-aiter-ep4loop.json):
 all output digests changed and all five throughput metrics were lower in
