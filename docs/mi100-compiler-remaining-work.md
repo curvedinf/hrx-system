@@ -2033,7 +2033,11 @@ cancel and reuse a resident decode session. Implementing it requires new
 runtime, compiler and serving interfaces rather than another scheduling pass
 over the current command program; the opt-in region scheduler adds only
 compile-time whole-region pair selection on the existing host-issued dispatch
-list.
+list. Reusable decode schedules across compatible requests are also open:
+compiled executables and code objects are cached per stage, but each decode
+step re-encodes control/plan metadata and submits a fresh finite command
+invocation with a freshly placed transient workspace; no device-side
+schedule/descriptor table or reusable launch batch is retained.
 
 - [ ] Complete region dependency DAG.
 - [ ] Intermediate lifetime analysis.
