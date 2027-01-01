@@ -1,0 +1,227 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "package": "ep4loop",
+  "server_sha256": "3fe6ae006b73a4e4fda0e831982443b763b9d68c605830f3771314576c83b5ab",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "reusable_stage_workspace": false
+    },
+    "B": {
+      "reusable_stage_workspace": true
+    }
+  },
+  "workspace_scope": "reusable workspace applied to every command stage with a transient binding",
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.14331505488724,
+      "w5_prefill_tok_s": 1710.3857630046477,
+      "w1_warmed_decode_tok_s": 68.20183688451793,
+      "shared_prefix_prefill_tok_s": 1551.006800032806,
+      "shared_prefix_decode_tok_s": 67.56053821697535
+    },
+    "001-B": {
+      "w5_decode_tok_s": 72.05566879407922,
+      "w5_prefill_tok_s": 1701.5031074245853,
+      "w1_warmed_decode_tok_s": 68.6273679732029,
+      "shared_prefix_prefill_tok_s": 1545.6459302324145,
+      "shared_prefix_decode_tok_s": 67.97559419692044
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.9987851090466063,
+      "w5_prefill_tok_s": 0.9948066361564785,
+      "w1_warmed_decode_tok_s": 1.006239290730622,
+      "shared_prefix_prefill_tok_s": 0.9965436194088394,
+      "shared_prefix_decode_tok_s": 1.0061434676350878
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        72.05566879407922,
+        72.14331505488724,
+        0.9987851090466063
+      ],
+      [
+        "w5_prefill_tok_s",
+        1701.5031074245853,
+        1710.3857630046477,
+        0.9948066361564785
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1545.6459302324145,
+        1551.006800032806,
+        0.9965436194088394
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 36.1635675127618,
+    "001-B": 36.00947335688397
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351588150692,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 352920764053,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 352175858763,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351510045759,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351254434348,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350833709270,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350714278581,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 350619040226,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "strict_passed": false,
+  "rejected_reason": "The strict AB gate rejected the all-stage reusable-workspace candidate. All output digests matched bitwise, but three measurements were 0.12%-0.52% below control (w5 decode 0.9988, w5 prefill 0.9948, shared-prefix prefill 0.9965) while warmed decode and shared-prefix decode improved 0.62%/0.61%; the default remains per-execution transient workspace.",
+  "implementation": {
+    "execution_api": "loom_runtime_execution_alloca_persistent (storage scope)",
+    "module_option": "loom_runtime_module_options_t.reusable_workspace",
+    "stage_eligibility": "loom_runtime_stage_t.reusable_workspace",
+    "serving_option": "--reuse_stage_workspace applied to all command stages",
+    "persistent_workspace_reuse_test": "//loom/src/loom/tooling/target/amdgpu/serve:control_test PersistentWorkspaceReusesOneAllocation passed (2 parameterizations)",
+    "workspace_test": "//loom/src/loom/runtime/execution:workspace_test passed"
+  }
+}

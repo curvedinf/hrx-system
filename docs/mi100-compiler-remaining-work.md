@@ -110,6 +110,14 @@ untouched placeholders:
   five metrics regressed (0.9899/0.9967/0.9876/0.9965/0.9841), so the strict
   gate rejected it
   (`../tools/mi100/results/2027-01-01-region-schedule-ep4loop.{json,csv}`).
+  An opt-in persistent command-stage workspace
+  (`loom_runtime_execution_alloca_persistent` plus
+  `--reuse_stage_workspace`) was also implemented and tested. It matched
+  every digest in two single-pass gates but was rejected on throughput in
+  both scopes: all command stages
+  (`../tools/mi100/results/2027-01-01-reusable-workspace-all-stages.{json,csv}`)
+  and row-1 decode stages only
+  (`../tools/mi100/results/2027-01-01-reusable-decode-workspace.{json,csv}`).
   Persistent GPU execution and the complete region DAG/lifetime planner
   remain open items below.
 
@@ -2012,17 +2020,17 @@ scans complete transparent dispatch regions and solves non-overlapping
 weighted intervals there, but the full dependency graph, lifetime/memory
 planning and persistent execution remain open.
 
-Persistent decode execution is not implemented. The served decode step is
-host-issued per token: `loom_serve_text_submit_step` in
-`loom/src/loom/serve/service/text/model.c` invokes the control VM `step`
-function, which encodes the epoch and plan and runs the compiled
-`loom_port.model.decode_model` command program (1,098 host-issued
-`dispatch_direct` launches after the exact GDP span-loop change), then
-downloads the token and progress through `loom_runtime_execution_feedback`.
-No kernel stays resident between tokens and no device-side control loop
-consumes the next step's metadata. A persistent decode executor therefore
-needs an explicit persistent-dispatch contract that does not exist in the
-current compiler/runtime ABI: a device-resident worker and device-visible
+Persistent decode execution is not implemented. Served decode work is
+host-issued per token: the text service re-encodes epoch/plan metadata,
+uploads it, and invokes the control VM entry (`step` for isolated rows or
+`epoch` for packed rows), which runs the pre-recorded command buffer
+(`loom_port.model.decode_model` rows=1, 1,098 host-issued `dispatch_direct`
+launches after the exact GDP span-loop change), then downloads the token and
+progress through `loom_runtime_execution_feedback`. No kernel stays resident
+between tokens and no device-side control loop consumes the next step's
+metadata. A persistent decode executor therefore needs an explicit
+persistent-dispatch contract that does not exist in the current
+compiler/runtime ABI: a device-resident worker and device-visible
 launch/metadata tables (command programs currently lower to a finite
 host-enqueued dispatch list, and workgroup grids and launch scalar arguments
 are specialization-time constants, not device-read descriptors), persistent
@@ -2033,11 +2041,23 @@ cancel and reuse a resident decode session. Implementing it requires new
 runtime, compiler and serving interfaces rather than another scheduling pass
 over the current command program; the opt-in region scheduler adds only
 compile-time whole-region pair selection on the existing host-issued dispatch
-list. Reusable decode schedules across compatible requests are also open:
+list.
+
+Reusable decode schedules across compatible requests are also open:
 compiled executables and code objects are cached per stage, but each decode
-step re-encodes control/plan metadata and submits a fresh finite command
-invocation with a freshly placed transient workspace; no device-side
-schedule/descriptor table or reusable launch batch is retained.
+step still re-encodes control/plan metadata and submits a fresh finite command
+invocation. The opt-in `--reuse_stage_workspace` path now keeps one persistent
+workspace allocation per serialized module instead of interleaving queue
+allocation/deallocation operations around each execute; row-1 decode stages
+can be selected while prefill keeps transient scratch. Its focused
+`control_test` checks that the second stage invocation advances the timeline
+by only one execute with no second allocation, and the full GPU control test
+suite passes. The strict served `AB` gates matched every digest but rejected
+both the all-stage and decode-only scopes on throughput (see the two
+`2027-01-01-reusable-*` records under `tools/mi100/results/`), so the default
+remains per-execution transient workspace. No device-side schedule/descriptor
+table, resident worker, or reusable multi-step launch batch is retained; that
+device-resident part remains open.
 
 - [ ] Complete region dependency DAG.
 - [ ] Intermediate lifetime analysis.
@@ -2057,7 +2077,11 @@ schedule/descriptor table or reusable launch batch is retained.
 **Status — Partial, critical**
 
 Command-buffer replay and independent dispatch grouping exist. The tested
-overlap configuration regressed and remains opt-in.
+overlap configuration regressed and remains opt-in. An opt-in persistent
+command-stage workspace (`--reuse_stage_workspace`) removes per-execution
+workspace allocation/deallocation for selected stages but was rejected by the
+strict gate on throughput; device-resident persistent execution and reusable
+multi-step decode schedules remain open.
 
 - [ ] More aggressive command graph consolidation.
 - [ ] Reusable execution schedules across compatible requests.

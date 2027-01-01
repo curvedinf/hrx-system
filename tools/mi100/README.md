@@ -1993,6 +1993,50 @@ was obtained in this pass; the remaining launches are dominated by
 data-dependent counts and independent GDP/attention/expert groups that the
 current horizontal/vertical rules cannot merge.
 
+### Reusable persistent command-stage workspace (opt-in, rejected)
+
+`loom_runtime_execution_alloca_persistent` allocates from the shared
+workspace pool into the execution's storage scope, and
+`loom_runtime_module_options_t.reusable_workspace` lets a serialized module
+keep one persistent workspace allocation instead of enqueuing an
+allocation/deallocation around every command-stage execute. A stage opts in
+through `loom_runtime_stage_t.reusable_workspace`; the text service marks
+preparation stages with `tag == 1` (row-1 decode) and leaves prefill stages on
+the transient path. The serving flag `--reuse_stage_workspace` enables the
+module policy and defaults to false. The recorded command buffer and all
+model math are unchanged, so the path is bitwise-preserving.
+
+The focused GPU test
+`//loom/src/loom/tooling/target/amdgpu/serve:control_test`
+`PersistentWorkspaceReusesOneAllocation` passes in both recording-policy
+parameterizations (first call allocates the persistent workspace, second call
+reuses it and advances the work timeline by a single execute);
+`//loom/src/loom/runtime/execution:workspace_test` also passes. The full GPU
+`control_test` target passes.
+
+Two thermally settled single-pass `AB` gates on `ep4loop` compared the
+default transient path (A) with `--reuse_stage_workspace` (B), using the same
+server binary per gate. Both matched every output digest bitwise, but both
+failed the unchanged strict gate on throughput:
+
+| Gate | Decode | Prefill | Warmed decode | Prefix prefill | Prefix decode |
+|---|---:|---:|---:|---:|---:|
+| all stages (`3fe6ae00`) | 0.9988 | 0.9948 | 1.0062 | 0.9965 | 1.0061 |
+| decode stages (`797fd720`) | 0.9956 | 0.9944 | 0.9956 | 0.9943 | 1.0002 |
+
+The all-stage record is
+[`results/2027-01-01-reusable-workspace-all-stages.json`](results/2027-01-01-reusable-workspace-all-stages.json)
+with its [run table](results/2027-01-01-reusable-workspace-all-stages.csv);
+the narrowed decode-only record is
+[`results/2027-01-01-reusable-decode-workspace.json`](results/2027-01-01-reusable-decode-workspace.json)
+with its [run table](results/2027-01-01-reusable-decode-workspace.csv).
+Because the two attempts produced mixed small decode deltas and no
+repeatable gain while prefill stayed at or slightly below control, the
+feature remains opt-in and the default remains the qualified transient
+workspace path. Device-resident persistent decode execution, device-visible
+schedule metadata and reusable multi-step decode batches remain open; see the
+Phase 17/18 checklist.
+
 ## Paged INT8 attention on gfx908
 
 The [AITER source results](results/2026-12-28-attention-source.csv)
@@ -2409,7 +2453,10 @@ only three launch-count dispatches per submission: 512-token prefill
 decode. The 512-token prefill busy time rose from 287.960 to 292.159 ms and
 decode busy time from 11.660 to 11.734 ms in that capture; job digests
 matched the baseline. The hoist is therefore reverted from `model.loom`;
-whole-region planning and persistent execution remain unimplemented.
+whole-region planning (`--launch_fusion=region`) and an opt-in persistent
+command-stage workspace (`--reuse_stage_workspace`) have since been implemented
+and rejected by the strict gate, while device-resident persistent execution and
+reusable multi-step decode schedules remain unimplemented.
 
 ### Mistral5 int8-G128 fused provider and consumer graph wiring (opt-in, rejected)
 

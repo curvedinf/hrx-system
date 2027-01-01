@@ -197,6 +197,7 @@ def run(
     slots=0,
     phase_select=False,
     owner_ordinal=0,
+    extra_flags=(),
 ):
     directory.mkdir()
     settle = getattr(args, "settle_temperature_c", None)
@@ -223,12 +224,14 @@ def run(
             control_bytes, stripe_bytes, slots, phase_select, owner_ordinal
         )
     )
+    cmd.extend(extra_flags)
     cmd.extend("--model=" + str(path) for path in models)
     report = {
         "mode": mode,
         "server_sha256": digest(server_path),
         "command": cmd,
         "settle_temperature_c": settle,
+        "extra_flags": list(extra_flags),
     }
     with (directory / "serve.log").open("wb") as log:
         server = subprocess.Popen(
