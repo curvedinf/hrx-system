@@ -93,6 +93,12 @@ class AiterKvCacheG128CodeObjectTest(unittest.TestCase):
         )
         self.assertIn("eq(%head_dim, 256)", self.provider)
         self.assertIn("eq(%half, 272)", self.provider)
+        self.assertIn("%cache_origin: offset", self.provider)
+        self.assertIn("%cache_bytes: index", self.provider)
+        self.assertIn(
+            "buffer.view %cache[%cache_origin] : buffer -> view<[%cache_bytes]xi8>",
+            self.provider,
+        )
         self.assertIn("workgroups(%tokens, %heads, %groups)", self.provider)
         self.assertIn("workgroup_size(%threads, %one, %one)", self.provider)
 
