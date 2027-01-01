@@ -1940,6 +1940,27 @@ dispatches and 120 collective calls (188 to 68) as recorded in the
 [dispatch structure](results/2026-12-30-aiter64-dispatch-structure.json).
 The provider therefore remains opt-in, not a qualified default.
 
+The provider is not compiled into `model.loombc`; a served package must list
+`aiter_collective.loom` in `definition.sources` and declare both all-reduce
+code objects. Without that, the model compiles with the Loom reference
+kernels, which is why the earlier `ep4fl` profile still showed
+`llm.collective.allreduce_large` and `llm.collective.allreduce`. Adding the
+provider source and both code objects to `ep4flar` selects
+`aiter_allreduce_2stage_f32_w4` for prefill (160 calls, 76.705 ms total,
+479.41 µs mean in the 2,526-dispatch graph) and
+`aiter_allreduce_1stage_f32_w4` for decode (40 calls, 1.008 ms total,
+25.21 µs mean in the 1,126-dispatch graph); the profile record is
+[`results/2027-01-01-fused-latent-aiter-allreduce-profile.json`](results/2027-01-01-fused-latent-aiter-allreduce-profile.json).
+A strict single-pass AB of `ep4loop` against `ep4loopar` (AITER all-reduce
+alone, 16 MiB arena) matched every output digest bitwise but absolute
+throughput was lower on all five metrics: `w5_decode_tok_s` 71.5029 to
+70.1713 tok/s, `w5_prefill_tok_s` 1710.9827 to 1705.5843 tok/s,
+`w1_warmed_decode_tok_s` 68.2128 to 66.9740 tok/s,
+`shared_prefix_prefill_tok_s` 1553.8572 to 1551.4536 tok/s, and
+`shared_prefix_decode_tok_s` 67.3184 to 66.2368 tok/s
+([`results/2027-01-01-aiter-allreduce-ep4loop.json`](results/2027-01-01-aiter-allreduce-ep4loop.json)).
+The strict gate therefore rejects the provider and keeps it opt-in.
+
 The placed prefill capture also exposes the remaining rank/clock imbalance.
 One rank took 267 ms of non-collective time against 239 to 241 ms on the
 other three and therefore waited 31 ms in collective time against 59 to

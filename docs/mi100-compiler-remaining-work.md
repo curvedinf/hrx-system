@@ -1618,7 +1618,20 @@ so the unified attention's adoption includes quantizing the cache.
   submission). Its single-pass served A/B against `ep4r46` returned identical
   answers but regressed every metric (strict ratios 0.9641, 0.9631, 0.9635,
   0.9648, 0.9749; `tools/mi100/results/2026-12-30-aiter64-ab.json`), so the
-  strict gate rejects it and the provider stays opt-in. Two striping widths
+  strict gate rejects it and the provider stays opt-in. The provider source
+  and code objects must be supplied in the served package's `sources` and
+  `code_objects`; otherwise the model compiles with the Loom reference
+  kernels. On the qualified `ep4loop` baseline with the 16 MiB arena,
+  `ep4loopar` selects `aiter_allreduce_2stage_f32_w4` for prefill and
+  `aiter_allreduce_1stage_f32_w4` for decode and matches every digest
+  bitwise, but its absolute throughput is lower on all five metrics
+  (`w5_decode_tok_s` 71.5029 to 70.1713 tok/s, `w5_prefill_tok_s` 1710.9827
+  to 1705.5843 tok/s, `w1_warmed_decode_tok_s` 68.2128 to 66.9740 tok/s,
+  `shared_prefix_prefill_tok_s` 1553.8572 to 1551.4536 tok/s,
+  `shared_prefix_decode_tok_s` 67.3184 to 66.2368 tok/s;
+  `../tools/mi100/results/2027-01-01-aiter-allreduce-ep4loop.{json,csv}`).
+  The provider remains opt-in; `ep4flar` profiles show the AITER kernels
+  active. Two striping widths
   were also tested for the rank/clock imbalance: 1 MiB and 8 MiB stripes
   regressed prefill by 6.7% and 4.1% respectively; both were rejected.
   Tests: `aiter_collective.loom-test`,
