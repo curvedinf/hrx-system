@@ -130,6 +130,7 @@ class AiterAllReduceTest : public ::testing::Test {
     const std::string rank_value = std::to_string(rank);
     const std::string base_value = std::to_string(arena_base);
     const std::string bytes_value = std::to_string(arena_bytes);
+    const std::string elements_value = std::to_string(shape.elements);
     const loomc_config_binding_t bindings[] = {
         {loomc_make_cstring_view("aiter.rank"),
          loomc_make_cstring_view(rank_value.c_str())},
@@ -137,6 +138,8 @@ class AiterAllReduceTest : public ::testing::Test {
          loomc_make_cstring_view(base_value.c_str())},
         {loomc_make_cstring_view("aiter.arena_bytes"),
          loomc_make_cstring_view(bytes_value.c_str())},
+        {loomc_make_cstring_view("aiter.elements"),
+         loomc_make_cstring_view(elements_value.c_str())},
     };
     const loomc_config_options_t config = {
         bindings, IREE_ARRAYSIZE(bindings), {},
@@ -472,6 +475,24 @@ TEST_F(AiterAllReduceTest, ShapesOnStripedArena) {
   RunShapes(2 * 1024 * 1024, 1, 16 * 1024 * 1024,
             {{"small", 3072, "small"}, {"large", 393216, "large"}}, true,
             2 * 1024 * 1024);
+}
+
+TEST_F(AiterAllReduceTest, MicrobenchmarkSizes) {
+  RunShapes(2 * 1024 * 1024, 1, 16 * 1024 * 1024,
+            {{"m16384", 16384, "shape"},
+             {"m16388", 16388, "shape"},
+             {"m18432", 18432, "shape"},
+             {"m24576", 24576, "shape"},
+             {"m61440", 61440, "shape"},
+             {"m122880", 122880, "shape"},
+             {"m245760", 245760, "shape"},
+             {"m393216", 393216, "shape"}},
+            false, 2 * 1024 * 1024);
+}
+
+TEST_F(AiterAllReduceTest, FullChunkStriped64MiB) {
+  RunShapes(2 * 1024 * 1024, 1, 64 * 1024 * 1024,
+            {{"full", 1572864, "full"}}, false, 8 * 1024 * 1024);
 }
 
 TEST_F(AiterAllReduceTest, FullChunkIn64MiB) {

@@ -13,6 +13,8 @@ config.def @aiter.arena_base = 0 : i64
 
 config.def @aiter.arena_bytes = 16777216 : offset
 
+config.def @aiter.elements = 393216 : index
+
 
 
 kernel.def @llm.collective.allreduce() {
@@ -47,6 +49,17 @@ command.def public target(@collective_target) @small() launch(%input: buffer, %o
   %bytes = config.get @aiter.arena_bytes : offset
   %zero = index.constant 0 : offset
   kernel.launch @llm.collective.allreduce(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
+  command.return
+}
+
+command.def public target(@collective_target) @shape() launch(%input: buffer, %output: buffer) {
+  %elements = config.get @aiter.elements : index
+  %rank = config.get @aiter.rank : index
+  %world = index.constant 4 : index
+  %base = config.get @aiter.arena_base : i64
+  %bytes = config.get @aiter.arena_bytes : offset
+  %zero = index.constant 0 : offset
+  kernel.launch @llm.collective.allreduce_large(%elements, %rank, %world, %input, %output, %base, %bytes, %zero, %zero) : (index, index, index, buffer, buffer, i64, offset, offset, offset)
   command.return
 }
 

@@ -7,11 +7,14 @@
 // csrc/include/custom_all_reduce.cuh. One compilation selects one kernel:
 //   AITER_ALLREDUCE_KERNEL=1  one-stage all-reduce with integrated staging
 //   AITER_ALLREDUCE_KERNEL=3  two-stage all-reduce with integrated staging
-// Signals live in the coherent signal tail beyond the logical arena extent:
-//   signals = arena_base + align_up(arena_bytes, 4096).
+// Two-stage signals and the one-stage generation control live at the start
+// of each rank's device-local payload stripe, in uncached VRAM so peer
+// atomics travel over XGMI instead of the PCIe-attached coherent GTT tail:
+//   rank r signal = arena_base + 2 MiB + r * (arena_bytes / 8).
+// The two-stage payload starts after a 2 KiB signal region in that stripe.
 // One-stage stages two world-sized slots in the coherent prefix at 4 KiB,
 // after the 256-byte control words used by the reference collectives, and
-// uses one 1024-lane program per rank with a rank-level generation barrier.
+// uses one 1024-lane program per rank with a VRAM generation barrier.
 // Two-stage device-local payload stripes start at 2 MiB: rank r owns
 // [2 MiB + r * (arena_bytes / 8), region end), stages its full input there
 // and puts partials immediately after the slice. With the striped 16 MiB
@@ -28,12 +31,11 @@
 
 namespace {
 
-constexpr int kMaxBlocks = 80;
+constexpr int kMaxBlocks = 16;
 constexpr int kWorld = 4;
-constexpr uint64_t kSignalAlignment = 4096;
 constexpr uint64_t kInputOffset = 2ull * 1024 * 1024;
 constexpr uint64_t kSmallDataOffset = 4096;
-constexpr uint64_t kSignalOffset = 128;
+constexpr uint64_t kSignalRegionBytes = 2048;
 
 struct alignas(128) TailControl {
   uint32_t arrive;
@@ -50,6 +52,9 @@ struct alignas(16) Pack4 {
   float value[4];
 };
 
+static_assert(sizeof(Signal) <= kSignalRegionBytes);
+static_assert(sizeof(Signal) + sizeof(TailControl) <= kSignalRegionBytes);
+
 __device__ __forceinline__ void store_release_system(uint32_t* addr,
                                                      uint32_t value) {
   __scoped_atomic_store_n(addr, value, __ATOMIC_RELEASE,
@@ -62,19 +67,44 @@ __device__ __forceinline__ void store_relaxed_system(uint32_t* addr,
                           __MEMORY_SCOPE_SYSTEM);
 }
 
+__device__ __forceinline__ uint32_t load_relaxed_system(const uint32_t* addr) {
+  return __scoped_atomic_load_n(addr, __ATOMIC_RELAXED,
+                                __MEMORY_SCOPE_SYSTEM);
+}
+
 // int8-aiter start_sync and end_sync with seq=0 (its graph-safe gfx908 legacy
 // counter path). Per-block flags advance once at start and once at end.
-template <int kRanks>
-__device__ __forceinline__ void start_sync(Signal* signals, Signal* self,
-                                           int rank) {
+__device__ __forceinline__ char* rank_region_base(uint64_t arena_base,
+                                                  uint64_t arena_bytes,
+                                                  int rank) {
+  return reinterpret_cast<char*>(arena_base + kInputOffset) +
+         static_cast<uint64_t>(rank) * (arena_bytes / 8);
+}
+
+__device__ __forceinline__ Signal* signal_region(uint64_t arena_base,
+                                                 uint64_t arena_bytes,
+                                                 int rank) {
+  return reinterpret_cast<Signal*>(rank_region_base(arena_base, arena_bytes,
+                                                    rank));
+}
+
+__device__ __forceinline__ char* rank_data(uint64_t arena_base,
+                                           uint64_t arena_bytes, int rank) {
+  return rank_region_base(arena_base, arena_bytes, rank) +
+         kSignalRegionBytes;
+}
+
+template <int kRankCount>
+__device__ __forceinline__ void start_sync(uint64_t arena_base,
+                                           uint64_t arena_bytes, int rank) {
+  Signal* self = signal_region(arena_base, arena_bytes, rank);
   const uint32_t flag = self->flag[blockIdx.x] + 1;
-  if (threadIdx.x < kRanks) {
-    Signal* peer = signals + threadIdx.x;
+  if (threadIdx.x < kRankCount) {
+    Signal* peer = signal_region(arena_base, arena_bytes, threadIdx.x);
     store_release_system(&peer->start[blockIdx.x][rank], flag);
-    while (__scoped_atomic_load_n(&self->start[blockIdx.x][threadIdx.x],
-                                  __ATOMIC_ACQUIRE,
-                                  __MEMORY_SCOPE_SYSTEM) < flag) {
+    while (load_relaxed_system(&self->start[blockIdx.x][threadIdx.x]) < flag) {
     }
+    __threadfence_system();
   }
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -82,28 +112,26 @@ __device__ __forceinline__ void start_sync(Signal* signals, Signal* self,
   }
 }
 
-template <int kRanks, bool kFinal = false>
-__device__ __forceinline__ void end_sync(Signal* signals, Signal* self,
-                                         int rank) {
+template <int kRankCount, bool kFinal = false>
+__device__ __forceinline__ void end_sync(uint64_t arena_base,
+                                         uint64_t arena_bytes, int rank) {
+  Signal* self = signal_region(arena_base, arena_bytes, rank);
   __syncthreads();
   if constexpr (!kFinal) {
     __threadfence_system();
   }
   const uint32_t flag = self->flag[blockIdx.x] + 1;
-  if (threadIdx.x < kRanks) {
-    Signal* peer = signals + threadIdx.x;
+  if (threadIdx.x < kRankCount) {
+    Signal* peer = signal_region(arena_base, arena_bytes, threadIdx.x);
     if constexpr (kFinal) {
       store_relaxed_system(&peer->end[blockIdx.x][rank], flag);
-      while (__scoped_atomic_load_n(&self->end[blockIdx.x][threadIdx.x],
-                                    __ATOMIC_RELAXED,
-                                    __MEMORY_SCOPE_SYSTEM) < flag) {
+      while (load_relaxed_system(&self->end[blockIdx.x][threadIdx.x]) < flag) {
       }
     } else {
       store_release_system(&peer->end[blockIdx.x][rank], flag);
-      while (__scoped_atomic_load_n(&self->end[blockIdx.x][threadIdx.x],
-                                    __ATOMIC_ACQUIRE,
-                                    __MEMORY_SCOPE_SYSTEM) < flag) {
+      while (load_relaxed_system(&self->end[blockIdx.x][threadIdx.x]) < flag) {
       }
+      __threadfence_system();
     }
   }
   __syncthreads();
@@ -173,25 +201,10 @@ __device__ __forceinline__ void gather_four(
   d3[i] = __builtin_bit_cast(Pack4, r3);
 }
 
-__device__ __forceinline__ char* rank_region(uint64_t arena_base,
-                                             uint64_t arena_bytes,
-                                             int rank) {
-  return reinterpret_cast<char*>(arena_base + kInputOffset) +
-         static_cast<uint64_t>(rank) * (arena_bytes / 8);
-}
-
-__device__ __forceinline__ Signal* signal_base(uint64_t arena_base,
-                                               uint64_t arena_bytes) {
-  const uint64_t offset =
-      (arena_bytes + kSignalAlignment - 1) & ~(kSignalAlignment - 1);
-  return reinterpret_cast<Signal*>(arena_base + offset + kSignalOffset);
-}
-
 __device__ __forceinline__ TailControl* tail_control(uint64_t arena_base,
                                                      uint64_t arena_bytes) {
-  const uint64_t offset =
-      (arena_bytes + kSignalAlignment - 1) & ~(kSignalAlignment - 1);
-  return reinterpret_cast<TailControl*>(arena_base + offset);
+  char* region = rank_region_base(arena_base, arena_bytes, 0);
+  return reinterpret_cast<TailControl*>(region + sizeof(Signal));
 }
 
 }  // namespace
@@ -204,13 +217,13 @@ extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_1
   const int packs = static_cast<int>(elements / 4);
   const int rank = static_cast<int>(rank_arg);
   const uint64_t slice_bytes = static_cast<uint64_t>(packs) * sizeof(Pack4);
+  // Small messages keep their world-sized slots in the coherent prefix.
+  // The shared generation in VRAM selects alternating slots so an arrival-
+  // only barrier is sufficient without a per-rank flag load/store.
   const uint64_t slot_bytes = static_cast<uint64_t>(kWorld) * slice_bytes;
-  Signal* signals = signal_base(arena_base, arena_bytes);
-  Signal* self = signals + rank;
-  // Small messages stage two contiguous world-sized slots in the coherent
-  // prefix, after the 256-byte control words used by the reference
-  // collectives. Alternating slots need only one arrival barrier per call.
-  const int slot = static_cast<int>(self->flag[0] & 1);
+  TailControl* control = tail_control(arena_base, arena_bytes);
+  const int slot = static_cast<int>(load_relaxed_system(&control->generation) &
+                                    1u);
   const uint64_t slot_base =
       kSmallDataOffset + static_cast<uint64_t>(slot) * slot_bytes;
   const uint64_t my_offset =
@@ -227,7 +240,6 @@ extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_1
   }
   __threadfence_system();
   __syncthreads();
-  TailControl* control = tail_control(arena_base, arena_bytes);
   if (tid == 0) {
     const uint32_t old = __scoped_atomic_fetch_add(
         &control->arrive, 1u, __ATOMIC_ACQ_REL, __MEMORY_SCOPE_SYSTEM);
@@ -236,17 +248,14 @@ extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_1
       __scoped_atomic_store_n(&control->generation, target,
                               __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
     }
-    while (__scoped_atomic_load_n(&control->generation, __ATOMIC_ACQUIRE,
-                                  __MEMORY_SCOPE_SYSTEM) < target) {
+    while (load_relaxed_system(&control->generation) < target) {
     }
-    self->flag[0] = static_cast<uint32_t>(self->flag[0] + 1);
   }
   __syncthreads();
   __threadfence_system();
-  const Pack4* peer0 =
-      reinterpret_cast<const Pack4*>(arena_base + slot_base);
-  const Pack4* peer1 =
-      reinterpret_cast<const Pack4*>(arena_base + slot_base + slice_bytes);
+  const Pack4* peer0 = reinterpret_cast<const Pack4*>(arena_base + slot_base);
+  const Pack4* peer1 = reinterpret_cast<const Pack4*>(
+      arena_base + slot_base + slice_bytes);
   const Pack4* peer2 = reinterpret_cast<const Pack4*>(
       arena_base + slot_base + 2 * slice_bytes);
   const Pack4* peer3 = reinterpret_cast<const Pack4*>(
@@ -274,7 +283,7 @@ extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_2
       reinterpret_cast<const char*>(input) + input_offset);
   const uint64_t slice_bytes = static_cast<uint64_t>(packs) * sizeof(Pack4);
   Pack4* my_slice = reinterpret_cast<Pack4*>(
-      rank_region(arena_base, arena_bytes, rank));
+      rank_data(arena_base, arena_bytes, rank));
   Pack4* my_tmp = reinterpret_cast<Pack4*>(
       reinterpret_cast<char*>(my_slice) + slice_bytes);
   Pack4* target = reinterpret_cast<Pack4*>(
@@ -286,24 +295,22 @@ extern "C" __global__ __launch_bounds__(AITER_THREADS, 1) void aiter_allreduce_2
   }
   __threadfence_system();
   __syncthreads();
-  Signal* signals = signal_base(arena_base, arena_bytes);
-  Signal* self = signals + rank;
   const Pack4* ptrs[kWorld];
 #pragma unroll
   for (int r = 0; r < kWorld; ++r) {
     ptrs[r] = reinterpret_cast<const Pack4*>(
-        rank_region(arena_base, arena_bytes, r));
+        rank_data(arena_base, arena_bytes, r));
   }
-  start_sync<kWorld>(signals, self, rank);
+  start_sync<kWorld>(arena_base, arena_bytes, rank);
   for (int i = start + tid; i < end; i += stride) {
     my_tmp[i - start] = packed_reduce(ptrs, i);
   }
-  end_sync<kWorld>(signals, self, rank);
+  end_sync<kWorld>(arena_base, arena_bytes, rank);
   Pack4* peers[kWorld];
 #pragma unroll
   for (int r = 0; r < kWorld; ++r) {
     peers[r] = reinterpret_cast<Pack4*>(
-        rank_region(arena_base, arena_bytes, r) + slice_bytes);
+        rank_data(arena_base, arena_bytes, r) + slice_bytes);
   }
   if (part * kWorld == packs) {
     for (int i = tid; i < part; i += stride) {
