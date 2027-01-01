@@ -66,13 +66,18 @@ untouched placeholders:
   mean/max activation KLD 3.82e-6/4.70e-6;
   `../tools/mi100/results/2027-01-01-aiter-fused-h768-qualification.json`),
   and `ep4fl` boots and serves the four-rank probe. The strict
-  `ep4loop` vs `ep4fl` AB gate rejected it on all five metrics
-  (0.8678/0.9538/0.8774/0.9571/0.8704) and digest mismatch
-  (`../tools/mi100/results/2027-01-01-fused-latent-aiter-ep4loop.{json,csv}`);
+  `ep4loop` vs `ep4fl` AB gate rejected it and the output digests changed;
+  absolute throughput was lower on all five metrics (`w5_decode_tok_s`
+  72.2569 to 62.7027 tok/s, `w5_prefill_tok_s` 1703.5834 to 1624.9542 tok/s,
+  `w1_warmed_decode_tok_s` 68.3426 to 59.9643 tok/s,
+  `shared_prefix_prefill_tok_s` 1550.7781 to 1484.1764 tok/s,
+  `shared_prefix_decode_tok_s` 68.1475 to 59.3161 tok/s;
+  `../tools/mi100/results/2027-01-01-fused-latent-aiter-ep4loop.{json,csv}`);
   the profile shows 28 fused and 28 packed calls per submission, replacing
   the 28 latent all-reduces, while the prior `int8-fused` branch's
-  `wide_residual` mode-2 bridge (`0.5422/0.6474/0.5437/0.6714/0.5453`) had
-  regressed far more. The packed provider alone was also wired on an opt-in
+  `wide_residual` mode-2 bridge had far lower absolute throughput (for
+  example 38.5857 tok/s `w5_decode_tok_s` and 1083.7179 tok/s
+  `w5_prefill_tok_s`). The packed provider alone was also wired on an opt-in
   branch (`packed-q8` at `856eb6a`) and gated as `ep4pack`: it ran 120 MT=2
   and 32 MT=1 packed GEMMs per long-prefill submission but changed w5/w1
   digests and regressed four of five metrics

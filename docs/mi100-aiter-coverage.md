@@ -249,8 +249,12 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   passes (zero code difference, 4.50e-4 max scale error, KLD 3.82e-6/4.70e-6;
   `results/2027-01-01-aiter-fused-h768-qualification.json`); `ep4fl` boots
   and executes 28 fused and 28 packed calls per submission, replacing the 28
-  latent all-reduces. The strict `ep4loop` AB gate still rejected it on all
-  five metrics (0.8678/0.9538/0.8774/0.9571/0.8704) and digest mismatch
+  latent all-reduces. The strict `ep4loop` AB gate still rejected it with
+  changed digests; absolute throughput fell from 72.2569 to 62.7027 tok/s
+  `w5_decode_tok_s`, 1703.5834 to 1624.9542 tok/s `w5_prefill_tok_s`,
+  68.3426 to 59.9643 tok/s `w1_warmed_decode_tok_s`, 1550.7781 to 1484.1764
+  tok/s `shared_prefix_prefill_tok_s`, and 68.1475 to 59.3161 tok/s
+  `shared_prefix_decode_tok_s`
   (`results/2027-01-01-fused-latent-aiter-ep4loop.json`), so it remains
   opt-in/non-default.
   A second opt-in branch (`packed-q8` at `856eb6a`) links the packed

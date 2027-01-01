@@ -2642,14 +2642,18 @@ graph per rank submission, while the packed consumer costs 13.947 ms /
 
 The thermally settled single-pass `AB` gate against `ep4loop` is recorded in
 [`results/2027-01-01-fused-latent-aiter-ep4loop.json`](results/2027-01-01-fused-latent-aiter-ep4loop.json):
-all output digests changed and all five throughput metrics regressed
-(ratios `0.9538` prefill, `0.9571` shared-prefix prefill, `0.8678` decode,
-`0.8774` warmed decode, `0.8704` shared-prefix decode). The strict gate
-rejected the candidate. The 4.2%-4.6% prefill regression is much smaller than
-the prior wide-residual bridge's 32%-46% regression, and decode's 12%-13%
-regression reflects the extra packed projection and fused-kernel latency.
-The path remains opt-in and non-default because INT8 G128 activation
-quantization is not bitwise-equivalent to the exact FP32/Q8 graph.
+all output digests changed and all five throughput metrics were lower in
+absolute terms: `w5_decode_tok_s` 72.2569 to 62.7027 tok/s,
+`w5_prefill_tok_s` 1703.5834 to 1624.9542 tok/s,
+`w1_warmed_decode_tok_s` 68.3426 to 59.9643 tok/s,
+`shared_prefix_prefill_tok_s` 1550.7781 to 1484.1764 tok/s, and
+`shared_prefix_decode_tok_s` 68.1475 to 59.3161 tok/s. The strict gate
+rejected the candidate. The lower prefill throughput is much smaller than the
+prior wide-residual bridge's 1083.7179 tok/s `w5_prefill_tok_s` and
+1026.5727 tok/s `shared_prefix_prefill_tok_s`, and the decode loss reflects
+the extra packed projection and fused-kernel latency. The path remains opt-in
+and non-default because INT8 G128 activation quantization is not
+bitwise-equivalent to the exact FP32/Q8 graph.
 
 ### Mistral5 packed Q8_0->GS128 projection graph wiring (opt-in, rejected)
 
