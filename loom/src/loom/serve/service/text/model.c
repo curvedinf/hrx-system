@@ -215,6 +215,41 @@ static iree_status_t loom_serve_text_load_prepare(
           "decode advance stage");
     }
   }
+  if (model->persistent_decode_batch_size >= 2) {
+    if (!model->source.packed_rows || model->draft_depth != 0 ||
+        model->source.mode != LOOM_SERVE_TEXT_MODE_GENERATE) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "persistent decode batches require a packed target-only "
+          "generation source");
+    }
+    const iree_host_size_t state_length =
+        iree_vm_buffer_length(model->source.control_state);
+    if (state_length < 68) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "persistent decode batches require source decode and schedule "
+          "advance stage declarations");
+    }
+    iree_const_byte_span_t stage_bytes = iree_const_byte_span_empty();
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
+        model->source.control_state, 4, sizeof(uint32_t), &stage_bytes));
+    const int32_t decode_stage =
+        (int32_t)iree_unaligned_load_le_u32(stage_bytes.data);
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
+        model->source.control_state, 64, sizeof(uint32_t), &stage_bytes));
+    const int32_t advance_stage =
+        (int32_t)iree_unaligned_load_le_u32(stage_bytes.data);
+    if (decode_stage <= 0 || (iree_host_size_t)decode_stage >= stage_count ||
+        advance_stage <= 0 || (iree_host_size_t)advance_stage >= stage_count) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "persistent decode batches require valid decode and schedule "
+          "advance stages");
+    }
+    model->persistent_decode_stage = (uint32_t)decode_stage;
+    model->persistent_advance_stage = (uint32_t)advance_stage;
+  }
   return iree_ok_status();
 }
 
@@ -361,6 +396,112 @@ static iree_status_t loom_serve_text_reserve_commands(
       (loom_runtime_workspace_plan_t){.scratch = requirement});
 }
 
+static iree_status_t loom_serve_text_load_prepare_persistent_dispatch(
+    loom_serve_text_load_t* load) {
+  loom_serve_text_model_t* model = load->model;
+  if (model->persistent_decode_batch_size < 2) {
+    return iree_ok_status();
+  }
+  if (model->persistent_decode_stage >= model->stage_count ||
+      model->persistent_advance_stage >= model->stage_count ||
+      model->persistent_decode_stage == model->persistent_advance_stage) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "persistent decode batch stage declarations are out of range");
+  }
+  const loom_serve_text_stage_t* body =
+      &model->stages[model->persistent_decode_stage];
+  const loom_serve_text_stage_t* advance =
+      &model->stages[model->persistent_advance_stage];
+  const loom_runtime_stage_t* body_binding =
+      &model->stage_bindings[model->persistent_decode_stage];
+  const loom_runtime_stage_t* advance_binding =
+      &model->stage_bindings[model->persistent_advance_stage];
+  const loom_cmd_program_t* body_program =
+      body->compiled ? loom_runtime_jit_stage_program(body->compiled) : NULL;
+  const loom_cmd_program_t* advance_program =
+      advance->compiled ? loom_runtime_jit_stage_program(advance->compiled)
+                        : NULL;
+  if (!body_program || !advance_program ||
+      body_binding->binding_count != 6 ||
+      advance_binding->binding_count != 4) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "persistent decode batches require six-binding decode and "
+        "four-binding schedule advance command stages");
+  }
+  const bool has_workspace =
+      body_binding->transient.required_byte_length != 0;
+  const uint32_t body_rebindable =
+      body_program->requirements.rebindable_binding_count;
+  if (body_rebindable != (has_workspace ? 7u : 6u) ||
+      (has_workspace &&
+       body_binding->transient.binding_index != body_binding->binding_count) ||
+      advance_program->requirements.rebindable_binding_count != 4 ||
+      advance_binding->transient.required_byte_length != 0) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "persistent decode batch stages have incompatible private storage");
+  }
+  uint32_t body_map[8] = {0};
+  for (uint32_t i = 0; i < 6; ++i) {
+    body_map[i] = i;
+  }
+  if (has_workspace) {
+    body_map[6] = 7;
+  }
+  const uint32_t advance_map[4] = {1, 4, 5, 6};
+  const iree_host_size_t binding_count = has_workspace ? 8 : 7;
+  const iree_hal_pool_reservation_request_t schedule_request =
+      iree_hal_make_pool_reservation_request(64, 64);
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca_persistent(
+      model->execution, 1, &schedule_request, &model->persistent_schedule));
+  if (has_workspace) {
+    const iree_hal_pool_reservation_request_t workspace_request =
+        iree_hal_make_pool_reservation_request(
+            body_binding->transient.required_byte_length,
+            body_binding->transient.minimum_alignment);
+    IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca_persistent(
+        model->execution, 1, &workspace_request, &model->persistent_workspace));
+  }
+  const loom_runtime_persistent_dispatch_segment_t segments[] = {
+      {
+          .stage = body->compiled,
+          .fixed_buffers = body->fixed_buffers,
+          .fixed_buffer_count = body->fixed_buffer_count,
+          .binding_map = body_map,
+          .binding_map_count = body_rebindable,
+      },
+      {
+          .stage = advance->compiled,
+          .fixed_buffers = advance->fixed_buffers,
+          .fixed_buffer_count = advance->fixed_buffer_count,
+          .binding_map = advance_map,
+          .binding_map_count = IREE_ARRAYSIZE(advance_map),
+      },
+  };
+  // Pre-record every possible effective step count so partial request tails
+  // use an exact reusable command buffer instead of executing no-op
+  // repetitions. Each count remains reusable across all requests.
+  const iree_host_size_t max_steps = model->persistent_decode_batch_size;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+      model->host_allocator, max_steps + 1,
+      sizeof(*model->persistent_dispatches),
+      (void**)&model->persistent_dispatches));
+  memset(model->persistent_dispatches, 0,
+         (max_steps + 1) * sizeof(*model->persistent_dispatches));
+  model->persistent_dispatch_count = max_steps + 1;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t steps = 2; steps <= max_steps && iree_status_is_ok(status);
+       ++steps) {
+    status = loom_runtime_jit_persistent_dispatch_create(
+        segments, IREE_ARRAYSIZE(segments), binding_count, steps,
+        iree_hal_queue_family(model->dispatch), model->command_mode,
+        model->host_allocator, &model->persistent_dispatches[steps]);
+  }
+  return status;
+}
+
 static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   loom_serve_text_model_t* model = load->model;
   iree_arena_initialize(loom_runtime_host_block_pool(
@@ -415,6 +556,7 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
       model->token_capacity, model->span_capacity, model->stage_count,
       model->stage_bindings, load->options.reusable_stage_workspace, workspace,
       model->host_allocator, &model->control));
+  IREE_RETURN_IF_ERROR(loom_serve_text_load_prepare_persistent_dispatch(load));
   iree_async_proactor_t* proactor = NULL;
   IREE_RETURN_IF_ERROR(iree_async_proactor_pool_get(
       loom_runtime_host_proactor_pool(
@@ -490,6 +632,9 @@ iree_status_t loom_serve_text_load_allocate(
       (options->cache_reservation_limit_bytes && !pooled) ||
       (options->pool_capacity && options->cache_limit_bytes) ||
       options->decode_batch_size > 15 ||
+      options->persistent_decode_batch_size > 15 ||
+      (options->decode_batch_size >= 2 &&
+       options->persistent_decode_batch_size >= 2) ||
       (pooled && !options->span_capacity)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -527,6 +672,8 @@ iree_status_t loom_serve_text_load_allocate(
     model->row_count = options->row_count;
     model->draft_depth = options->draft_depth;
     model->decode_batch_size = options->decode_batch_size;
+    model->persistent_decode_batch_size =
+        options->persistent_decode_batch_size;
     model->command_mode = loom_runtime_device_command_mode(device);
     loom_serve_text_state_initialize(options, host_allocator, &model->state);
     load->host = loom_runtime_device_host(device);
@@ -807,6 +954,13 @@ void loom_serve_text_model_retire(loom_serve_text_model_t* model,
                                                  wake, user_data);
   }
   loom_serve_text_control_unlink(&model->control);
+  for (iree_host_size_t i = 0; i < model->persistent_dispatch_count; ++i) {
+    loom_runtime_persistent_dispatch_release(
+        model->persistent_dispatches[i]);
+  }
+  iree_allocator_free(model->host_allocator, model->persistent_dispatches);
+  model->persistent_dispatches = NULL;
+  model->persistent_dispatch_count = 0;
   for (iree_host_size_t i = 0; i < model->stage_count; ++i) {
     iree_hal_command_buffer_release(model->stages[i].command);
     model->stages[i].command = NULL;
@@ -858,6 +1012,10 @@ iree_status_t loom_serve_text_model_free_retired(
   if (!iree_status_is_ok(status)) {
     return status;
   }
+  iree_hal_buffer_release(model->persistent_schedule);
+  model->persistent_schedule = NULL;
+  iree_hal_buffer_release(model->persistent_workspace);
+  model->persistent_workspace = NULL;
   for (iree_host_size_t i = 0; i < model->stage_count; ++i) {
     loom_runtime_jit_stage_free(model->stages[i].compiled);
     iree_allocator_free(model->host_allocator, model->stages[i].fixed_buffers);
@@ -1338,6 +1496,89 @@ static void loom_serve_text_write_verification_stops(
   }
 }
 
+static iree_status_t loom_serve_text_model_submit_persistent_decode(
+    loom_serve_text_model_t* model, iree_hal_buffer_t* device_input,
+    int32_t steps, uint64_t* out_completion) {
+  if (!model->persistent_dispatches || steps < 2 ||
+      (iree_host_size_t)steps >= model->persistent_dispatch_count ||
+      !model->persistent_dispatches[steps] || !model->persistent_schedule ||
+      device_input == NULL) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "persistent decode batch is not prepared");
+  }
+  const loom_runtime_persistent_dispatch_t* dispatch =
+      model->persistent_dispatches[steps];
+  const int32_t schedule_words[4] = {steps, 0, 1, 0};
+  const iree_hal_transfer_region_t schedule_region = {
+      .row_length = sizeof(schedule_words),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const iree_hal_transfer_operation_t schedule_upload = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
+      .upload = {.source = schedule_words,
+                 .target_buffer = model->persistent_schedule,
+                 .target_offset = 0,
+                 .region = &schedule_region},
+  };
+  uint64_t completion = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_transfer(
+      model->execution, 1, &schedule_upload, &completion));
+  iree_hal_buffer_t* const buffers[] = {
+      model->state.residual,
+      model->state.epoch.buffers[1],
+      model->state.epoch.buffers[2],
+      model->state.row_arena,
+      device_input,
+      model->state.epoch.buffers[5],
+      model->persistent_schedule,
+      model->persistent_workspace,
+  };
+  const iree_host_size_t binding_count =
+      loom_runtime_persistent_dispatch_binding_count(dispatch);
+  if (binding_count != 7 && binding_count != 8) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "persistent decode dispatch has %zu bindings",
+                            binding_count);
+  }
+  if (binding_count == 8 && !model->persistent_workspace) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "persistent decode workspace is not prepared");
+  }
+  iree_hal_buffer_binding_t bindings[8] = {0};
+  for (iree_host_size_t i = 0; i < binding_count; ++i) {
+    if (!buffers[i]) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "persistent decode binding %zu is null", i);
+    }
+    bindings[i] = (iree_hal_buffer_binding_t){
+        .buffer = buffers[i],
+        .offset = 0,
+        .length = iree_hal_buffer_byte_length(buffers[i]),
+    };
+  }
+  IREE_RETURN_IF_ERROR(loom_runtime_persistent_dispatch_issue(
+      dispatch, model->execution, bindings, &completion));
+  const iree_hal_transfer_region_t feedback_region = {
+      .row_length = 16 * sizeof(int32_t),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const iree_hal_transfer_operation_t feedback = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+      .download = {
+          .source_buffer = model->state.epoch.buffers[5],
+          .source_offset = 0,
+          .target = model->control.host.bytes[TEXT_HOST_OUTPUTS].data,
+          .region = &feedback_region,
+      },
+  };
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_feedback(
+      model->execution, 1, &feedback, &completion));
+  *out_completion = completion;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_text_model_submit_epoch_impl(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
@@ -1407,7 +1648,14 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       model->source.packed_rows &&
       model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE && span_count == 1 &&
       !output_limits && !continuation && !has_verification_stops;
+  const bool persistent_batch_eligible_epoch =
+      model->persistent_decode_batch_size >= 2 &&
+      model->persistent_dispatches != NULL && model->draft_depth == 0 &&
+      model->source.packed_rows &&
+      model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE && span_count == 1 &&
+      !output_limits && !continuation && !has_verification_stops;
   int32_t decode_batch_steps = 0;
+  int32_t persistent_batch_steps = 0;
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     const loom_serve_text_span_t* span = &spans[i];
     if ((encodes && (span->flags || span->media)) ||
@@ -1481,6 +1729,32 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       }
       if (row->has_prediction && !row->transfer.progress[7] && steps >= 2) {
         decode_batch_steps = (int32_t)steps;
+        span_extent = (uint32_t)steps;
+        grant_known_limit = (uint32_t)span->token_count;
+        grant_output_limit = (uint32_t)steps;
+      }
+    }
+    if (persistent_batch_eligible_epoch && i == 0 && !span->media &&
+        span->flags == LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT &&
+        span->token_count == 1 && span->decode_batch_limit >= 2) {
+      loom_serve_text_row_t* row = model->rows[span->row_index];
+      const iree_host_size_t remaining_context =
+          model->context_capacity - row->state->position;
+      iree_host_size_t steps = iree_min(
+          model->persistent_decode_batch_size,
+          (iree_host_size_t)span->decode_batch_limit);
+      steps = iree_min(steps, remaining_context);
+      steps = iree_min(steps, (iree_host_size_t)15);
+      if (row->state->reserved_extent) {
+        if (row->state->position >= row->state->reserved_extent) {
+          steps = 0;
+        } else {
+          steps = iree_min(
+              steps, row->state->reserved_extent - row->state->position);
+        }
+      }
+      if (row->has_prediction && !row->transfer.progress[7] && steps >= 2) {
+        persistent_batch_steps = (int32_t)steps;
         span_extent = (uint32_t)steps;
         grant_known_limit = (uint32_t)span->token_count;
         grant_output_limit = (uint32_t)steps;
@@ -1650,11 +1924,13 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
         continuation->spans, continuation->output_limits, next_indices,
         span_count, input_count);
   }
-  if (decode_batch_steps > 1) {
+  const int32_t batch_steps =
+      persistent_batch_steps > 1 ? persistent_batch_steps : decode_batch_steps;
+  if (batch_steps > 1) {
     uint8_t* record = model->control.host.bytes[TEXT_HOST_PLAN].data;
     iree_unaligned_store_le_u32(
         record + TEXT_PLAN_FIELD_OUTPUT_LIMIT * sizeof(uint32_t),
-        (uint32_t)decode_batch_steps);
+        (uint32_t)batch_steps);
   }
   loom_serve_text_capture_t* capture = NULL;
   if (encodes) {
@@ -1686,7 +1962,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                       workspace);
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_publish_state_bindings(model);
-  }
+    }
 
   loom_serve_text_media_epoch_t* invocation_media = &model->invocation.media;
   const bool has_media_packet = invocation_media->plan != NULL;
@@ -1732,7 +2008,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                   ? IREE_ARRAYSIZE(encode_arguments)
                                   : IREE_ARRAYSIZE(encode_arguments) - 1),
         iree_vm_variant_span_from_array(encode_results));
-  }
+    }
   int32_t output_count = 0;
   if (iree_status_is_ok(status)) {
     status = iree_vm_i32_from_variant(encode_results[0], &output_count);
@@ -1785,7 +2061,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                     device_input};
     status = loom_serve_text_epoch_upload(model->execution, transfer_ranges,
                                           packets, targets);
-  }
+    }
   iree_vm_buffer_release(transfer_plan);
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(encode_results));
   if (iree_status_is_ok(status) && has_media_packet) {
@@ -1827,7 +2103,10 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
         &model->source.types, buffers[i]);
   }
   iree_vm_variant_t results[1] = {0};
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && persistent_batch_steps > 1) {
+    status = loom_serve_text_model_submit_persistent_decode(
+        model, device_input, persistent_batch_steps, &completion);
+  } else if (iree_status_is_ok(status)) {
     status = loom_serve_text_invoke(model, model->control.epoch_step,
                                     iree_vm_variant_span_from_array(arguments),
                                     iree_vm_variant_span_from_array(results));

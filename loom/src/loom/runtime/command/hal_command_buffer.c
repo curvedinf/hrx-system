@@ -91,10 +91,26 @@ static iree_status_t loom_cmd_program_hal_prepare_layouts(
 static iree_status_t loom_cmd_program_hal_buffer_ref(
     loom_cmd_program_buffer_ref_t ref,
     const iree_hal_buffer_binding_t* fixed_bindings,
-    iree_hal_buffer_ref_t* out_ref) {
+    const uint32_t* rebindable_map, iree_host_size_t rebindable_map_count,
+    iree_host_size_t binding_capacity, iree_hal_buffer_ref_t* out_ref) {
   if (ref.role != LOOM_CMD_PROGRAM_BUFFER_ROLE_FIXED) {
-    *out_ref = iree_hal_make_indirect_buffer_ref(
-        ref.root_index, ref.byte_offset, ref.byte_length);
+    uint32_t slot = ref.root_index;
+    if (rebindable_map) {
+      if (ref.root_index >= rebindable_map_count) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "rebindable command root %u exceeds map",
+                                ref.root_index);
+      }
+      slot = rebindable_map[ref.root_index];
+    }
+    if (slot >= binding_capacity) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "rebindable command root %u maps to invalid slot %u", ref.root_index,
+          slot);
+    }
+    *out_ref = iree_hal_make_indirect_buffer_ref(slot, ref.byte_offset,
+                                                 ref.byte_length);
     return iree_ok_status();
   }
 
@@ -198,6 +214,8 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
     const loom_cmd_program_t* program,
     const loom_cmd_program_command_t* command,
     const iree_hal_buffer_binding_t* fixed_bindings,
+    const uint32_t* rebindable_map, iree_host_size_t rebindable_map_count,
+    iree_host_size_t binding_capacity,
     const loom_cmd_program_hal_entry_t* entries,
     const loom_cmd_program_hal_layout_t* layouts,
     const loom_cmd_program_hal_scratch_t* scratch,
@@ -242,6 +260,7 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
       } else {
         status = loom_cmd_program_hal_buffer_ref(
             loom_cmd_program_hal_read_buffer_ref(cursor), fixed_bindings,
+            rebindable_map, rebindable_map_count, binding_capacity,
             &scratch->bindings[parameter->offset]);
         cursor += LOOM_CMD_PROGRAM_BUFFER_REF_SIZE;
       }
@@ -263,7 +282,8 @@ static iree_status_t loom_cmd_program_hal_record_dispatch(
           loom_cmd_program_buffer_ref_at(
               program,
               command->payload.dispatch_indirect.workgroup_count_buffer_ref),
-          fixed_bindings, &config.workgroup_count_ref);
+          fixed_bindings, rebindable_map, rebindable_map_count,
+          binding_capacity, &config.workgroup_count_ref);
       flags = IREE_HAL_DISPATCH_FLAG_INDIRECT_PARAMETERS;
     }
     // The launch facts the entry's kernel declares: a workgroup size, when the
@@ -344,6 +364,94 @@ static iree_status_t loom_cmd_program_hal_dependency(
   return iree_hal_command_buffer_barrier(command_buffer, &barrier);
 }
 
+static iree_status_t loom_cmd_program_hal_record_commands(
+    const loom_cmd_program_t* program, loom_cmd_program_command_range_t range,
+    const iree_hal_buffer_binding_t* fixed_bindings,
+    const uint32_t* rebindable_map, iree_host_size_t rebindable_map_count,
+    iree_host_size_t binding_capacity,
+    const loom_cmd_program_hal_entry_t* entries,
+    const loom_cmd_program_hal_layout_t* layouts,
+    const loom_cmd_program_hal_scratch_t* scratch,
+    iree_hal_command_buffer_t* command_buffer) {
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < range.command_count && iree_status_is_ok(status);
+       ++i) {
+    const loom_cmd_program_command_t command =
+        loom_cmd_program_command_at(program, range.first_command + i);
+    // The entry acquire already covers the first command in a selected range.
+    // Composite recording inserts a full barrier before every segment.
+    if (i && command.dependency.source) {
+      status =
+          loom_cmd_program_hal_dependency(command_buffer, command.dependency);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    switch (command.kind) {
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION:
+        break;
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP: {
+        iree_hal_buffer_ref_t target = {0};
+        status = loom_cmd_program_hal_buffer_ref(
+            loom_cmd_program_buffer_ref_at(
+                program, command.payload.timestamp.target_buffer_ref),
+            fixed_bindings, rebindable_map, rebindable_map_count,
+            binding_capacity, &target);
+        if (iree_status_is_ok(status)) {
+          // Wave dependencies order the capture and any required delivery.
+          status = iree_hal_command_buffer_timestamp(
+              command_buffer, 0, 0, target, IREE_HAL_TIMESTAMP_FLAG_NONE);
+        }
+        break;
+      }
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_FILL: {
+        iree_hal_buffer_ref_t target = {0};
+        status = loom_cmd_program_hal_buffer_ref(
+            loom_cmd_program_buffer_ref_at(
+                program, command.payload.fill.target_buffer_ref),
+            fixed_bindings, rebindable_map, rebindable_map_count,
+            binding_capacity, &target);
+        uint8_t pattern[4];
+        iree_unaligned_store_le_u32(pattern, command.payload.fill.pattern);
+        if (iree_status_is_ok(status)) {
+          status = iree_hal_command_buffer_fill_buffer_linear(
+              command_buffer, target, pattern,
+              command.payload.fill.pattern_length, IREE_HAL_FILL_FLAG_NONE);
+        }
+        break;
+      }
+      case LOOM_CMD_PROGRAM_COMMAND_KIND_COPY: {
+        iree_hal_buffer_ref_t source = {0};
+        iree_hal_buffer_ref_t target = {0};
+        status = loom_cmd_program_hal_buffer_ref(
+            loom_cmd_program_buffer_ref_at(
+                program, command.payload.copy.source_buffer_ref),
+            fixed_bindings, rebindable_map, rebindable_map_count,
+            binding_capacity, &source);
+        if (iree_status_is_ok(status)) {
+          status = loom_cmd_program_hal_buffer_ref(
+              loom_cmd_program_buffer_ref_at(
+                  program, command.payload.copy.target_buffer_ref),
+              fixed_bindings, rebindable_map, rebindable_map_count,
+              binding_capacity, &target);
+        }
+        if (iree_status_is_ok(status)) {
+          status = iree_hal_command_buffer_copy_buffer_linear(
+              command_buffer, source, target, IREE_HAL_COPY_FLAG_NONE);
+        }
+        break;
+      }
+      default:
+        status = loom_cmd_program_hal_record_dispatch(
+            program, &command, fixed_bindings, rebindable_map,
+            rebindable_map_count, binding_capacity, entries, layouts, scratch,
+            command_buffer);
+        break;
+    }
+  }
+  return status;
+}
+
 static iree_status_t loom_cmd_program_hal_record(
     const loom_cmd_program_t* program, loom_cmd_program_command_range_t range,
     const iree_hal_buffer_binding_t* fixed_bindings,
@@ -365,76 +473,10 @@ static iree_status_t loom_cmd_program_hal_record(
   };
   IREE_RETURN_IF_ERROR(
       iree_hal_command_buffer_barrier(command_buffer, &acquire));
-  iree_status_t status = iree_ok_status();
-  for (uint32_t i = 0; i < range.command_count && iree_status_is_ok(status);
-       ++i) {
-    const loom_cmd_program_command_t command =
-        loom_cmd_program_command_at(program, range.first_command + i);
-    // The entry acquire already covers the first command in a selected range.
-    if (i && command.dependency.source) {
-      status =
-          loom_cmd_program_hal_dependency(command_buffer, command.dependency);
-      if (!iree_status_is_ok(status)) {
-        break;
-      }
-    }
-    switch (command.kind) {
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_BARRIER_EXECUTION:
-        break;
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_TIMESTAMP: {
-        iree_hal_buffer_ref_t target = {0};
-        status = loom_cmd_program_hal_buffer_ref(
-            loom_cmd_program_buffer_ref_at(
-                program, command.payload.timestamp.target_buffer_ref),
-            fixed_bindings, &target);
-        if (iree_status_is_ok(status)) {
-          // Wave dependencies order the capture and any required delivery.
-          status = iree_hal_command_buffer_timestamp(
-              command_buffer, 0, 0, target, IREE_HAL_TIMESTAMP_FLAG_NONE);
-        }
-        break;
-      }
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_FILL: {
-        iree_hal_buffer_ref_t target = {0};
-        status = loom_cmd_program_hal_buffer_ref(
-            loom_cmd_program_buffer_ref_at(
-                program, command.payload.fill.target_buffer_ref),
-            fixed_bindings, &target);
-        uint8_t pattern[4];
-        iree_unaligned_store_le_u32(pattern, command.payload.fill.pattern);
-        if (iree_status_is_ok(status)) {
-          status = iree_hal_command_buffer_fill_buffer_linear(
-              command_buffer, target, pattern,
-              command.payload.fill.pattern_length, IREE_HAL_FILL_FLAG_NONE);
-        }
-        break;
-      }
-      case LOOM_CMD_PROGRAM_COMMAND_KIND_COPY: {
-        iree_hal_buffer_ref_t source = {0};
-        iree_hal_buffer_ref_t target = {0};
-        status = loom_cmd_program_hal_buffer_ref(
-            loom_cmd_program_buffer_ref_at(
-                program, command.payload.copy.source_buffer_ref),
-            fixed_bindings, &source);
-        if (iree_status_is_ok(status)) {
-          status = loom_cmd_program_hal_buffer_ref(
-              loom_cmd_program_buffer_ref_at(
-                  program, command.payload.copy.target_buffer_ref),
-              fixed_bindings, &target);
-        }
-        if (iree_status_is_ok(status)) {
-          status = iree_hal_command_buffer_copy_buffer_linear(
-              command_buffer, source, target, IREE_HAL_COPY_FLAG_NONE);
-        }
-        break;
-      }
-      default:
-        status = loom_cmd_program_hal_record_dispatch(
-            program, &command, fixed_bindings, entries, layouts, scratch,
-            command_buffer);
-        break;
-    }
-  }
+  iree_status_t status = loom_cmd_program_hal_record_commands(
+      program, range, fixed_bindings, NULL, 0,
+      program->requirements.rebindable_binding_count, entries, layouts, scratch,
+      command_buffer);
   if (iree_status_is_ok(status)) {
     const iree_hal_barrier_t release = {
         .source_stage_mask = stages,
@@ -503,6 +545,180 @@ iree_status_t loom_cmd_program_hal_command_buffer_create(
   iree_allocator_free(scratch_allocator, scratch.storage);
   iree_allocator_free(scratch_allocator, layouts);
   IREE_TRACE_ZONE_END(z_release);
+  if (iree_status_is_ok(status)) {
+    *out_command_buffer = command_buffer;
+  } else {
+    iree_hal_command_buffer_release(command_buffer);
+  }
+  IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+iree_status_t loom_cmd_program_hal_command_buffer_create_repeated(
+    const iree_hal_queue_family_t* queue_family,
+    iree_hal_command_buffer_mode_t mode, iree_host_size_t segment_count,
+    const loom_cmd_program_hal_segment_t* segments,
+    iree_host_size_t rebindable_binding_count, uint32_t iterations,
+    iree_allocator_t scratch_allocator,
+    iree_hal_command_buffer_t** out_command_buffer) {
+  *out_command_buffer = NULL;
+  if (segment_count == 0 || !segments || iterations == 0 ||
+      rebindable_binding_count == 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "repeated command buffer requires segments, "
+                            "iterations and bindings");
+  }
+  // Validate every segment before allocating or recording anything.
+  for (iree_host_size_t i = 0; i < segment_count; ++i) {
+    const loom_cmd_program_hal_segment_t* segment = &segments[i];
+    if (!segment->program || !segment->entries) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "composite segment %zu has no program", i);
+    }
+    const loom_cmd_program_requirements_t* requirements =
+        &segment->program->requirements;
+    if (segment->entry_count != requirements->entry_count) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "composite segment %zu entry count differs", i);
+    }
+    if (requirements->fixed_buffer_count &&
+        !segment->fixed_bindings) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "composite segment %zu has no fixed bindings", i);
+    }
+    if (segment->binding_map_count !=
+        requirements->rebindable_binding_count) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "composite segment %zu map count %zu differs from %u", i,
+          segment->binding_map_count,
+          requirements->rebindable_binding_count);
+    }
+    if (requirements->rebindable_binding_count && !segment->binding_map) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "composite segment %zu has no binding map", i);
+    }
+    for (uint32_t j = 0; j < requirements->rebindable_binding_count; ++j) {
+      if (segment->binding_map[j] >= rebindable_binding_count) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "composite segment %zu maps root %u to invalid slot %u", i, j,
+            segment->binding_map[j]);
+      }
+    }
+    if (segment->range &&
+        (segment->range->first_command > segment->program->commands.count ||
+         segment->range->command_count >
+             segment->program->commands.count -
+                 segment->range->first_command)) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "composite segment %zu range is outside program",
+                              i);
+    }
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+  loom_cmd_program_hal_layout_t** layouts = NULL;
+  loom_cmd_program_hal_scratch_t* scratches = NULL;
+  iree_status_t status = iree_allocator_malloc_array(
+      scratch_allocator, segment_count, sizeof(*layouts), (void**)&layouts);
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(scratch_allocator, segment_count,
+                                         sizeof(*scratches),
+                                         (void**)&scratches);
+  }
+  if (iree_status_is_ok(status)) {
+    memset(layouts, 0, segment_count * sizeof(*layouts));
+    memset(scratches, 0, segment_count * sizeof(*scratches));
+  }
+  for (iree_host_size_t i = 0;
+       i < segment_count && iree_status_is_ok(status); ++i) {
+    const loom_cmd_program_hal_segment_t* segment = &segments[i];
+    if (segment->entry_count) {
+      status = iree_allocator_malloc_array(
+          scratch_allocator, segment->entry_count, sizeof(**layouts),
+          (void**)&layouts[i]);
+    }
+    if (iree_status_is_ok(status)) {
+      status = loom_cmd_program_hal_prepare_layouts(
+          segment->entry_count, segment->entries, scratch_allocator,
+          layouts[i], &scratches[i]);
+    }
+  }
+  iree_hal_command_buffer_t* command_buffer = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_command_buffer_create(
+        queue_family, mode,
+        IREE_HAL_COMMAND_CATEGORY_DISPATCH | IREE_HAL_COMMAND_CATEGORY_TRANSFER,
+        rebindable_binding_count, &command_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_command_buffer_begin(command_buffer);
+  }
+  const iree_hal_execution_stage_t stages =
+      IREE_HAL_EXECUTION_STAGE_COMMAND_PROCESS |
+      IREE_HAL_EXECUTION_STAGE_DISPATCH | IREE_HAL_EXECUTION_STAGE_TRANSFER;
+  if (iree_status_is_ok(status)) {
+    const iree_hal_barrier_t acquire = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+        .target_stage_mask = stages,
+        .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+    };
+    status = iree_hal_command_buffer_barrier(command_buffer, &acquire);
+  }
+  const loom_cmd_program_dependency_t all_dependency = {
+      .source = LOOM_CMD_PROGRAM_DOMAIN_ALL,
+      .target = LOOM_CMD_PROGRAM_DOMAIN_ALL,
+  };
+  bool first = true;
+  for (uint32_t iteration = 0;
+       iteration < iterations && iree_status_is_ok(status); ++iteration) {
+    for (iree_host_size_t i = 0;
+         i < segment_count && iree_status_is_ok(status); ++i) {
+      if (!first) {
+        status = loom_cmd_program_hal_dependency(command_buffer,
+                                                 all_dependency);
+        if (!iree_status_is_ok(status)) {
+          break;
+        }
+      }
+      first = false;
+      const loom_cmd_program_hal_segment_t* segment = &segments[i];
+      const loom_cmd_program_command_range_t range =
+          segment->range ? *segment->range
+                         : loom_cmd_program_command_range_all(
+                               segment->program);
+      status = loom_cmd_program_hal_record_commands(
+          segment->program, range, segment->fixed_bindings,
+          segment->binding_map_count ? segment->binding_map : NULL,
+          segment->binding_map_count, rebindable_binding_count,
+          segment->entries, layouts[i], &scratches[i], command_buffer);
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    const iree_hal_barrier_t release = {
+        .source_stage_mask = stages,
+        .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+    };
+    status = iree_hal_command_buffer_barrier(command_buffer, &release);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_command_buffer_end(command_buffer);
+  }
+  if (layouts) {
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      if (layouts[i]) {
+        iree_allocator_free(scratch_allocator, layouts[i]);
+      }
+      if (scratches && scratches[i].storage) {
+        iree_allocator_free(scratch_allocator, scratches[i].storage);
+      }
+    }
+    iree_allocator_free(scratch_allocator, layouts);
+  }
+  if (scratches) {
+    iree_allocator_free(scratch_allocator, scratches);
+  }
   if (iree_status_is_ok(status)) {
     *out_command_buffer = command_buffer;
   } else {

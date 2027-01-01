@@ -1138,6 +1138,10 @@ static iree_status_t loom_serve_text_registration_create(
           options->decode_batch_size > 0
               ? (iree_host_size_t)options->decode_batch_size
               : 0,
+      .persistent_decode_batch_size =
+          options->persistent_decode_batch_size > 0
+              ? (iree_host_size_t)options->persistent_decode_batch_size
+              : 0,
       .checkpoint_capacity = text->checkpoint_capacity,
       .cache = {.target_bytes = text->cache_target_bytes == IREE_HOST_SIZE_MAX
                                     ? loom_serve_text_cache_default_target(

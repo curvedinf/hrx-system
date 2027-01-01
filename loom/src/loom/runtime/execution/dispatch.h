@@ -17,6 +17,11 @@ extern "C" {
 // HAL binding map, without recording a command buffer or allocating workspace.
 typedef struct loom_runtime_dispatch_t loom_runtime_dispatch_t;
 
+// Reusable multi-step native command batch with device-selected schedule
+// metadata supplied through one of its rebindable slots.
+typedef struct loom_runtime_persistent_dispatch_t
+    loom_runtime_persistent_dispatch_t;
+
 // Prepares a buffer-only entry using its compiled launch configuration. Scalar
 // invocation parameters are not part of runner.execute_N; specialization and
 // device-read input packets carry those model values instead. Reflection is

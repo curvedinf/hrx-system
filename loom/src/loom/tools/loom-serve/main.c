@@ -353,6 +353,8 @@ int loom_serve_main(int argc, char** argv,
         loom_serve_reusable_stage_workspace_from_flags();
     registration_options.decode_batch_size =
         loom_serve_decode_batch_size_from_flags();
+    registration_options.persistent_decode_batch_size =
+        loom_serve_persistent_decode_batch_size_from_flags();
     status = loom_serve_registry_allocate(
         0, NULL, (iree_host_size_t)FLAG_model_capacity,
         loom_serve_model_registration_factory(&registration_options),

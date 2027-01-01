@@ -227,6 +227,59 @@ iree_status_t loom_runtime_jit_stage_record(
     iree_hal_buffer_t* const* fixed_buffers,
     iree_hal_command_buffer_t** out_command);
 
+// One prepared compile-time command stage in an explicit reusable persistent
+// dispatch batch. The stage must be a command stage with fixed positional
+// arguments; scalar invocation arguments remain constants in its program.
+typedef struct loom_runtime_persistent_dispatch_segment_t {
+  // Prepared command stage compiled by this catalog.
+  const loom_runtime_jit_stage_t* stage;
+  // Fixed root buffers matching the stage program's canonical fixed ordering.
+  iree_hal_buffer_t* const* fixed_buffers;
+  // Number of entries in fixed_buffers; must equal the program's fixed-root
+  // count.
+  iree_host_size_t fixed_buffer_count;
+  // Composite rebindable binding slot for each stage-local rebindable root.
+  const uint32_t* binding_map;
+  // Number of entries in binding_map; must equal the stage's rebindable root
+  // count.
+  iree_host_size_t binding_map_count;
+} loom_runtime_persistent_dispatch_segment_t;
+
+// Records one reusable command buffer from an ordered segment sequence
+// repeated |iterations| times. The composite has |binding_count| rebindable
+// slots selected by each segment's explicit map, with a full visibility
+// barrier between consecutive segments and repetitions. Rejects direct
+// dispatch stages, fixed-root count mismatches and invalid binding maps.
+// Recording retains executables and fixed buffers. The returned object is
+// immutable and may be issued repeatedly on an execution domain.
+iree_status_t loom_runtime_jit_persistent_dispatch_create(
+    const loom_runtime_persistent_dispatch_segment_t* segments,
+    iree_host_size_t segment_count, iree_host_size_t binding_count,
+    uint32_t iterations, const iree_hal_queue_family_t* queue_family,
+    iree_hal_command_buffer_mode_t mode, iree_allocator_t host_allocator,
+    loom_runtime_persistent_dispatch_t** out_dispatch);
+
+// Retains/releases one persistent dispatch batch. Release does not wait;
+// accepted queue work retains the recorded command buffer independently.
+void loom_runtime_persistent_dispatch_retain(
+    loom_runtime_persistent_dispatch_t* dispatch);
+void loom_runtime_persistent_dispatch_release(
+    loom_runtime_persistent_dispatch_t* dispatch);
+
+// Number of composite rebindable bindings and compiled repetitions.
+iree_host_size_t loom_runtime_persistent_dispatch_binding_count(
+    const loom_runtime_persistent_dispatch_t* dispatch);
+uint32_t loom_runtime_persistent_dispatch_iterations(
+    const loom_runtime_persistent_dispatch_t* dispatch);
+
+// Enqueues the reusable batch as one command-buffer execution on the model's
+// work timeline. Bindings must provide the exact composite binding count in
+// slot order; every slot requires a concrete buffer.
+iree_status_t loom_runtime_persistent_dispatch_issue(
+    const loom_runtime_persistent_dispatch_t* dispatch,
+    loom_runtime_execution_t* execution,
+    const iree_hal_buffer_binding_t* bindings, uint64_t* out_value);
+
 // Links the model's portable VM source against the declared library providers
 // and compiles named roots into one image. The entry source is primary input;
 // library-private symbols remain private. The entry may also occur in sources.

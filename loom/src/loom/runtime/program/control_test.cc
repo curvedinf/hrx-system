@@ -1185,6 +1185,69 @@ TEST_P(ControlTest, PersistentWorkspaceReusesOneAllocation) {
   EXPECT_EQ(continuation_.output, expected);
 }
 
+TEST_P(ControlTest, PersistentDispatchRepeatsSegmentsWithOneSubmission) {
+  loom_runtime_jit_stage_t* stage = nullptr;
+  const loomc_config_options_t config = {};
+  IREE_ASSERT_OK(loom_runtime_jit_compile(jit_, IREE_SV("decode_transition"),
+                                          &config, &stage));
+  const uint32_t binding_map[] = {0, 1, 2};
+  const loom_runtime_persistent_dispatch_segment_t segments[] = {
+      {stage, nullptr, 0, binding_map, IREE_ARRAYSIZE(binding_map)},
+      {stage, nullptr, 0, binding_map, IREE_ARRAYSIZE(binding_map)},
+  };
+  loom_runtime_persistent_dispatch_t* dispatch = nullptr;
+  IREE_ASSERT_OK(loom_runtime_jit_persistent_dispatch_create(
+      segments, IREE_ARRAYSIZE(segments), 3, 4,
+      loom_runtime_execution_dispatch_family(execution_), GetParam(),
+      host_allocator_, &dispatch));
+  ASSERT_NE(dispatch, nullptr);
+  EXPECT_EQ(loom_runtime_persistent_dispatch_binding_count(dispatch), 3u);
+  EXPECT_EQ(loom_runtime_persistent_dispatch_iterations(dispatch), 4u);
+
+  loom_runtime_persistent_dispatch_t* rejected = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_jit_persistent_dispatch_create(
+          segments, IREE_ARRAYSIZE(segments), 3, 0,
+          loom_runtime_execution_dispatch_family(execution_), GetParam(),
+          host_allocator_, &rejected));
+  EXPECT_EQ(rejected, nullptr);
+
+  inputs_[0].control = {0, 0, 99};
+  inputs_[0].tokens.fill(0);
+  inputs_[0].tokens[0] = 7;
+  inputs_[0].progress.fill(0);
+  uint64_t completion = 0;
+  IREE_ASSERT_OK(Upload(0, 0, 3, &completion));
+  const iree_hal_buffer_binding_t bindings[] = {
+      {buffers_[0][0], 0, kLengths[0]},
+      {buffers_[0][1], 0, kLengths[1]},
+      {buffers_[0][2], 0, kLengths[2]},
+  };
+  const uint64_t base = loom_runtime_execution_frontier(execution_).values[0];
+  uint64_t accepted = 0;
+  IREE_ASSERT_OK(loom_runtime_persistent_dispatch_issue(
+      dispatch, execution_, bindings, &accepted));
+  EXPECT_EQ(accepted, base + 1);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_persistent_dispatch_issue(
+                            dispatch, execution_, nullptr, &accepted));
+  IREE_ASSERT_OK(loom_runtime_persistent_dispatch_issue(
+      dispatch, execution_, bindings, &accepted));
+  EXPECT_EQ(accepted, base + 2);
+  IREE_ASSERT_OK(Download(0, &completion));
+  IREE_ASSERT_OK(loom_runtime_execution_feedback_wait(execution_, completion));
+  // Each issue executes two segments four times: sixteen ordered commits.
+  EXPECT_EQ(outputs_[0].control[0], 16);
+  EXPECT_EQ(outputs_[0].control[1], 16);
+  EXPECT_EQ(outputs_[0].progress[0], 16);
+  for (int i = 1; i <= 16; ++i) {
+    EXPECT_EQ(outputs_[0].tokens[i], 7) << i;
+  }
+  loom_runtime_persistent_dispatch_release(dispatch);
+  loom_runtime_jit_stage_free(stage);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     RecordingPolicy, ControlTest,
     ::testing::Values(IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT,

@@ -13,6 +13,7 @@
 #include "iree/base/threading/notification.h"
 #include "loom/runtime/command/hal_command_buffer.h"
 #include "loom/runtime/program/executable.h"
+#include "loom/runtime/execution/execution.h"
 #include "loom/runtime/program/jit_cache.h"
 #include "loom/runtime/program/native_artifact.h"
 #include "loom/runtime/program/source_index.h"
@@ -2178,4 +2179,205 @@ iree_status_t loom_runtime_jit_compile_vm_cached(
   loomc_source_release(source);
   loom_runtime_host_preparation_end(jit->compilation.host);
   return status;
+}
+
+struct loom_runtime_persistent_dispatch_t {
+  // Independent ownership shared with model or module consumers.
+  iree_atomic_ref_count_t ref_count;
+  // Allocator owning this descriptor.
+  iree_allocator_t host_allocator;
+  // Reusable multi-step command recording retaining executables and fixed
+  // parameter buffers.
+  iree_hal_command_buffer_t* command_buffer;
+  // Composite rebindable binding slots supplied by every issue.
+  iree_host_size_t binding_count;
+  // Number of segment repetitions recorded in command_buffer.
+  uint32_t iterations;
+};
+
+void loom_runtime_persistent_dispatch_retain(
+    loom_runtime_persistent_dispatch_t* dispatch) {
+  if (dispatch) {
+    iree_atomic_ref_count_inc(&dispatch->ref_count);
+  }
+}
+
+void loom_runtime_persistent_dispatch_release(
+    loom_runtime_persistent_dispatch_t* dispatch) {
+  if (dispatch && iree_atomic_ref_count_dec(&dispatch->ref_count) == 1) {
+    iree_hal_command_buffer_release(dispatch->command_buffer);
+    iree_allocator_free(dispatch->host_allocator, dispatch);
+  }
+}
+
+iree_host_size_t loom_runtime_persistent_dispatch_binding_count(
+    const loom_runtime_persistent_dispatch_t* dispatch) {
+  return dispatch->binding_count;
+}
+
+uint32_t loom_runtime_persistent_dispatch_iterations(
+    const loom_runtime_persistent_dispatch_t* dispatch) {
+  return dispatch->iterations;
+}
+
+iree_status_t loom_runtime_jit_persistent_dispatch_create(
+    const loom_runtime_persistent_dispatch_segment_t* segments,
+    iree_host_size_t segment_count, iree_host_size_t binding_count,
+    uint32_t iterations, const iree_hal_queue_family_t* queue_family,
+    iree_hal_command_buffer_mode_t mode, iree_allocator_t host_allocator,
+    loom_runtime_persistent_dispatch_t** out_dispatch) {
+  *out_dispatch = NULL;
+  if (!segments || !segment_count || !binding_count || !iterations) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "persistent dispatch requires segments, bindings "
+                            "and iterations");
+  }
+  loom_cmd_program_hal_segment_t* hal_segments = NULL;
+  iree_hal_buffer_binding_t** fixed_arrays = NULL;
+  iree_status_t status = iree_allocator_malloc_array(
+      host_allocator, segment_count, sizeof(*hal_segments),
+      (void**)&hal_segments);
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        host_allocator, segment_count, sizeof(*fixed_arrays),
+        (void**)&fixed_arrays);
+  }
+  if (iree_status_is_ok(status)) {
+    memset(hal_segments, 0, segment_count * sizeof(*hal_segments));
+    memset(fixed_arrays, 0, segment_count * sizeof(*fixed_arrays));
+  }
+  for (iree_host_size_t i = 0;
+       i < segment_count && iree_status_is_ok(status); ++i) {
+    const loom_runtime_persistent_dispatch_segment_t* segment = &segments[i];
+    if (!segment->stage) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "persistent dispatch segment %zu is null", i);
+      break;
+    }
+    if (segment->stage->dispatch || !segment->stage->entries) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "persistent dispatch segment %zu must be a command stage", i);
+      break;
+    }
+    const loom_cmd_program_t* program = &segment->stage->program;
+    const loom_cmd_program_requirements_t* requirements =
+        &program->requirements;
+    if (segment->binding_map_count !=
+            requirements->rebindable_binding_count ||
+        (requirements->rebindable_binding_count && !segment->binding_map)) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "persistent dispatch segment %zu binding map does not cover %u roots",
+          i, requirements->rebindable_binding_count);
+      break;
+    }
+    for (uint32_t j = 0; j < requirements->rebindable_binding_count; ++j) {
+      if (segment->binding_map[j] >= binding_count) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "persistent dispatch segment %zu maps root %u beyond %zu slots", i,
+            j, binding_count);
+        break;
+      }
+    }
+    const uint32_t fixed_count = requirements->fixed_buffer_count;
+    if (segment->fixed_buffer_count != fixed_count) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "persistent dispatch segment %zu fixed buffer count %zu differs "
+          "from %u",
+          i, segment->fixed_buffer_count, fixed_count);
+      break;
+    }
+    if (fixed_count) {
+      if (!segment->fixed_buffers) {
+        status = iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "persistent dispatch segment %zu has no fixed buffers", i);
+        break;
+      }
+      status = iree_allocator_malloc_array(
+          host_allocator, fixed_count, sizeof(**fixed_arrays),
+          (void**)&fixed_arrays[i]);
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      for (uint32_t j = 0; j < fixed_count; ++j) {
+        if (!segment->fixed_buffers[j]) {
+          status = iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "persistent dispatch segment %zu fixed buffer %u is null", i, j);
+          break;
+        }
+        fixed_arrays[i][j] = (iree_hal_buffer_binding_t){
+            .buffer = segment->fixed_buffers[j],
+            .offset = 0,
+            .length = IREE_HAL_WHOLE_BUFFER,
+        };
+      }
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+    }
+    hal_segments[i] = (loom_cmd_program_hal_segment_t){
+        .program = program,
+        .entries = segment->stage->entries,
+        .entry_count = segment->stage->entry_count,
+        .fixed_bindings = fixed_arrays[i],
+        .binding_map = segment->binding_map,
+        .binding_map_count = segment->binding_map_count,
+        .range = NULL,
+    };
+  }
+  iree_hal_command_buffer_t* command_buffer = NULL;
+  if (iree_status_is_ok(status)) {
+    status = loom_cmd_program_hal_command_buffer_create_repeated(
+        queue_family, mode, segment_count, hal_segments, binding_count,
+        iterations, host_allocator, &command_buffer);
+  }
+  if (fixed_arrays) {
+    for (iree_host_size_t i = 0; i < segment_count; ++i) {
+      iree_allocator_free(host_allocator, fixed_arrays[i]);
+    }
+  }
+  iree_allocator_free(host_allocator, fixed_arrays);
+  iree_allocator_free(host_allocator, hal_segments);
+  loom_runtime_persistent_dispatch_t* dispatch = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc(host_allocator, sizeof(*dispatch),
+                                   (void**)&dispatch);
+  }
+  if (iree_status_is_ok(status)) {
+    iree_atomic_ref_count_init(&dispatch->ref_count);
+    dispatch->host_allocator = host_allocator;
+    dispatch->command_buffer = command_buffer;
+    dispatch->binding_count = binding_count;
+    dispatch->iterations = iterations;
+    *out_dispatch = dispatch;
+  } else {
+    iree_hal_command_buffer_release(command_buffer);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_persistent_dispatch_issue(
+    const loom_runtime_persistent_dispatch_t* dispatch,
+    loom_runtime_execution_t* execution,
+    const iree_hal_buffer_binding_t* bindings, uint64_t* out_value) {
+  if (!dispatch || !execution || !bindings || !out_value) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "persistent dispatch requires dispatch, "
+                            "execution, bindings and output value");
+  }
+  for (iree_host_size_t i = 0; i < dispatch->binding_count; ++i) {
+    if (!bindings[i].buffer) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "persistent dispatch binding %zu is null", i);
+    }
+  }
+  return loom_runtime_execution_execute(
+      execution, dispatch->command_buffer,
+      (iree_hal_buffer_binding_table_t){dispatch->binding_count, bindings},
+      out_value);
 }

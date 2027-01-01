@@ -411,6 +411,7 @@ loom_cc_library(
         "//loom/binding/c/target/vm",
         "//loom/src/loom/runtime/command:hal_command_buffer",
         "//loom/src/loom/runtime/command:program",
+        "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/execution:dispatch",
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/util:digest",

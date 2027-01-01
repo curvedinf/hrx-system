@@ -56,6 +56,44 @@ iree_status_t loom_cmd_program_hal_command_buffer_create(
     iree_allocator_t scratch_allocator,
     iree_hal_command_buffer_t** out_command_buffer);
 
+// One ordered segment of a repeated composite recording. Each segment retains
+// its own fixed roots and authored rebindable layout, remapped into the
+// composite binding table by |binding_map|. The map has exactly
+// program->requirements.rebindable_binding_count entries; NULL is accepted
+// only when that count is zero. Fixed bindings are borrowed for the call and
+// captured by the HAL where referenced.
+typedef struct loom_cmd_program_hal_segment_t {
+  // Immutable parsed command program.
+  const loom_cmd_program_t* program;
+  // Loaded entries in the program's local slot order.
+  const loom_cmd_program_hal_entry_t* entries;
+  // Number of loaded entries, matching program->requirements.entry_count.
+  iree_host_size_t entry_count;
+  // Fixed roots in program fixed_buffer_index order.
+  const iree_hal_buffer_binding_t* fixed_bindings;
+  // Composite binding slot for each local rebindable root.
+  const uint32_t* binding_map;
+  // Number of entries in binding_map.
+  iree_host_size_t binding_map_count;
+  // Optional contiguous command selection; NULL selects the full program.
+  const loom_cmd_program_command_range_t* range;
+} loom_cmd_program_hal_segment_t;
+
+// Records one reusable command buffer containing the complete ordered segment
+// sequence repeated |iterations| times. Every transition between segments
+// (including between repetitions) records a full dispatch/transfer/indirect
+// visibility barrier. The recording has one external acquire before the first
+// segment and one release after the last. |rebindable_binding_count| is the
+// composite binding-table capacity supplied when executing the command buffer.
+// Recording retains referenced executables and fixed buffers.
+iree_status_t loom_cmd_program_hal_command_buffer_create_repeated(
+    const iree_hal_queue_family_t* queue_family,
+    iree_hal_command_buffer_mode_t mode, iree_host_size_t segment_count,
+    const loom_cmd_program_hal_segment_t* segments,
+    iree_host_size_t rebindable_binding_count, uint32_t iterations,
+    iree_allocator_t scratch_allocator,
+    iree_hal_command_buffer_t** out_command_buffer);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

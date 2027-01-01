@@ -45,6 +45,10 @@ IREE_FLAG(int32_t, decode_batch_size, 0,
           "Maximum row-1 decode tokens chained on device per host invocation. "
           "Zero or one disables; values 2..15 require a package built with "
           "the decode batch update stage.");
+IREE_FLAG(int32_t, persistent_decode_batch_size, 0,
+          "Maximum steps in one reusable resident persistent decode dispatch "
+          "batch. Zero or one disables; values 2..15 require a package built "
+          "with the four-binding schedule advance stage.");
 IREE_FLAG(string, devices, "",
           "Machine JSON with named devices and explicit storage pools. "
           "Mutually exclusive "
@@ -132,6 +136,10 @@ bool loom_serve_reusable_stage_workspace_from_flags(void) {
 
 int32_t loom_serve_decode_batch_size_from_flags(void) {
   return FLAG_decode_batch_size;
+}
+
+int32_t loom_serve_persistent_decode_batch_size_from_flags(void) {
+  return FLAG_persistent_decode_batch_size;
 }
 
 static iree_status_t loom_serve_device_configuration_initialize_options_impl(

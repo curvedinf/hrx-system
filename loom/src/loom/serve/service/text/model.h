@@ -152,6 +152,10 @@ typedef struct loom_serve_text_options_t {
   // above one require a source package providing the decode batch advance
   // stage; zero disables and preserves the ordinary per-token submission.
   iree_host_size_t decode_batch_size;
+  // Maximum repetitions of the reusable resident persistent decode dispatch
+  // batch. Values above one require a source package providing the
+  // four-binding schedule advance stage; zero disables.
+  iree_host_size_t persistent_decode_batch_size;
   // Maximum explicitly retained endpoints; zero keeps no checkpoint reserve.
   // Requires pooled execution. Source reserves reader/writer slot headroom;
   // elastic backing commits only used ranges, fixed backing reserves it all.

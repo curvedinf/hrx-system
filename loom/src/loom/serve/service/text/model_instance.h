@@ -81,6 +81,21 @@ struct loom_serve_text_model_t {
   iree_host_size_t draft_depth;
   // Maximum device-chained row-1 decode tokens per host invocation.
   iree_host_size_t decode_batch_size;
+  // Maximum repetitions in the resident persistent decode dispatch batch.
+  iree_host_size_t persistent_decode_batch_size;
+  // Validated package stage ordinals for persistent decode.
+  uint32_t persistent_decode_stage;
+  uint32_t persistent_advance_stage;
+  // Owned reusable multi-step command batches indexed by exact repetition
+  // count, or NULL when disabled. Counts below two are unused.
+  loom_runtime_persistent_dispatch_t** persistent_dispatches;
+  // Allocated length of persistent_dispatches (max steps plus one).
+  iree_host_size_t persistent_dispatch_count;
+  // Owned resident schedule metadata buffer read and advanced on device.
+  iree_hal_buffer_t* persistent_schedule;
+  // Owned persistent workspace bound to the decode body when it has transient
+  // storage, or NULL when the body needs none.
+  iree_hal_buffer_t* persistent_workspace;
   // Number of published retained-state handles.
   iree_host_size_t row_count;
   // Owned identity directory; handle addresses never depend on this allocation.
