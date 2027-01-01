@@ -39,6 +39,9 @@ typedef struct loom_cmd_launch_fusion_options_t {
   bool disable_horizontal;
   bool analyze_only;
   bool overlap_independent;
+  // Consider endpoint pairs across whole transparent dispatch regions rather
+  // than only the three-launch adjacency window.
+  bool region_wide;
   // Optional session-owned cache of generated fusion products. A pair of
   // source kernels that an earlier plan in the session fused takes that
   // plan's product instead of building one; a product this plan builds for

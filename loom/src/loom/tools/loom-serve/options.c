@@ -93,8 +93,12 @@ iree_status_t loom_serve_host_create_from_flags(
   const bool overlap_only = iree_string_view_equal(mode, IREE_SV("overlap"));
   const bool both_overlap =
       iree_string_view_equal(mode, IREE_SV("both-overlap"));
+  const bool region = iree_string_view_equal(mode, IREE_SV("region"));
   if (overlap_only || both_overlap) {
     local.fusion_flags |= LOOM_RUNTIME_FUSION_OVERLAP_INDEPENDENT;
+  }
+  if (region) {
+    local.fusion_flags |= LOOM_RUNTIME_FUSION_REGION_SCHEDULE;
   }
   if (overlap_only || iree_string_view_equal(mode, IREE_SV("off"))) {
     local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL |
@@ -105,7 +109,8 @@ iree_status_t loom_serve_host_create_from_flags(
     local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_VERTICAL;
   } else if (iree_string_view_equal(mode, IREE_SV("vertical"))) {
     local.fusion_flags |= LOOM_RUNTIME_FUSION_DISABLE_HORIZONTAL;
-  } else if (!both_overlap && !iree_string_view_equal(mode, IREE_SV("both"))) {
+  } else if (!both_overlap && !region &&
+             !iree_string_view_equal(mode, IREE_SV("both"))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid --launch_fusion=%s", FLAG_launch_fusion);
   }

@@ -1762,6 +1762,9 @@ static void loom_runtime_jit_job_execute(loomc_task_t* base,
     if (fusion & LOOM_RUNTIME_FUSION_OVERLAP_INDEPENDENT) {
       flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT;
     }
+    if (fusion & LOOM_RUNTIME_FUSION_REGION_SCHEDULE) {
+      flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_REGION_SCHEDULE;
+    }
     if (fusion & LOOM_RUNTIME_FUSION_ANALYZE_ONLY) {
       flags |= LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION;
     }

@@ -1672,6 +1672,168 @@ static iree_status_t loom_cmd_fusion_collect_round(
   return iree_ok_status();
 }
 
+// Evaluates one candidate site pair and fills its report row. Contract
+// mismatches are rejected before body materialization; all other pairs pass
+// through the shared policy evaluator.
+static iree_status_t loom_cmd_fusion_evaluate_site_pair(
+    loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_symbol_fact_table_t* symbol_facts,
+    loom_cmd_fusion_cache_t* cache,
+    const loom_cmd_launch_fusion_source_t* source,
+    iree_diagnostic_emitter_t diagnostic_emitter,
+    iree_arena_block_pool_t* block_pool, iree_arena_allocator_t* scratch_arena,
+    iree_allocator_t host_allocator,
+    loom_cmd_launch_fusion_realization_t* out_realization,
+    loom_cmd_fusion_site_t* first, loom_cmd_fusion_site_t* second,
+    uint32_t first_site, uint32_t second_site,
+    loom_cmd_launch_fusion_row_t* row) {
+  *row = (loom_cmd_launch_fusion_row_t){0};
+  const loom_target_facts_t* target_facts = NULL;
+  if (first->has_source && second->has_source) {
+    const loom_op_t* lhs =
+        module->symbols.entries[first->entry_ref.symbol_id].defining_op;
+    const loom_op_t* rhs =
+        module->symbols.entries[second->entry_ref.symbol_id].defining_op;
+    if (!loom_kernel_fusion_contracts_match(module, lhs, rhs)) {
+      row->reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH;
+      ++out_realization->candidates_considered;
+      ++out_realization->rejected;
+    } else {
+      const loom_symbol_ref_t target = loom_kernel_entry_decl_target(lhs);
+      if (loom_symbol_ref_is_valid(target)) {
+        const loom_symbol_facts_base_t* base = NULL;
+        IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
+            symbol_facts, module, target, &base));
+        const loom_target_symbol_facts_t* sf =
+            loom_target_symbol_facts_cast(base);
+        if (sf) {
+          target_facts = sf->projection;
+        }
+      }
+    }
+  }
+  if (row->reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE) {
+    IREE_RETURN_IF_ERROR(loom_cmd_launch_fusion_evaluate_pair(
+        module, facts, target_facts, first, second, cache, source,
+        diagnostic_emitter, block_pool, scratch_arena, host_allocator,
+        out_realization, row));
+  }
+  row->first_site = first_site;
+  row->second_site = second_site;
+  row->first_entry = first->entry_ref.symbol_id;
+  row->second_entry = second->entry_ref.symbol_id;
+  return iree_ok_status();
+}
+
+// Appends a row with arena-backed doubling storage. Old arrays remain in the
+// scratch arena until the pass completes.
+static iree_status_t loom_cmd_fusion_append_row(
+    iree_arena_allocator_t* arena, loom_cmd_launch_fusion_row_t** rows,
+    iree_host_size_t* count, iree_host_size_t* capacity,
+    const loom_cmd_launch_fusion_row_t* row) {
+  if (*count == *capacity) {
+    const iree_host_size_t new_capacity = *capacity ? *capacity * 2 : 64;
+    if (new_capacity < *capacity ||
+        new_capacity > SIZE_MAX / sizeof(**rows)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "fusion region row capacity overflow");
+    }
+    loom_cmd_launch_fusion_row_t* grown = NULL;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, new_capacity, sizeof(*grown), (void**)&grown));
+    if (*count) {
+      memcpy(grown, *rows, *count * sizeof(*grown));
+    }
+    *rows = grown;
+    *capacity = new_capacity;
+  }
+  (*rows)[(*count)++] = *row;
+  return iree_ok_status();
+}
+
+// Chooses non-overlapping pair intervals by total expected savings across the
+// complete site range. Rows crossing a non-transparent gap were never
+// generated; this DP therefore solves each transparent region jointly with
+// the rest of the block without sharing endpoints across pairs.
+static iree_status_t loom_cmd_fusion_plan_region(
+    const loom_cmd_launch_fusion_row_t* rows, iree_host_size_t row_count,
+    uint32_t site_count, iree_arena_allocator_t* arena,
+    loom_kernel_fusion_edge_t* edges) {
+  if (row_count == 0) {
+    return iree_ok_status();
+  }
+  iree_host_size_t* offsets = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, (iree_host_size_t)site_count + 1, sizeof(*offsets),
+      (void**)&offsets));
+  memset(offsets, 0, ((iree_host_size_t)site_count + 1) * sizeof(*offsets));
+  for (iree_host_size_t i = 0; i < row_count; ++i) {
+    IREE_ASSERT_LT(rows[i].second_site, site_count);
+    ++offsets[rows[i].second_site + 1];
+  }
+  for (uint32_t i = 0; i < site_count; ++i) {
+    offsets[i + 1] += offsets[i];
+  }
+  iree_host_size_t* order = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, row_count, sizeof(*order), (void**)&order));
+  iree_host_size_t* cursor = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, site_count, sizeof(*cursor), (void**)&cursor));
+  memcpy(cursor, offsets, site_count * sizeof(*cursor));
+  for (iree_host_size_t i = 0; i < row_count; ++i) {
+    const uint32_t end = rows[i].second_site;
+    order[cursor[end]++] = i;
+    edges[i] = (loom_kernel_fusion_edge_t){
+        .first_site = rows[i].first_site,
+        .second_site = end,
+        .expected_savings_ns = rows[i].expected_savings_ns,
+    };
+  }
+  // packed edge predecessor bytes are sized by the adjacency window; this
+  // solver uses its own choice table and writes only |selected|.
+  uint64_t* scores = NULL;
+  int64_t* choice = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, (iree_host_size_t)site_count + 1, sizeof(*scores),
+      (void**)&scores));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      arena, (iree_host_size_t)site_count + 1, sizeof(*choice),
+      (void**)&choice));
+  scores[0] = 0;
+  choice[0] = -1;
+  for (uint32_t end = 0; end < site_count; ++end) {
+    const uint32_t pos = end + 1;
+    scores[pos] = scores[pos - 1];
+    choice[pos] = -1;
+    for (iree_host_size_t at = offsets[end]; at < offsets[end + 1]; ++at) {
+      const iree_host_size_t row_index = order[at];
+      const loom_cmd_launch_fusion_row_t* row = &rows[row_index];
+      if (row->reason != LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE ||
+          row->expected_savings_ns == 0) {
+        continue;
+      }
+      const uint64_t gain =
+          scores[row->first_site] + row->expected_savings_ns;
+      if (gain > scores[pos]) {
+        scores[pos] = gain;
+        choice[pos] = (int64_t)row_index;
+      }
+    }
+  }
+  uint32_t pos = site_count;
+  while (pos > 0) {
+    const int64_t row_index = choice[pos];
+    if (row_index < 0) {
+      --pos;
+      continue;
+    }
+    edges[row_index].selected = true;
+    pos = rows[row_index].first_site;
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_cmd_launch_fusion_realize(
     loom_module_t* module, loom_op_t* const* root_ops,
     iree_host_size_t root_count, const loom_value_fact_table_t* facts,
@@ -1828,83 +1990,104 @@ iree_status_t loom_cmd_launch_fusion_realize(
       break;
     }
     loom_kernel_fusion_edge_t* edges = NULL;
-    status = iree_arena_allocate_array(scratch_arena, pair_capacity,
-                                       sizeof(*edges), (void**)&edges);
-    if (iree_status_is_ok(status)) {
-      status = iree_arena_allocate_array(scratch_arena, pair_capacity,
-                                         sizeof(*round->rows),
-                                         (void**)&round->rows);
-    }
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    loom_cmd_launch_fusion_row_t* rows = round->rows;
+    loom_cmd_launch_fusion_row_t* rows = NULL;
     iree_host_size_t row_count = 0;
-    uint32_t independent = 0;
-    for (uint32_t end = 1;
-         end < site_count && iree_status_is_ok(status); ++end) {
-      const uint32_t window =
-          loom_kernel_launch_window_advance(independent, gaps[end]);
-      independent = 0;
-      for (uint32_t d = 1;
-           d <= LOOM_KERNEL_LAUNCH_MAX_DISTANCE && iree_status_is_ok(status);
-           ++d) {
-        const uint32_t bit = 1u << (d - 1);
-        if (!(window & bit)) {
-          continue;
+    if (!source->fusion.region_wide) {
+      status = iree_arena_allocate_array(scratch_arena, pair_capacity,
+                                         sizeof(*edges), (void**)&edges);
+      if (iree_status_is_ok(status)) {
+        status = iree_arena_allocate_array(scratch_arena, pair_capacity,
+                                           sizeof(*round->rows),
+                                           (void**)&round->rows);
+      }
+      if (!iree_status_is_ok(status)) {
+        break;
+      }
+      rows = round->rows;
+      uint32_t independent = 0;
+      for (uint32_t end = 1;
+           end < site_count && iree_status_is_ok(status); ++end) {
+        const uint32_t window =
+            loom_kernel_launch_window_advance(independent, gaps[end]);
+        independent = 0;
+        for (uint32_t d = 1;
+             d <= LOOM_KERNEL_LAUNCH_MAX_DISTANCE &&
+             iree_status_is_ok(status);
+             ++d) {
+          const uint32_t bit = 1u << (d - 1);
+          if (!(window & bit)) {
+            continue;
+          }
+          loom_cmd_fusion_site_t* first = &sites[end - d];
+          loom_cmd_fusion_site_t* second = &sites[end];
+          loom_cmd_launch_fusion_row_t row = {0};
+          status = loom_cmd_fusion_evaluate_site_pair(
+              module, facts, &symbol_facts, &cache, source,
+              diagnostic_emitter, block_pool, scratch_arena, host_allocator,
+              out_realization, first, second, end - d, end, &row);
+          if (!iree_status_is_ok(status)) {
+            break;
+          }
+          if (row.scope == LOOM_KERNEL_DEPENDENCY_INDEPENDENT) {
+            independent |= bit;
+            second->independent_before |= bit;
+          }
+          edges[row_count] = (loom_kernel_fusion_edge_t){
+              .first_site = row.first_site,
+              .second_site = row.second_site,
+              .expected_savings_ns = row.expected_savings_ns};
+          rows[row_count++] = row;
         }
-        loom_cmd_fusion_site_t* first = &sites[end - d];
-        loom_cmd_fusion_site_t* second = &sites[end];
-        loom_cmd_launch_fusion_row_t row = {0};
-        const loom_target_facts_t* target_facts = NULL;
-        if (first->has_source && second->has_source) {
-          const loom_op_t* lhs =
-              module->symbols.entries[first->entry_ref.symbol_id].defining_op;
-          const loom_op_t* rhs =
-              module->symbols.entries[second->entry_ref.symbol_id].defining_op;
-          if (!loom_kernel_fusion_contracts_match(module, lhs, rhs)) {
-            row.reason = LOOM_KERNEL_LAUNCH_FUSION_REASON_DOMAIN_MISMATCH;
-            ++out_realization->candidates_considered;
-            ++out_realization->rejected;
-          } else {
-            const loom_symbol_ref_t target = loom_kernel_entry_decl_target(lhs);
-            if (loom_symbol_ref_is_valid(target)) {
-              const loom_symbol_facts_base_t* base = NULL;
-              status = loom_symbol_fact_table_lookup_ref(&symbol_facts, module,
-                                                         target, &base);
-              if (!iree_status_is_ok(status)) {
-                break;
-              }
-              const loom_target_symbol_facts_t* sf =
-                  loom_target_symbol_facts_cast(base);
-              if (sf) {
-                target_facts = sf->projection;
-              }
+      }
+    } else {
+      iree_host_size_t row_capacity = 0;
+      for (uint32_t region_begin = 0;
+           region_begin < site_count && iree_status_is_ok(status);) {
+        uint32_t region_end = region_begin + 1;
+        while (region_end < site_count && gaps[region_end]) {
+          ++region_end;
+        }
+        for (uint32_t first_site = region_begin;
+             first_site + 1 < region_end && iree_status_is_ok(status);
+             ++first_site) {
+          bool can_pass_intervening = true;
+          for (uint32_t second_site = first_site + 1;
+               second_site < region_end &&
+               can_pass_intervening && iree_status_is_ok(status);
+               ++second_site) {
+            loom_cmd_fusion_site_t* first = &sites[first_site];
+            loom_cmd_fusion_site_t* second = &sites[second_site];
+            loom_cmd_launch_fusion_row_t row = {0};
+            status = loom_cmd_fusion_evaluate_site_pair(
+                module, facts, &symbol_facts, &cache, source,
+                diagnostic_emitter, block_pool, scratch_arena, host_allocator,
+                out_realization, first, second, first_site, second_site, &row);
+            if (!iree_status_is_ok(status)) {
+              break;
+            }
+            status = loom_cmd_fusion_append_row(scratch_arena, &rows,
+                                                &row_count, &row_capacity,
+                                                &row);
+            if (row.scope != LOOM_KERNEL_DEPENDENCY_INDEPENDENT) {
+              can_pass_intervening = false;
             }
           }
         }
-        if (row.reason == LOOM_KERNEL_LAUNCH_FUSION_REASON_NONE) {
-          status = loom_cmd_launch_fusion_evaluate_pair(
-              module, facts, target_facts, first, second, &cache, source,
-              diagnostic_emitter, block_pool, scratch_arena, host_allocator,
-              out_realization, &row);
-        }
-        if (row.scope == LOOM_KERNEL_DEPENDENCY_INDEPENDENT) {
-          independent |= bit;
-          second->independent_before |= bit;
-        }
-        row.first_site = end - d;
-        row.second_site = end;
-        row.first_entry = first->entry_ref.symbol_id;
-        row.second_entry = second->entry_ref.symbol_id;
-        edges[row_count] = (loom_kernel_fusion_edge_t){
-            .first_site = row.first_site,
-            .second_site = row.second_site,
-            .expected_savings_ns = row.expected_savings_ns};
-        rows[row_count++] = row;
+        region_begin = region_end;
+      }
+      if (iree_status_is_ok(status)) {
+        status = iree_arena_allocate_array(scratch_arena, row_count,
+                                           sizeof(*edges), (void**)&edges);
+      }
+      if (iree_status_is_ok(status)) {
+        round->rows = rows;
+      }
+      if (iree_status_is_ok(status)) {
+        status = loom_cmd_fusion_plan_region(
+            rows, row_count, (uint32_t)site_count, scratch_arena, edges);
       }
     }
-    if (iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status) && !source->fusion.region_wide) {
       loom_kernel_fusion_plan_pairs(edges, row_count);
     }
     for (iree_host_size_t i = 0; i < row_count && iree_status_is_ok(status);

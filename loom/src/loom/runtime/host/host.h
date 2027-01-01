@@ -42,6 +42,7 @@ enum loom_runtime_fusion_flag_bits_e {
   LOOM_RUNTIME_FUSION_DISABLE_VERTICAL = 1u << 1,
   LOOM_RUNTIME_FUSION_ANALYZE_ONLY = 1u << 2,
   LOOM_RUNTIME_FUSION_OVERLAP_INDEPENDENT = 1u << 3,
+  LOOM_RUNTIME_FUSION_REGION_SCHEDULE = 1u << 4,
 };
 typedef uint32_t loom_runtime_fusion_flags_t;
 

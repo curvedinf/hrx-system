@@ -92,7 +92,17 @@ untouched placeholders:
   launch-count dispatches in decode (1,130 to 1,098; 60 to 28 total, with
   28 expert-routing counts left) and matches digests; the profile is
   `../tools/mi100/results/2026-12-31-exact-gdn-split-loop-profile.json`.
-  Whole-region planning and persistent GPU execution remain open items below.
+  An opt-in whole-region command-plan scheduler (`--launch_fusion=region`)
+  was also implemented and gated on `ep4loop`. It scans complete transparent
+  dispatch regions, proves the moving launch independent across every
+  intervening launch, and solves non-overlapping weighted intervals by
+  expected savings. The thermally settled single-pass AB matched every digest
+  and reused two additional fusion products (entries 1,553 -> 1,555), but all
+  five metrics regressed (0.9899/0.9967/0.9876/0.9965/0.9841), so the strict
+  gate rejected it
+  (`../tools/mi100/results/2027-01-01-region-schedule-ep4loop.{json,csv}`).
+  Persistent GPU execution and the complete region DAG/lifetime planner
+  remain open items below.
 
 ## Implementation progress (2026-12-28)
 
@@ -1987,9 +1997,11 @@ its schedules are algorithmic evidence for the generation items below.
 
 **Status — Early implementation, critical**
 
-The current planner optimizes endpoint-disjoint pairs within a maximum
-distance of three launches. The planned whole-region solver needs to
-consider complete dependency graphs.
+The default planner optimizes endpoint-disjoint pairs within a maximum
+distance of three launches. The opt-in `--launch_fusion=region` scheduler
+scans complete transparent dispatch regions and solves non-overlapping
+weighted intervals there, but the full dependency graph, lifetime/memory
+planning and persistent execution remain open.
 
 - [ ] Complete region dependency DAG.
 - [ ] Intermediate lifetime analysis.

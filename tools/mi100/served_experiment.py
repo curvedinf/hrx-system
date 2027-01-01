@@ -32,6 +32,7 @@ MODES = (
     "both",
     "overlap",
     "both-overlap",
+    "region",
     "legacy",
 )
 
@@ -87,7 +88,11 @@ def check_ready(base, server, names, timeout):
         try:
             with urllib.request.urlopen(base + "/v1/status", timeout=3) as f:
                 data = json.load(f)["data"]
-        except (urllib.error.URLError, TimeoutError):
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionResetError,
+        ):
             time.sleep(0.25)
             continue
         if len(data) == 4 and all(d["loom"]["registration"] == "ready" for d in data):

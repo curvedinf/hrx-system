@@ -40,7 +40,8 @@ enum {
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_VERTICAL |
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL |
       LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION |
-      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT,
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT |
+      LOOMC_CMD_PROGRAM_PRODUCT_FLAG_REGION_SCHEDULE,
 };
 
 typedef struct loomc_cmd_program_product_impl_t {
@@ -751,6 +752,8 @@ static loomc_status_t loomc_cmd_program_product_build_indexed(
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_DISABLE_HORIZONTAL) != 0;
   plan_options.fusion.overlap_independent =
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT) != 0;
+  plan_options.fusion.region_wide =
+      (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_REGION_SCHEDULE) != 0;
   plan_options.fusion.analyze_only =
       (flags & LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION) != 0;
   // A command compiler's native source cache also keeps the fusion products

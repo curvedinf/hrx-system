@@ -100,6 +100,9 @@ typedef enum loomc_cmd_program_product_flag_bits_e {
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_ANALYZE_FUSION = 1u << 3,
   // Schedule proven independent direct dispatches in the same wave.
   LOOMC_CMD_PROGRAM_PRODUCT_FLAG_OVERLAP_INDEPENDENT = 1u << 4,
+  // Plan pairs across complete transparent dispatch regions instead of the
+  // three-launch adjacency window.
+  LOOMC_CMD_PROGRAM_PRODUCT_FLAG_REGION_SCHEDULE = 1u << 5,
 } loomc_cmd_program_product_flag_bits_t;
 
 /// Bitmask of `loomc_cmd_program_product_flag_bits_t` values.

@@ -223,8 +223,11 @@ the measured per-phase rank clocks, power headroom and PCIe roots into a
 recommended owner ordinal.
 
 `--launch_fusion=overlap` groups independently proven neighboring dispatches
-with fusion off. `both-overlap` also enables both kinds of fusion. The
-default is `both`. Neither the placement nor overlap experiments change it.
+with fusion off. `both-overlap` also enables both kinds of fusion.
+`--launch_fusion=region` enables both kinds of fusion and lets the command-plan
+scheduler consider pairs across complete transparent dispatch regions instead
+of only the three-launch adjacency window. The default is `both`. None of the
+placement or scheduling experiments change it.
 
 ### Selecting collective placement offline
 
@@ -1466,6 +1469,29 @@ gate rejected it on shared-prefix decode (0.9912;
 memory/power contention is therefore measured but not removed, so owner
 selection remains opt-in and owner 0 with coherent storage remains the
 qualified default.
+
+### Whole-region launch scheduling (opt-in, rejected)
+
+`--launch_fusion=region` replaces the three-launch candidate scan in the
+command-plan realization with a complete transparent-region scan. For each
+launch it evaluates successive endpoints while every intervening launch is
+proven independent of the moving producer, and a weighted interval solver
+chooses non-overlapping pairs by expected savings across the region. The
+existing adjacency-window planner remains the default and is unchanged. The
+option is a scheduling change only: no kernel math changes.
+
+A thermally settled single-pass `AB` gate on `ep4loop` compared
+`--launch_fusion=both` (A) with `--launch_fusion=region` (B) using the same
+server binary and package. All output digests matched bitwise, and the
+compilation reports show region mode reused two additional generated fusion
+products (entries 1,553 -> 1,555; reused kernels 1,500 -> 1,502), so the
+whole-region planner was active. Every measured throughput metric fell
+(ratios 0.9899 decode, 0.9967 prefill, 0.9876 warmed decode, 0.9965
+shared-prefix prefill, 0.9841 shared-prefix decode), so the unchanged strict
+gate rejected it. The [run table](results/2027-01-01-region-schedule-ep4loop.csv)
+and [gate report](results/2027-01-01-region-schedule-ep4loop.json) record the
+measurement. Persistent GPU execution and the full region DAG/lifetime planner
+remain open.
 
 ### Bitwise-qualified GFX908 package at f786bfa
 

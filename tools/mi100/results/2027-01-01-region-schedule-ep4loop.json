@@ -1,0 +1,235 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "package": "ep4loop",
+  "server_sha256": "e5d40272be4ac66246ba53bd8b277224dc2f32e12460f8eb0ad2626fc3d3188b",
+  "settle_temperature_c": 48,
+  "arms": {
+    "A": {
+      "launch_fusion": "both"
+    },
+    "B": {
+      "launch_fusion": "region"
+    }
+  },
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.13998269695674,
+      "w5_prefill_tok_s": 1706.8775856861698,
+      "w1_warmed_decode_tok_s": 68.94470507728829,
+      "shared_prefix_prefill_tok_s": 1549.6967720335338,
+      "shared_prefix_decode_tok_s": 68.42789378214232
+    },
+    "001-B": {
+      "w5_decode_tok_s": 71.40866881419996,
+      "w5_prefill_tok_s": 1701.257384774907,
+      "w1_warmed_decode_tok_s": 68.08985445871011,
+      "shared_prefix_prefill_tok_s": 1544.340263704208,
+      "shared_prefix_decode_tok_s": 67.33661380518745
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.9898625719688781,
+      "w5_prefill_tok_s": 0.9967073204555537,
+      "w1_warmed_decode_tok_s": 0.9876009242824394,
+      "shared_prefix_prefill_tok_s": 0.9965435119786067,
+      "shared_prefix_decode_tok_s": 0.9840521179794129
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        71.40866881419996,
+        72.13998269695674,
+        0.9898625719688781
+      ],
+      [
+        "w5_prefill_tok_s",
+        1701.257384774907,
+        1706.8775856861698,
+        0.9967073204555537
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        68.08985445871011,
+        68.94470507728829,
+        0.9876009242824394
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1544.340263704208,
+        1549.6967720335338,
+        0.9965435119786067
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        67.33661380518745,
+        68.42789378214232,
+        0.9840521179794129
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": true,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 8.744150696787983,
+    "001-B": 9.162276166956872
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84677598152,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84463758122,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84158792781,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 84767478343,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1502,
+        "entries": 1555,
+        "workers": 8,
+        "stage_duration_sum_ns": 84150183540,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1502,
+        "entries": 1555,
+        "workers": 8,
+        "stage_duration_sum_ns": 83962568613,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1502,
+        "entries": 1555,
+        "workers": 8,
+        "stage_duration_sum_ns": 84201665893,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1496,
+        "reused_kernels": 59,
+        "entries": 1555,
+        "workers": 8,
+        "stage_duration_sum_ns": 84297563033,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "mode_evidence": {
+    "compilation_entries_A": 1553,
+    "compilation_entries_B": 1555,
+    "reused_kernels_A": 1500,
+    "reused_kernels_B": 1502,
+    "note": "both arms compiled the same 53 kernels per stage report; region mode reused two additional generated fusion products"
+  }
+}
