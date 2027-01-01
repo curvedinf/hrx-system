@@ -54,6 +54,7 @@ loom_check_test_suite(
         "aiter_g128_consumer.loom-test",
         "aiter_packed_projection.loom-test",
         "aiter_mistral5_fused_g128.loom-test",
+        "aiter_mistral5_moe_fused_g128.loom-test",
         "extern_entry.loom-test",
         "extern_fit.loom-test",
         "launch_fusion_cache.loom-test",

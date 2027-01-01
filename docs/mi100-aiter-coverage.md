@@ -235,15 +235,24 @@ trade-offs are the workload's accepted numerics, recorded in Part 0.
   formatted at `cd656082a8`) are checked in with bitwise helper tests and a
   four-dispatch composition
   fixture with `aiter_fused_ar_norm_int8_g128_f32_w4`. Both paths change
-  numerics relative to the bitwise-qualified defaults, and the NemoChonk
-  graph has no matching int8-G128 consumer sites because it uses the
-  three-stream FP32 `wide_residual` hyperconnection, so neither is defaulted.
-  An opt-in Mistral5 branch (`int8-fused` at `bfa45d6`) now wires the fused
-  provider and consumer through a `wide_residual` mode-2 adapter and
-  `fused_input_prepare` bridge, and `ep4int8` was gated: it booted and
-  executed 32 fused/scale/cast calls per submission, but all five metrics
-  regressed (0.5422--0.6714) and all output digests changed, so the strict
-  gate rejects it as a default.
+  numerics relative to the bitwise-qualified defaults, and the default
+  NemoChonk graph has no int8-G128 consumer sites, so neither is defaulted.
+  The earlier `int8-fused` branch (`bfa45d6`) wired the 3,072-wide residual
+  provider through a `wide_residual` mode-2 adapter and `fused_input_prepare`
+  bridge; `ep4int8` executed 32 fused/scale/cast calls per submission but
+  all five metrics regressed (0.5422--0.6714) and all output digests changed,
+  so the strict gate rejected it. The improved opt-in `fused-latent` branch
+  (`5ac34cd`) wires a 768-wide `@collective.allreduce_rms_int8_g128`
+  provider directly at the Mistral5 routed-expert latent all-reduce site and
+  feeds its INT8 G128 codes/scales into the latent-to-hidden
+  `@llm.projection.matrix_int8_g128` consumer. Its GPU accuracy witness
+  passes (zero code difference, 4.50e-4 max scale error, KLD 3.82e-6/4.70e-6;
+  `results/2027-01-01-aiter-fused-h768-qualification.json`); `ep4fl` boots
+  and executes 28 fused and 28 packed calls per submission, replacing the 28
+  latent all-reduces. The strict `ep4loop` AB gate still rejected it on all
+  five metrics (0.8678/0.9538/0.8774/0.9571/0.8704) and digest mismatch
+  (`results/2027-01-01-fused-latent-aiter-ep4loop.json`), so it remains
+  opt-in/non-default.
   A second opt-in branch (`packed-q8` at `856eb6a`) links the packed
   Q8_0->GS128 provider into the dense composition; its `ep4pack` package
   executed 120 `packed_all<2,1>` and 32 `packed_all<1,1>` calls per

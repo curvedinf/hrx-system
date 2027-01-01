@@ -1,0 +1,31 @@
+config.def @fused_h768.rows = 1 : index
+
+config.def @fused_h768.hidden = 768 : index
+
+config.def @fused_h768.group = 128 : index
+
+config.def @fused_h768.rank = 0 : index
+
+config.def @fused_h768.world = 4 : index
+
+config.def @fused_h768.epsilon = 9.9999997473787516e-06 : f32
+
+config.def @fused_h768.arena_base = 0 : i64
+
+config.def @fused_h768.arena_bytes = 16777216 : offset
+
+config.def @fused_h768.input_offset = 0 : offset
+
+command.def public @fused_h768() launch(%input: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer) {
+  %rows = config.get @fused_h768.rows : index
+  %hidden = config.get @fused_h768.hidden : index
+  %group = config.get @fused_h768.group : index
+  %rank = config.get @fused_h768.rank : index
+  %world = config.get @fused_h768.world : index
+  %epsilon = config.get @fused_h768.epsilon : f32
+  %base = config.get @fused_h768.arena_base : i64
+  %bytes = config.get @fused_h768.arena_bytes : offset
+  %input_offset = config.get @fused_h768.input_offset : offset
+  template.apply<@collective.allreduce_rms_int8_g128>(%rows, %hidden, %group, %rank, %world, %epsilon, %input, %gamma, %quantized, %scales, %base, %bytes, %input_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, i64, offset, offset)
+  command.return
+}

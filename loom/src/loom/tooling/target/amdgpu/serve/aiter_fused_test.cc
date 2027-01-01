@@ -402,6 +402,7 @@ TEST_F(AiterFusedTest, FourGpuAccuracyAndKld) {
   };
   const iree_string_view_t code_objects[] = {
       IREE_SV("aiter_fused_ar_norm_int8_g128_f32_w4.co"),
+      IREE_SV("aiter_fused_ar_norm_int8_g128_f32_w4_h768.co"),
   };
   const loom_runtime_sources_t sources = {
       .base_directory = iree_make_cstring_view(directory.c_str()),

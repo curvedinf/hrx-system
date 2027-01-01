@@ -1,0 +1,299 @@
+{
+  "date": "2027-01-01",
+  "order": "AB",
+  "baseline_package": "ep4loop",
+  "candidate_package": "ep4fl",
+  "server_sha256": "bfb5709cbd73cfdc280a73871fa9474f18a0e8f88147d451e7981ab075e82840",
+  "settle_temperature_c": 48,
+  "metrics": {
+    "000-A": {
+      "w5_decode_tok_s": 72.25692481465211,
+      "w5_prefill_tok_s": 1703.5833888084583,
+      "w1_warmed_decode_tok_s": 68.34261849549532,
+      "shared_prefix_prefill_tok_s": 1550.7780910046476,
+      "shared_prefix_decode_tok_s": 68.14751861224237
+    },
+    "001-B": {
+      "w5_decode_tok_s": 62.702749648376766,
+      "w5_prefill_tok_s": 1624.9542247458226,
+      "w1_warmed_decode_tok_s": 59.964320664850106,
+      "shared_prefix_prefill_tok_s": 1484.176398362499,
+      "shared_prefix_decode_tok_s": 59.31607823726725
+    }
+  },
+  "comparison": {
+    "ratios": {
+      "w5_decode_tok_s": 0.8677749545696419,
+      "w5_prefill_tok_s": 0.9538448398950218,
+      "w1_warmed_decode_tok_s": 0.8774074213852744,
+      "shared_prefix_prefill_tok_s": 0.9570527253199703,
+      "shared_prefix_decode_tok_s": 0.8704070147406865
+    },
+    "failures": [
+      [
+        "w5_decode_tok_s",
+        62.702749648376766,
+        72.25692481465211,
+        0.8677749545696419
+      ],
+      [
+        "w5_prefill_tok_s",
+        1624.9542247458226,
+        1703.5833888084583,
+        0.9538448398950218
+      ],
+      [
+        "w1_warmed_decode_tok_s",
+        59.964320664850106,
+        68.34261849549532,
+        0.8774074213852744
+      ],
+      [
+        "shared_prefix_prefill_tok_s",
+        1484.176398362499,
+        1550.7780910046476,
+        0.9570527253199703
+      ],
+      [
+        "shared_prefix_decode_tok_s",
+        59.31607823726725,
+        68.14751861224237,
+        0.8704070147406865
+      ]
+    ],
+    "passed": false
+  },
+  "digest_match": false,
+  "digests": {
+    "000-A": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "b4a8115cc09a62e86d126ef9c2a40d614fb5cb69debdb547aec5ab2bcc7bd14a",
+        "c1c9fe0e4250f4f1342449674834c45c9a03a3c9d518275bf053c298b6dceea1",
+        "a72ee540a4b37be4328e0bafb1b536cbfc227b48d8c01814242e8640c24b8351"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "80023445647939022a04d93c9908691ae7cf7f89672f185b46bff88ff5eb4f88",
+        "9b8c82cfb7d1a59e747f1f7221b1891b1c038ecac87d1c65dd635b126a887ba8",
+        "f03d6bfd7c0f1542eb1c63a3ab2578332e5e88624f882f0db371048a45b1bff2"
+      ]
+    },
+    "001-B": {
+      "shared_content_sha256": "a991e7ea86b6c5a6b2f73387835100237652474d46df282e7decafa4271cebf1",
+      "warmup_short": "1dfd3bdeafe91858222cbb772ebea6b47b894680f4a307f5d59952828339e149",
+      "w5_cold": [
+        "02df7fbf76a15c3beb1026a3761e7f86a40c028a3f6a288d8e5636e0593b3978",
+        "816ddbb5b22009f792c8462f1c98636fac4b6f8d6d4e1ec4b6399367eed7c258",
+        "672f98d73850352f9df726975756f6a547f1d955d55ecd55c5da9f32dd175575"
+      ],
+      "w1_warm_prefix": "854881cb0acac7b53027ee63deddfa6dede8cc5cad6c86d75209a7de21353b3a",
+      "w1_warmed": [
+        "0f81ab1c789ebcf287b11283d16b38e447fec8df0626ec7b65e268972a5e2de3",
+        "28767a056bd013b826b0279d9e809d4a842c82455d000667ec9779f70f9cb82f",
+        "23bc7597ac1983480b5fc04857d231ce32e33c5e2424f06708d984709b8f2df1"
+      ]
+    }
+  },
+  "boot_s": {
+    "000-A": 36.044838946312666,
+    "001-B": 35.33487874409184
+  },
+  "compilation": {
+    "000-A": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351558516826,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351433533375,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 53,
+        "reused_kernels": 1500,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351168038972,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1494,
+        "reused_kernels": 59,
+        "entries": 1553,
+        "workers": 8,
+        "stage_duration_sum_ns": 351854949251,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ],
+    "001-B": [
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 51,
+        "reused_kernels": 1520,
+        "entries": 1571,
+        "workers": 8,
+        "stage_duration_sum_ns": 342480169390,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 1484,
+        "reused_kernels": 87,
+        "entries": 1571,
+        "workers": 8,
+        "stage_duration_sum_ns": 342929182890,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 51,
+        "reused_kernels": 1520,
+        "entries": 1571,
+        "workers": 8,
+        "stage_duration_sum_ns": 342272102708,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      },
+      {
+        "event": "compilation",
+        "commands": 11,
+        "kernels": 51,
+        "reused_kernels": 1520,
+        "entries": 1571,
+        "workers": 8,
+        "stage_duration_sum_ns": 341798517860,
+        "notes": 0,
+        "warnings": 0,
+        "errors": 0,
+        "omitted_diagnostics": 0,
+        "diagnostics": []
+      }
+    ]
+  },
+  "commands": {
+    "000-A": [
+      "/home/curved/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+      "--listen=127.0.0.1:56289",
+      "--launch_fusion=both",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank0/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank1/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank2/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4loop-rank3/model.json"
+    ],
+    "001-B": [
+      "/home/curved/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve",
+      "--devices=/home/curved/models/NemoChonk-UD-Q4_K_XL/devices-ep4.json",
+      "--listen=127.0.0.1:54373",
+      "--launch_fusion=both",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4fl-rank0/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4fl-rank1/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4fl-rank2/model.json",
+      "--model=/home/curved/models/NemoChonk-UD-Q4_K_XL/ep4fl-rank3/model.json"
+    ]
+  },
+  "strict_passed": false,
+  "wiring_source": {
+    "fork_branch": "fused-latent",
+    "fork_commit": "5ac34cddee5f2f767190e9d63237b3fe87eb29db",
+    "package": "ep4fl",
+    "graph_site": "Mistral5 routed-expert latent all-reduce + RMSNorm (@llm.mistral5.latent_relu2_moe)",
+    "provider": "@collective.allreduce_rms_int8_g128",
+    "kernel": "aiter_fused_ar_norm_int8_g128_f32_w4_h768",
+    "code_object": "aiter_fused_ar_norm_int8_g128_f32_w4_h768.co",
+    "consumer": "@llm.projection.matrix_int8_g128",
+    "consumer_projection": "shared latent-to-hidden projection (768 -> 3072)",
+    "guard": "world == 4 at runtime; other worlds keep the exact path"
+  },
+  "tests": {
+    "python records": "//tools/mi100:aiter_fused_code_object_test and //tools/mi100:aiter_fused_h768_code_object_test passed (6 tests including 768 ABI, source, code-object digest)",
+    "loom selection": "//loom/src/loom/transforms/kernel/test:aiter_mistral5_moe_fused_g128 passed (4 dispatches: fused all-reduce/RMSNorm/G128, weight-scale derivation, scale cast, packed MT=1 GEMM)",
+    "gpu accuracy": "//loom/src/loom/tooling/target/amdgpu/serve:aiter_fused_h768_test passed (TP4 rows 1/32/512, 0 code difference, max scale rel 4.50085e-4, mean/max activation KLD 3.81904e-6/4.70235e-6)",
+    "gpu original fused": "//loom/src/loom/tooling/target/amdgpu/serve:aiter_fused_test passed (TP4 rows 1/32/512, max code difference 1)"
+  },
+  "rejected_reason": "output digests did not match bitwise; failed metrics: w5_decode_tok_s, w5_prefill_tok_s, w1_warmed_decode_tok_s, shared_prefix_prefill_tok_s, shared_prefix_decode_tok_s; the INT8 G128 activation quantization and packed projected path are not bit-preserving against the exact FP32/Q8 graph, so the feature remains opt-in and non-default",
+  "profile": {
+    "record": "tools/mi100/results/2027-01-01-fused-latent-aiter-profile.json",
+    "dispatches_per_submission": {
+      "2526": 32,
+      "2110": 4,
+      "1426": 4,
+      "1126": 72
+    },
+    "kernel_calls_per_submission": {
+      "aiter_fused_ar_norm_int8_g128_f32_w4_h768": 28,
+      "packed_all<2,1>": 28,
+      "packed_all<1,1>": 28,
+      "aiter_q8_g128_scales_gfx908": 28,
+      "aiter_g128_scale_cast_gfx908": 28
+    },
+    "prefill_allreduce_large_calls": {
+      "ep4loop": 188,
+      "ep4fl": 160
+    },
+    "decode_small_allreduce_calls": {
+      "ep4loop": 68,
+      "ep4fl": 40
+    },
+    "prefill_512_busy_ms": 304.75012,
+    "fused_h768_prefill_ms": 19.281405,
+    "packed_prefill_ms": 13.94661,
+    "decode_busy_ms": 14.079331111111111,
+    "fused_h768_decode_ms": 1.028491111111111,
+    "packed_decode_ms": 1.7188822222222222,
+    "graph_dispatch_counts": [
+      2526,
+      2110,
+      1426,
+      1126
+    ]
+  }
+}

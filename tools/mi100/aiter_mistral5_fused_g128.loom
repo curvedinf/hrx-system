@@ -54,3 +54,27 @@ template.def<@mistral5.wide_residual_fused_int8_g128> priority(20) @mistral5_wid
   template.apply<@collective.allreduce_residual_rms_int8_g128>(%rows, %hidden, %group, %rank, %world, %epsilon, %scaled, %zero, %pre, %gamma, %codes, %scales, %collective_base, %collective_bytes, %zero_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, buffer, buffer, i64, offset, offset)
   template.return %codes, %scales : buffer, buffer
 }
+
+// Fused 768-wide routed-expert latent all-reduce/RMSNorm/INT8 G128 producer and
+// INT8 projection consumer used by the Mistral5 MoE graph branch.
+template.decl @mistral5.latent_fused_int8(%rows: index, %H: index, %L: index, %rank: index, %world: index, %collective_base: i64, %collective_bytes: offset, %weight_bytes: index, %input: buffer, %gamma: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer)
+
+template.def<@mistral5.latent_fused_int8> @mistral5_latent_fused_int8(%rows: index, %H: index, %L: index, %rank: index, %world: index, %collective_base: i64, %collective_bytes: offset, %weight_bytes: index, %input: buffer, %gamma: buffer, %weight: view<[%weight_bytes]xi8>, %output: buffer) where [range(%rows, 1, 512), eq(%H, 3072), eq(%L, 768)] {
+  %four = index.constant 4 : offset
+  %two_bytes = index.constant 2 : offset
+  %zero_offset = index.constant 0 : offset
+  %latent_size = index.constant 768 : index
+  %group_size = index.constant 128 : index
+  %hidden_size = index.constant 3072 : index
+  %groups = index.div %latent_size, %group_size : index
+  %scale_elements = index.mul %rows, %groups : index
+  %scale_bytes = index.scale %scale_elements, %two_bytes : index, offset -> offset
+  %latent_elements = index.mul %rows, %latent_size : index
+  %latent_bytes = index.scale %latent_elements, %four : index, offset -> offset
+  %codes = buffer.alloca<global> align(256) %latent_bytes : buffer
+  %scales = buffer.alloca<global> align(16) %scale_bytes : buffer
+  %epsilon = scalar.constant 9.9999997473787516e-06 : f32
+  template.apply<@collective.allreduce_rms_int8_g128>(%rows, %latent_size, %group_size, %rank, %world, %epsilon, %input, %gamma, %codes, %scales, %collective_base, %collective_bytes, %zero_offset) : (index, index, index, index, index, f32, buffer, buffer, buffer, buffer, i64, offset, offset)
+  template.apply<@llm.projection.matrix_int8_g128>(%rows, %latent_size, %hidden_size, %weight_bytes, %codes, %scales, %weight, %output) : (index, index, index, index, buffer, buffer, view<[%weight_bytes]xi8>, buffer)
+  template.return
+}

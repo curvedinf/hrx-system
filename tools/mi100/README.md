@@ -2520,12 +2520,26 @@ grid variants. The composition fixture
 passed) joins the existing fused all-reduce/residual/RMSNorm/INT8-G128
 provider `aiter_fused_ar_norm_int8_g128_f32_w4` (768-lane workgroup, 128
 bytes fixed shared storage) to that consumer and checks the resulting
-four-dispatch program. The served NemoChonk graph still emits its three-stream
-FP32 `wide_residual` hyperconnection and has no
+four-dispatch program. A second fused family,
+`@collective.allreduce_rms_int8_g128`, serves the 768-wide Mistral5
+routed-expert latent rows, which have no residual operand. Its
+`aiter_fused_ar_norm_int8_g128_f32_w4_h768` code object (192-lane workgroup,
+128 bytes fixed shared storage, 10 arguments) is built by
+`tools/mi100/aiter_fused_h768_code_object.py` from
+`tools/mi100/aiter_fused_ar_norm_quant_h768_gfx908.hip`. The four-GPU
+`aiter_fused_h768_test` checks rows 1, 32 and 512 against an independent
+double-precision reference with zero INT8 code difference, 4.50e-4 maximum
+scale relative error and mean/max dequantized-activation KLD
+3.82e-6/4.70e-6
+([`results/2027-01-01-aiter-fused-h768-qualification.json`](results/2027-01-01-aiter-fused-h768-qualification.json)).
+The fixture `aiter_mistral5_moe_fused_g128.loom-test` (1 passed) joins that
+provider to `@llm.projection.matrix_int8_g128` at K=768/N=3072 and checks the
+four dispatches and grids. The served NemoChonk graph still emits its
+three-stream FP32 `wide_residual` hyperconnection and has no
 `@collective.allreduce_residual_rms_int8_g128` or
-`@llm.projection.matrix_int8_g128` application site, so the fused/consumer
-providers remain opt-in; the strict digest gate also excludes their
-numeric-changing activation format from the default.
+`@llm.projection.matrix_int8_g128` application site in the default branch, so
+the fused/consumer providers remain opt-in; the strict digest gate also
+excludes their numeric-changing activation format from the default.
 
 ### Shared-span decode dispatch candidate, rejected
 
@@ -2598,6 +2612,44 @@ world-4 bridge alone cost 100.733 ms in the 512-token prefill graph and
 0.808 ms in decode per rank submission; the numeric change and double
 collective synchronization keep this opt-in path out of the default until
 it is made bitwise-exact or an owner accepts its numerics.
+
+### Mistral5 768-wide latent fused provider and INT8 G128 consumer (opt-in, rejected)
+
+The model-source branch `fused-latent` at commit `5ac34cd` replaces the
+redundant full-width wide-residual bridge with the actual all-reduce site in
+the routed-expert MoE latent path. In `@llm.mistral5.latent_relu2_moe`, the
+world-4 path applies the new
+`@collective.allreduce_rms_int8_g128` provider directly to the 768-wide
+reduced projection rows (no residual operand exists at this site), then
+feeds the emitted INT8 G128 codes and fp16 group scales to
+`@llm.projection.matrix_int8_g128` for the latent-to-hidden projection
+instead of running the separate `allreduce`/`rms_rows` pair and FP32 Q8
+projection. The adapter helper `@mistral5.latent_fused_int8` is mirrored in
+`tools/mi100/aiter_mistral5_fused_g128.loom`. The runtime guard keeps the
+exact path for worlds other than four.
+
+The resulting `ep4fl` package boots and serves the four-rank known-answer
+probe. Its dispatch profile
+([`results/2027-01-01-fused-latent-aiter-profile.json`](results/2027-01-01-fused-latent-aiter-profile.json))
+confirms the path executes: 28 calls per submission of the 768-wide fused
+kernel, 28 packed MT=2 (prefill) or MT=1 (decode) GEMMs, 28 scale
+derivations and 28 scale casts. In the 512-token prefill graph the 28
+replaced MoE latent all-reduce calls reduce `allreduce_large` from
+188 to 160 (decode small allreduce 68 to 40); the fused kernel costs 19.281
+ms of the 304.750 ms prefill busy graph and 1.028 ms of the 14.079 ms decode
+graph per rank submission, while the packed consumer costs 13.947 ms /
+1.719 ms.
+
+The thermally settled single-pass `AB` gate against `ep4loop` is recorded in
+[`results/2027-01-01-fused-latent-aiter-ep4loop.json`](results/2027-01-01-fused-latent-aiter-ep4loop.json):
+all output digests changed and all five throughput metrics regressed
+(ratios `0.9538` prefill, `0.9571` shared-prefix prefill, `0.8678` decode,
+`0.8774` warmed decode, `0.8704` shared-prefix decode). The strict gate
+rejected the candidate. The 4.2%-4.6% prefill regression is much smaller than
+the prior wide-residual bridge's 32%-46% regression, and decode's 12%-13%
+regression reflects the extra packed projection and fused-kernel latency.
+The path remains opt-in and non-default because INT8 G128 activation
+quantization is not bitwise-equivalent to the exact FP32/Q8 graph.
 
 ### Mistral5 packed Q8_0->GS128 projection graph wiring (opt-in, rejected)
 

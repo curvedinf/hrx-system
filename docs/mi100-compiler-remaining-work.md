@@ -57,15 +57,26 @@ untouched placeholders:
   `tools/mi100/aiter_g128_projection.loom`,
   `tools/mi100/aiter_fused_collective.loom`). The fork prep kernels and
   bitwise helper tests are at `ca05fd1dc4` (formatted at `cd656082a8`). An
-  opt-in Mistral5 graph branch (`int8-fused` at `bfa45d6`) wires both
-  providers via a `wide_residual` mode-2 adapter and a fused-input bridge;
-  its `ep4int8` package was gated and rejected on all five metrics
-  (0.5422/0.6474/0.5437/0.6714/0.5453) and changed digests, so it is not
-  defaulted. The packed provider alone was also wired on an opt-in branch
-  (`packed-q8` at `856eb6a`) and gated as `ep4pack`: it ran 120 MT=2 and 32
-  MT=1 packed GEMMs per long-prefill submission but changed w5/w1 digests
-  and regressed four of five metrics (0.9931/0.9720/0.9929/0.9759/1.0024),
-  so it remains non-default.
+  opt-in Mistral5 graph branch (`fused-latent` at `5ac34cd`) wires the fused
+  provider at the actual 768-wide routed-expert latent all-reduce site with
+  a new `@collective.allreduce_rms_int8_g128` family and code object
+  (`aiter_fused_ar_norm_int8_g128_f32_w4_h768`), feeding the INT8 codes and
+  scales directly into the INT8 G128 latent-to-hidden consumer. Its GPU
+  witness passes (zero code difference, 4.50e-4 max scale relative error,
+  mean/max activation KLD 3.82e-6/4.70e-6;
+  `../tools/mi100/results/2027-01-01-aiter-fused-h768-qualification.json`),
+  and `ep4fl` boots and serves the four-rank probe. The strict
+  `ep4loop` vs `ep4fl` AB gate rejected it on all five metrics
+  (0.8678/0.9538/0.8774/0.9571/0.8704) and digest mismatch
+  (`../tools/mi100/results/2027-01-01-fused-latent-aiter-ep4loop.{json,csv}`);
+  the profile shows 28 fused and 28 packed calls per submission, replacing
+  the 28 latent all-reduces, while the prior `int8-fused` branch's
+  `wide_residual` mode-2 bridge (`0.5422/0.6474/0.5437/0.6714/0.5453`) had
+  regressed far more. The packed provider alone was also wired on an opt-in
+  branch (`packed-q8` at `856eb6a`) and gated as `ep4pack`: it ran 120 MT=2
+  and 32 MT=1 packed GEMMs per long-prefill submission but changed w5/w1
+  digests and regressed four of five metrics
+  (0.9931/0.9720/0.9929/0.9759/1.0024), so it remains non-default.
 - **Attention and recurrence**: the int8 G128 KV writer matches the Triton
   writer byte-for-byte and is checked in as provider
   `tools/mi100/aiter_kv_cache_g128.loom` with code object
@@ -1640,9 +1651,14 @@ so the unified attention's adoption includes quantizing the cache.
   1, 32 and 512 against an independent reference, recording at most one INT8
   code difference, 4.52e-4 maximum scale relative error and mean/max
   per-row dequantized-activation KLD 4.72e-6/5.17e-6
-  (`tools/mi100/results/2026-12-30-aiter-fused-accuracy.json`). That is
-  activation-level qualification; the served graph does not yet apply the
-  family or consume INT8 activations.
+  (`tools/mi100/results/2026-12-30-aiter-fused-accuracy.json`). A second
+  768-wide fused provider, `@collective.allreduce_rms_int8_g128`, has its
+  own GPU witness (`aiter_fused_h768_test`: zero code difference, 4.50e-4
+  max scale relative error, mean/max activation KLD 3.82e-6/4.70e-6) and is
+  wired with the INT8 G128 projection consumer on the opt-in `fused-latent`
+  branch (`ep4fl`). That is activation-level qualification; the opt-in
+  branch is rejected by the strict digest/throughput gate and the default
+  served graph does not consume INT8 activations.
   The first is the reference of `extern_aiter_norm_test`: written in Loom's
   own arithmetic from the fork's definition of `rms_norm_g128`, run on the
   device beside the kernel, with the tolerances' margins measured. It covers

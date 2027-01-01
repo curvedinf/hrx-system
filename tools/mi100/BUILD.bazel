@@ -11,6 +11,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "aiter_allreduce_gfx908.hip",
     "aiter_fused_ar_norm_quant_gfx908.hip",
+    "aiter_fused_ar_norm_quant_h768_gfx908.hip",
 ])
 
 iree_py_library(
@@ -694,6 +695,25 @@ iree_py_test(
         "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4.json",
     ],
     main = "aiter_fused_code_object_test.py",
+)
+
+iree_py_library(
+    name = "aiter_fused_h768_code_object",
+    srcs = ["aiter_fused_h768_code_object.py"],
+    deps = [":stamp_code_object"],
+)
+
+iree_py_test(
+    name = "aiter_fused_h768_code_object_test",
+    srcs = ["aiter_fused_h768_code_object_test.py"],
+    data = [
+        "aiter_fused_ar_norm_quant_h768_gfx908.hip",
+        "aiter_fused_collective.loom",
+        "aiter_mistral5_fused_g128.loom",
+        "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4_h768.co",
+        "//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4_h768.json",
+    ],
+    main = "aiter_fused_h768_code_object_test.py",
 )
 
 iree_py_library(

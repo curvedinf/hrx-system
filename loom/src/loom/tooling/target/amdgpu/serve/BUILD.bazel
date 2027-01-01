@@ -298,6 +298,14 @@ genrule(
 )
 
 genrule(
+    name = "aiter_fused_h768_code_object",
+    srcs = ["//tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4_h768.co"],
+    outs = ["testdata/aiter/aiter_fused_ar_norm_int8_g128_f32_w4_h768.co"],
+    cmd = "cp $(location //tools/mi100/testdata/aiter:aiter_fused_ar_norm_int8_g128_f32_w4_h768.co) $@",
+    testonly = True,
+)
+
+genrule(
     name = "aiter_fused_test_source",
     srcs = [
         "testdata/aiter/fused_command.loom",
@@ -308,11 +316,23 @@ genrule(
     testonly = True,
 )
 
+genrule(
+    name = "aiter_fused_h768_test_source",
+    srcs = [
+        "testdata/aiter/fused_h768_command.loom",
+        "//tools/mi100:aiter_fused_collective.loom",
+    ],
+    outs = ["testdata/aiter/fused_h768.loom"],
+    cmd = "cat $(location //tools/mi100:aiter_fused_collective.loom) $(location testdata/aiter/fused_h768_command.loom) > $@",
+    testonly = True,
+)
+
 loom_cc_test(
     name = "aiter_fused_test",
     srcs = ["aiter_fused_test.cc"],
     data = [
         ":aiter_fused_code_object",
+        ":aiter_fused_h768_code_object",
         ":aiter_fused_test_source",
     ],
     resource_group = GPU_DEVICE_RESOURCE_GROUP,
@@ -328,6 +348,37 @@ loom_cc_test(
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/program:jit",
+        "//loom/src/loom/runtime/testing:compiler",
+        "//loom/src/loom/runtime/testing:device",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "aiter_fused_h768_test",
+    srcs = ["aiter_fused_h768_test.cc"],
+    data = [
+        ":aiter_fused_code_object",
+        ":aiter_fused_h768_code_object",
+        ":aiter_fused_h768_test_source",
+    ],
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _GPU_TEST_TAGS,
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:amdgpu_hal",
+    ] + _GPU_REQUIREMENTS),
+    deps = [
+        ":test_compiler",
+        ":test_device",
+        "//loom/binding/c:loomc",
+        "//loom/src/loom/runtime/device",
+        "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/host",
+        "//loom/src/loom/runtime/program:jit",
+        "//loom/src/loom/runtime/program:sources",
         "//loom/src/loom/runtime/testing:compiler",
         "//loom/src/loom/runtime/testing:device",
         "//runtime/src/iree/base",

@@ -1,0 +1,51 @@
+{
+  "date": "2027-01-01",
+  "provider": "@collective.allreduce_rms_int8_g128",
+  "kernel": "aiter_fused_ar_norm_int8_g128_f32_w4_h768",
+  "code_object": "aiter_fused_ar_norm_int8_g128_f32_w4_h768.co",
+  "sha256": "9d99684f0cb46074582d384b98c10d33b03d74de504d49e2725471a3632aa3fd",
+  "source": "tools/mi100/aiter_fused_ar_norm_quant_h768_gfx908.hip",
+  "source_sha256": "1b23b08c7db465ba2eec489666207473c6ca8698e1a125060db879ce551881df",
+  "target": "amdgcn-amd-amdhsa--gfx908",
+  "workgroup_size": [
+    192,
+    1,
+    1
+  ],
+  "workgroup_storage_bytes": 128,
+  "arguments": [
+    "global_buffer",
+    "global_buffer",
+    "global_buffer",
+    "global_buffer",
+    "by_value",
+    "by_value",
+    "by_value",
+    "by_value",
+    "by_value",
+    "by_value"
+  ],
+  "tests": {
+    "python records": "aiter_fused_code_object_test + aiter_fused_h768_code_object_test (6 tests passed)",
+    "loom selection": "//loom/src/loom/transforms/kernel/test:aiter_mistral5_moe_fused_g128 (1 passed)",
+    "gpu accuracy": "//loom/src/loom/tooling/target/amdgpu/serve:aiter_fused_h768_test (1 passed)"
+  },
+  "gpu_witness": {
+    "test": "AiterFusedH768Test.FourGpuLatentAccuracyAndKld",
+    "world": 4,
+    "rows": [
+      1,
+      32,
+      512
+    ],
+    "hidden": 768,
+    "group_size": 128,
+    "repeats": 2,
+    "max_abs_code_difference": 0,
+    "max_scale_relative_error": 0.000450085,
+    "mean_activation_kld": 3.81904e-06,
+    "max_activation_kld": 4.70235e-06,
+    "rank_rows_checked": 2180,
+    "note": "Independent double-precision reference over TP4 all-reduce, RMSNorm and per-group INT8 quantization with fp16 scales; dequantized-activation KLD is activation-level, not model-logit KLD."
+  }
+}

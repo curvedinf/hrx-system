@@ -25,3 +25,29 @@ template.def<@collective.allreduce_residual_rms_int8_g128> priority(20) @collect
   kernel.launch @aiter_fused_ar_norm_int8_g128_f32_w4[%programs](%input, %residual_in, %residual_out, %gamma, %quantized, %scales, %arena_base, %arena_bytes_i64, %input_offset_i64, %elements_i64, %epsilon, %rank_i64) : [index](buffer, buffer, buffer, buffer, buffer, buffer, i64, i64, i64, i64, f32, i64)
   template.return
 }
+
+// The 768-wide Mistral5 routed-expert latent all-reduce + RMSNorm + INT8
+// quantization provider. The site has no residual operand, so the family
+// carries the reduced rows directly to int8 codes and fp16 group scales. Its
+// kernel stages the rank slice at 2 MiB and the partials at the 10 MiB floor,
+// with signals in the coherent tail at align_up(arena_bytes, 4096).
+
+template.decl @collective.allreduce_rms_int8_g128(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset)
+
+kernel.extern code_object("aiter_fused_ar_norm_int8_g128_f32_w4_h768.co") code_symbol("aiter_fused_ar_norm_int8_g128_f32_w4_h768") workgroup_storage_bytes(128) @aiter_fused_ar_norm_int8_g128_f32_w4_h768(%programs: index) {
+  %one = index.constant 1 : index
+  %threads = index.constant 192 : index
+  kernel.launch.config workgroups(%programs, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: i64, %input_offset: i64, %elements: i64, %epsilon: f32, %rank: i64)
+
+template.def<@collective.allreduce_rms_int8_g128> priority(20) @collective_allreduce_rms_int8_g128_aiter_h768(%rows: index, %hidden: index, %group: index, %rank: index, %world: index, %epsilon: f32, %input: buffer, %gamma: buffer, %quantized: buffer, %scales: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset) where [eq(%hidden, 768), eq(%group, 128), ge(%rows, 1), le(%rows, 512)] {
+  %c80 = index.constant 80 : index
+  %programs = index.min %rows, %c80 : index
+  %elements = index.mul %rows, %hidden : index
+  %elements_i64 = index.cast %elements : index to i64
+  %arena_bytes_i64 = index.cast %arena_bytes : offset to i64
+  %input_offset_i64 = index.cast %input_offset : offset to i64
+  %rank_i64 = index.cast %rank : index to i64
+  kernel.launch @aiter_fused_ar_norm_int8_g128_f32_w4_h768[%programs](%input, %gamma, %quantized, %scales, %arena_base, %arena_bytes_i64, %input_offset_i64, %elements_i64, %epsilon, %rank_i64) : [index](buffer, buffer, buffer, buffer, i64, i64, i64, i64, f32, i64)
+  template.return
+}

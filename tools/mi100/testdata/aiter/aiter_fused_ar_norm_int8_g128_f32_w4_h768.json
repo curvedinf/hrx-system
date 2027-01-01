@@ -1,0 +1,83 @@
+{
+  "recipe": "aiter_fused_ar_norm_int8_g128_f32_w4_h768",
+  "fork_revision": "c196c597f7",
+  "source": "aiter_fused_ar_norm_quant_h768_gfx908.hip",
+  "source_sha256": "1b23b08c7db465ba2eec489666207473c6ca8698e1a125060db879ce551881df",
+  "compiler": "/opt/rocm/llvm/bin/clang",
+  "kernels": [
+    {
+      "kernel": "aiter_fused_ar_norm_int8_g128_f32_w4_h768",
+      "code_object": "aiter_fused_ar_norm_int8_g128_f32_w4_h768.co",
+      "target": "amdgcn-amd-amdhsa--gfx908",
+      "arguments": [
+        {
+          "index": 0,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 0
+        },
+        {
+          "index": 1,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 8
+        },
+        {
+          "index": 2,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 16
+        },
+        {
+          "index": 3,
+          "kind": "global_buffer",
+          "size": 8,
+          "offset": 24
+        },
+        {
+          "index": 4,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 32
+        },
+        {
+          "index": 5,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 40
+        },
+        {
+          "index": 6,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 48
+        },
+        {
+          "index": 7,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 56
+        },
+        {
+          "index": 8,
+          "kind": "by_value",
+          "size": 4,
+          "offset": 64
+        },
+        {
+          "index": 9,
+          "kind": "by_value",
+          "size": 8,
+          "offset": 72
+        }
+      ],
+      "workgroup_size": [
+        192,
+        1,
+        1
+      ],
+      "workgroup_storage_bytes": 128,
+      "sha256": "9d99684f0cb46074582d384b98c10d33b03d74de504d49e2725471a3632aa3fd"
+    }
+  ]
+}
