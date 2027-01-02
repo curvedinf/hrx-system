@@ -1,0 +1,51 @@
+{
+  "date": "2027-01-02",
+  "package": "ep4loopar64c64",
+  "package_root": "/home/curved/models/NemoChonk-UD-Q4_K_XL",
+  "collective_policy": {
+    "control_bytes": 2097152,
+    "stripe_bytes": 8388608,
+    "slots": 0,
+    "program_cap": 64
+  },
+  "capture": {
+    "trace_sha256": "a9ab84a04c5f5c37265602be8ab7d4a44ae369a432ef3eb0d1b16deaf988854a",
+    "jobs": {
+      "warm": "1fea7fa03317",
+      "prefill_small": "1fea7fa03317",
+      "prefill_long": "1fea7fa03317",
+      "decode": "6b49c7b7da77"
+    },
+    "note": "Steady-state dispatch profiles; the first lazy-load graph is excluded from graph totals."
+  },
+  "graphs": [
+    {
+      "name": "prefill_2406",
+      "instances": 32,
+      "total_dispatch_ms_median": 265.93,
+      "allreduce_ms_median": 43.39,
+      "target_met": false
+    },
+    {
+      "name": "prefill_2070",
+      "instances": 4,
+      "total_dispatch_ms_median": 151.9,
+      "allreduce_ms_median": 20.75,
+      "target_met": true
+    },
+    {
+      "name": "decode_1098",
+      "instances": 72,
+      "total_dispatch_ms_median": 11.8,
+      "allreduce_ms_median": 1.54,
+      "target_met": true
+    }
+  ],
+  "evidence": {
+    "aiter_collective_loom_sha256": "df569185ba352fda0462cdc521ad47117b9c99de0e01f6a026240298f7af3a85",
+    "aiter_allreduce_hip_sha256": "519d52805ddcb28be88f5d335e8240cfc0aae7e035424396455d88eb01c8820b",
+    "aiter_allreduce_1stage_sha256": "318598310a0e1f48d867c82b0b155138c2c9a522418760d8ebee2fa1c0586d20",
+    "aiter_allreduce_2stage_sha256": "0635fb431f558d93b50c136ccf7101a25c27bf0933f5ef308a33e1ab42647dc9",
+    "loom_serve_sha256": "a9995ed0c184c553a7787fa2322da2df773b7a553a33f9447d1da464e056e281"
+  }
+}
