@@ -25,9 +25,17 @@ def main() -> int:
     parser.add_argument("--source-package", default="ep4loopar")
     parser.add_argument("--package", default="ep4loopar64")
     parser.add_argument("--collective-bytes", type=int, default=67108864)
+    parser.add_argument(
+        "--program-cap",
+        type=int,
+        default=16,
+        help="Maximum two-stage workgroups per rank (16, 48, 64, or 80).",
+    )
     args = parser.parse_args()
     if args.collective_bytes <= 0 or args.collective_bytes % (8 * 1024 * 1024):
         raise SystemExit("collective bytes must be a positive multiple of 8 MiB")
+    if args.program_cap not in (16, 48, 64, 80):
+        raise SystemExit("program cap must be one of 16, 48, 64, or 80")
     for rank in range(4):
         source = args.root / f"{args.source_package}-rank{rank}"
         destination = args.root / f"{args.package}-rank{rank}"
@@ -37,7 +45,21 @@ def main() -> int:
         for entry in source.iterdir():
             if entry.name == "model.json":
                 continue
-            os.symlink(entry, destination / entry.name)
+            if entry.name == "aiter_collective.loom" and args.program_cap != 16:
+                text = entry.read_text()
+                text = text.replace(
+                    "  %c16 = index.constant 16 : index",
+                    f"  %c{args.program_cap} = index.constant {args.program_cap} : index",
+                    1,
+                )
+                text = text.replace(
+                    "%programs = index.min %positive, %c16 : index",
+                    f"%programs = index.min %positive, %c{args.program_cap} : index",
+                    1,
+                )
+                (destination / entry.name).write_text(text)
+            else:
+                os.symlink(entry, destination / entry.name)
         model = json.loads((source / "model.json").read_text())
         model["name"] = f"nemochonk-{args.package}-r{rank}"
         model["definition"]["options"]["loom_collective_bytes"] = (
