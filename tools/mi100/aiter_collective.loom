@@ -6,9 +6,8 @@
 // family is limited to 16,384 elements and launches one 1024-lane program per
 // rank; the large family launches 512-lane workgroups capped at sixteen
 // programs. Payload stripes start at 2 MiB, with one rank slice per stripe
-// when the arena is striped; per-rank uncached-VRAM signal regions and the
-// one-stage generation control live at the start of each stripe. They require
-// an arena of at least 16 MiB.
+// when the arena is striped; signals live in the coherent tail after the
+// logical arena extent. They require an arena of at least 16 MiB.
 
 template.decl @collective.allreduce_small(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
 template.decl @collective.allreduce_large(%elements: index, %rank: index, %world: index, %input: buffer, %output: buffer, %arena_base: i64, %arena_bytes: offset, %input_offset: offset, %output_offset: offset)
