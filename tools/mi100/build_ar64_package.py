@@ -31,11 +31,18 @@ def main() -> int:
         default=16,
         help="Maximum two-stage workgroups per rank (16, 48, 64, or 80).",
     )
+    parser.add_argument(
+        "--full-cap",
+        type=int,
+        help="Optional workgroup cap for the full 512-row chunk; defaults to program-cap.",
+    )
     args = parser.parse_args()
     if args.collective_bytes <= 0 or args.collective_bytes % (8 * 1024 * 1024):
         raise SystemExit("collective bytes must be a positive multiple of 8 MiB")
     if args.program_cap not in (16, 48, 64, 80):
         raise SystemExit("program cap must be one of 16, 48, 64, or 80")
+    if args.full_cap is not None and args.full_cap not in (16, 48, 64, 80):
+        raise SystemExit("full cap must be one of 16, 48, 64, or 80")
     for rank in range(4):
         source = args.root / f"{args.source_package}-rank{rank}"
         destination = args.root / f"{args.package}-rank{rank}"
@@ -45,18 +52,35 @@ def main() -> int:
         for entry in source.iterdir():
             if entry.name == "model.json":
                 continue
-            if entry.name == "aiter_collective.loom" and args.program_cap != 16:
+            if entry.name == "aiter_collective.loom" and (
+                args.program_cap != 16 or args.full_cap is not None
+            ):
                 text = entry.read_text()
-                text = text.replace(
-                    "  %c16 = index.constant 16 : index",
-                    f"  %c{args.program_cap} = index.constant {args.program_cap} : index",
-                    1,
-                )
-                text = text.replace(
-                    "%programs = index.min %positive, %c16 : index",
-                    f"%programs = index.min %positive, %c{args.program_cap} : index",
-                    1,
-                )
+                if args.full_cap is None or args.full_cap == args.program_cap:
+                    text = text.replace(
+                        "  %c16 = index.constant 16 : index",
+                        f"  %c{args.program_cap} = index.constant {args.program_cap} : index",
+                        1,
+                    )
+                    text = text.replace(
+                        "%programs = index.min %positive, %c16 : index",
+                        f"%programs = index.min %positive, %c{args.program_cap} : index",
+                        1,
+                    )
+                else:
+                    old = """  %positive = index.max %blocks, %c1 : index
+  %programs = index.min %positive, %c16 : index"""
+                    new = f"""  %positive = index.max %blocks, %c1 : index
+  %c2048 = index.constant 2048 : index
+  %part_blocks = index.div %packs, %c2048 : index
+  %c192 = index.constant 192 : index
+  %is_full = index.cmp eq, %part_blocks, %c192 : index
+  %c{args.full_cap} = index.constant {args.full_cap} : index
+  %c{args.program_cap} = index.constant {args.program_cap} : index
+  %cap = scf.select %is_full, %c{args.full_cap}, %c{args.program_cap} : index
+  %programs = index.min %positive, %cap : index"""
+                    assert old in text
+                    text = text.replace(old, new, 1)
                 (destination / entry.name).write_text(text)
             else:
                 os.symlink(entry, destination / entry.name)

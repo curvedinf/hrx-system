@@ -1,0 +1,44 @@
+{
+  "date": "2027-01-02",
+  "package": "ep4loopar64c80s",
+  "capture_trace_sha256": "8a75f8f6d44abdae939d2e6c485db1198d0618b3f6fdca3a5c56a7ca11f2763c",
+  "graphs": [
+    {
+      "name": "graph_1098",
+      "instances": 72,
+      "total_dispatch_ms_median": 11.746,
+      "allreduce_ms_median": 1.575,
+      "allreduce_to_total_ratio_of_medians": 0.134102,
+      "median_instance_allreduce_to_total_ratio": 0.134636,
+      "aggregate_allreduce_to_total_ratio": 0.141545
+    },
+    {
+      "name": "graph_1370",
+      "instances": 4,
+      "total_dispatch_ms_median": 3537.994,
+      "allreduce_ms_median": 3478.564,
+      "allreduce_to_total_ratio_of_medians": 0.983203,
+      "median_instance_allreduce_to_total_ratio": 0.980901,
+      "aggregate_allreduce_to_total_ratio": 0.99268
+    },
+    {
+      "name": "graph_2070",
+      "instances": 4,
+      "total_dispatch_ms_median": 151.392,
+      "allreduce_ms_median": 19.331,
+      "allreduce_to_total_ratio_of_medians": 0.127689,
+      "median_instance_allreduce_to_total_ratio": 0.127626,
+      "aggregate_allreduce_to_total_ratio": 0.120323
+    },
+    {
+      "name": "graph_2406",
+      "instances": 32,
+      "total_dispatch_ms_median": 264.84,
+      "allreduce_ms_median": 45.043,
+      "allreduce_to_total_ratio_of_medians": 0.170075,
+      "median_instance_allreduce_to_total_ratio": 0.16599,
+      "aggregate_allreduce_to_total_ratio": 0.142795
+    }
+  ],
+  "note": "Aggregate ratio is below 15% for graph_2406, but median-instance and ratio-of-medians measures remain above it; target is not unambiguously met."
+}
